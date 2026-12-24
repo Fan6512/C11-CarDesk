@@ -550,9 +550,12 @@ object LeapActuator {
             return false
         }
         val appCtx = LeapIo.appContext() ?: com.cardesk.launcher.vehicle.VehicleController.appContext()
-        if (appCtx != null &&
-            !com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(appCtx).allowEnergyModeWrite
-        ) {
+        if (appCtx == null) {
+            // 拿不到 Context 无法校验动力类型门控：按安全模式保守拒绝，绝不绕过门控直接下发。
+            Logx.w(LogTags.SIGNAL, "车控上下文未初始化，无法校验动力类型门控，已拒绝下发能量模式", "mode" to mode)
+            return false
+        }
+        if (!com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(appCtx).allowEnergyModeWrite) {
             Logx.w(
                 LogTags.SIGNAL, "当前动力类型禁止下发增程能量模式",
                 "mode" to mode,
@@ -581,9 +584,11 @@ object LeapActuator {
     fun forceCharge(on: Boolean): Boolean {
         if (on) {
             val appCtx = LeapIo.appContext() ?: com.cardesk.launcher.vehicle.VehicleController.appContext()
-            if (appCtx != null &&
-                !com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(appCtx).allowForceChargeWrite
-            ) {
+            if (appCtx == null) {
+                Logx.w(LogTags.SIGNAL, "车控上下文未初始化，无法校验动力类型门控，已拒绝开启强制保电")
+                return false
+            }
+            if (!com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(appCtx).allowForceChargeWrite) {
                 Logx.w(
                     LogTags.SIGNAL, "当前动力类型禁止开启强制保电",
                     "pt" to com.cardesk.launcher.vehicle.powertrain.PowertrainService.current(appCtx).type.name,

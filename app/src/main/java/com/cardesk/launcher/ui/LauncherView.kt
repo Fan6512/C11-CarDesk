@@ -3416,7 +3416,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
             powertrainCard = null
         }
         powertrainCard = card
-        content.addView(card, Ui.frame(820, 430, Gravity.TOP or Gravity.START, 1040, 120))
+        content.addView(card, Ui.frame(820, 450, Gravity.TOP or Gravity.START, 1040, 120))
         card.bringToFront()
     }
 

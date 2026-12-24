@@ -50,7 +50,7 @@ data class PowertrainEvidence(
     }
 
     companion object {
-        /** 单点构造（方便测试与即时判型）。 */
+        /** 单点构造（方便测试与即时判型）；默认视为一次完整观测（[sampleTicks] = [MIN_BEV_TICKS]）。 */
         fun of(
             fuelPercent: Int? = null,
             avgOilL100: Float? = null,
@@ -59,6 +59,7 @@ data class PowertrainEvidence(
             socPercent: Int? = null,
             rangeEvKm: Int? = null,
             engineRpm: Double? = null,
+            sampleTicks: Int = PowertrainDetector.MIN_BEV_TICKS,
         ): PowertrainEvidence {
             val fuelOk = fuelPercent != null && fuelPercent in 0..100
             val oilOk = avgOilL100 != null && avgOilL100 in 0f..40f
@@ -72,6 +73,7 @@ data class PowertrainEvidence(
                 engineRpmMax = engineRpm,
                 socValid = socPercent != null && socPercent in 0..100,
                 rangeEvValid = rangeEvKm != null && rangeEvKm in 0..1500,
+                sampleTicks = sampleTicks,
             )
         }
     }
@@ -172,6 +174,9 @@ object PowertrainDetector {
 
     const val REEV_THRESHOLD = 15
 
+    /** 允许自动判 BEV 的最低采样拍数（13s 窗口每秒一拍正常 12~13 拍；拍数太少说明采集不稳定，判 UNKNOWN）。 */
+    const val MIN_BEV_TICKS = 6
+
     private const val W_FUEL_FIRST = 15
     private const val W_OIL_FIRST = 10
     private const val OIL_BASELINE_BONUS = 5
@@ -198,15 +203,16 @@ object PowertrainDetector {
     /**
      * 本地窗口裁决：
      * - `score >= 15` 且至少一条强增程证据 → `REEV`
-     * - `score == 0`（完全没有任何有效增程证据，连孤立的弱键都没有）且基线健康 → `BEV`
-     * - 其余（孤立弱证据、疑似休眠/通道没通）→ `UNKNOWN`
+     * - `score == 0`（完全没有任何有效增程证据，连孤立的弱键都没有）、基线健康且采样拍数达标 → `BEV`
+     * - 其余（孤立弱证据、疑似休眠/通道没通、拍数不足）→ `UNKNOWN`
      */
     fun decideLocal(ev: PowertrainEvidence, nowMs: Long, requestedSource: PowertrainSource = PowertrainSource.LOCAL_AUTO): PowertrainDecision {
         val s = score(ev)
         val summary = "score=$s " + ev.summary()
+        val healthyBaseline = ev.socValid || ev.rangeEvValid
         val type = when {
             ev.hasStrongReevEvidence && s >= REEV_THRESHOLD -> PowertrainType.REEV
-            s == 0 && (ev.socValid || ev.rangeEvValid) -> PowertrainType.BEV
+            s == 0 && healthyBaseline && ev.sampleTicks >= MIN_BEV_TICKS -> PowertrainType.BEV
             else -> PowertrainType.UNKNOWN
         }
         val reason = when (type) {
@@ -214,11 +220,50 @@ object PowertrainDetector {
             PowertrainType.BEV -> "完整窗口无燃油/保电/模式证据，且 SOC/续航读数健康"
             else -> when {
                 !ev.hasStrongReevEvidence && s > 0 -> "只有孤立弱证据（strCar1609/1621，共 $s 分），不足以判增程"
-                !ev.socValid && !ev.rangeEvValid -> "窗口内未采到有效 SOC 或续航（车辆可能休眠或信号通道未就绪）"
+                !healthyBaseline -> "窗口内未采到有效 SOC 或续航（车辆可能休眠或信号通道未就绪）"
+                s == 0 && ev.sampleTicks < MIN_BEV_TICKS -> "有效采样拍数不足（${ev.sampleTicks}/$MIN_BEV_TICKS 拍），不足以判纯电"
                 else -> "增程证据分数不足（$s 分）"
             }
         }
         return PowertrainDecision(type, requestedSource, s, nowMs, summary, reason)
+    }
+
+    /**
+     * 本地窗口判出 BEV 后的云端原始 key 交叉校验（纯 JVM 可单测）。
+     *
+     * 静止的增程车在 13s 窗口内可能没有任何燃油/油耗低频事件推送，
+     * 仅靠「本地窗口零增程证据 + 基线健康」会误判纯电。
+     * 若此时云端原始 signalMap 已明确含有效燃油字段（3235/3256/3259），
+     * 说明这台车实际是增程，**撤销 BEV 结论转为 UNKNOWN**（不直接判增程，
+     * 因为云端可能是旧缓存，交给确认卡 / 云端辅助让用户确认更稳）。
+     */
+    fun crossCheckBevWithCloud(local: PowertrainDecision, rawCloud: Map<String, Any?>?): PowertrainDecision {
+        if (local.type != PowertrainType.BEV) return local
+        if (rawCloud.isNullOrEmpty()) return local
+        fun num(key: String): Double? = rawCloud[key]?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        val fuelPct = num("3235")
+        val fuelKm1 = num("3256")
+        val fuelKm2 = num("3259")
+        val fuelEvidence = (fuelPct != null && fuelPct in 0.0..100.0) ||
+            (fuelKm1 != null && fuelKm1 >= 0) ||
+            (fuelKm2 != null && fuelKm2 >= 0)
+        if (fuelEvidence) {
+            return local.copy(
+                type = PowertrainType.UNKNOWN,
+                evidenceSummary = local.evidenceSummary + " | 云端原始信号含燃油字段(3235/3256/3259)",
+                reason = "本地窗口未见燃油证据，但云端原始信号含油量/燃油续航字段，疑似增程，已转为未判定以免误判纯电",
+            )
+        }
+        val evKm1 = num("3257")
+        val evKm2 = num("3260")
+        val evEvidence = (evKm1 != null && evKm1 >= 0) || (evKm2 != null && evKm2 >= 0)
+        if (!rawCloud.keys.any { it in CLOUD_FUEL_KEYS } && evEvidence) {
+            return local.copy(
+                evidenceSummary = local.evidenceSummary + " | 云端原始信号交叉确认纯电",
+                reason = local.reason + "（云端原始信号交叉确认）",
+            )
+        }
+        return local
     }
 
     /**

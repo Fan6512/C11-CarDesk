@@ -103,7 +103,10 @@ object VehicleSignalHub {
         lastLeapState = leapState
 
         if (leapState != null) {
-            val ts = leapState.updatedAt.takeIf { it > 0L } ?: now
+            // `updatedAt` 是「最后一次有字段变化」的时间（LeapSignals.merge 仅在 touched 时更新），
+            // 不能当「最后观测时间」用：车停着 SOC/续航不变超过 15s 会被误判过期而回落到云端/--。
+            // 本循环每 3s 从 gateway 累积快照读到当前值，用本次观测时刻 now 作为新鲜度时间戳。
+            val ts = now
             engine.offer(SignalKey.SOC_PERCENT, leapState.socPercent, SignalOrigin.LOCAL_LOG, ts)
             engine.offer(SignalKey.RANGE_EV_KM, leapState.rangeKm, SignalOrigin.LOCAL_LOG, ts)
             engine.offer(SignalKey.FUEL_PERCENT, leapState.fuelPercent, SignalOrigin.LOCAL_LOG, ts)

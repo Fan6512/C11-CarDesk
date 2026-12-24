@@ -162,6 +162,63 @@ class PowertrainDetectorTest {
         assertTrue(unk.allowCommonVehicleFeatures)
     }
 
+    @Test
+    fun `few sample ticks local window is unknown not bev`() {
+        val ev = PowertrainEvidence.of(socPercent = 61, rangeEvKm = 350, sampleTicks = PowertrainDetector.MIN_BEV_TICKS - 1)
+        val d = PowertrainDetector.decideLocal(ev, 1L)
+        assertEquals(PowertrainType.UNKNOWN, d.type)
+        assertTrue(d.reason.contains("采样拍数不足"))
+
+        val acc = PowertrainEvidence.Accumulator()
+        repeat(PowertrainDetector.MIN_BEV_TICKS - 1) { acc.addSample(socPercent = 61, rangeEvKm = 350) }
+        assertEquals(PowertrainType.UNKNOWN, PowertrainDetector.decideLocal(acc.build(), 1L).type)
+    }
+
+    @Test
+    fun `accumulator full window with healthy baseline is bev`() {
+        val acc = PowertrainEvidence.Accumulator()
+        repeat(PowertrainDetector.MIN_BEV_TICKS + 4) { acc.addSample(socPercent = 61, rangeEvKm = 350) }
+        assertEquals(PowertrainType.BEV, PowertrainDetector.decideLocal(acc.build(), 1L).type)
+    }
+
+    @Test
+    fun `cloud raw fuel evidence vetoes local bev`() {
+        val localBev = PowertrainDetector.decideLocal(PowertrainEvidence.of(socPercent = 61, rangeEvKm = 350), 1L)
+        assertEquals(PowertrainType.BEV, localBev.type)
+
+        val vetoByPct = PowertrainDetector.crossCheckBevWithCloud(localBev, mapOf("3235" to "55"))
+        assertEquals(PowertrainType.UNKNOWN, vetoByPct.type)
+        assertTrue(vetoByPct.reason.contains("疑似增程"))
+        assertTrue(vetoByPct.evidenceSummary.contains("3235/3256/3259"))
+
+        val vetoByKm = PowertrainDetector.crossCheckBevWithCloud(localBev, mapOf("3259" to "310"))
+        assertEquals(PowertrainType.UNKNOWN, vetoByKm.type)
+        // 无效燃油值（-1）不应否决 BEV
+        val invalidFuel = PowertrainDetector.crossCheckBevWithCloud(localBev, mapOf("3235" to "-1", "3260" to "380"))
+        assertEquals(PowertrainType.BEV, invalidFuel.type)
+    }
+
+    @Test
+    fun `cloud raw confirms bev or empty keeps local bev`() {
+        val localBev = PowertrainDetector.decideLocal(PowertrainEvidence.of(socPercent = 61, rangeEvKm = 350), 1L)
+        val confirmed = PowertrainDetector.crossCheckBevWithCloud(localBev, mapOf("3260" to "380"))
+        assertEquals(PowertrainType.BEV, confirmed.type)
+        assertTrue(confirmed.evidenceSummary.contains("交叉确认"))
+
+        assertEquals(PowertrainType.BEV, PowertrainDetector.crossCheckBevWithCloud(localBev, emptyMap()).type)
+        assertEquals(PowertrainType.BEV, PowertrainDetector.crossCheckBevWithCloud(localBev, null).type)
+        assertEquals(PowertrainType.BEV, PowertrainDetector.crossCheckBevWithCloud(localBev, mapOf("1204" to "61")).type)
+    }
+
+    @Test
+    fun `cloud cross check never alters reev or unknown decisions`() {
+        val localReev = PowertrainDetector.decideLocal(PowertrainEvidence.of(fuelPercent = 54), 1L)
+        assertEquals(PowertrainType.REEV, PowertrainDetector.crossCheckBevWithCloud(localReev, mapOf("3260" to "380")).type)
+
+        val localUnknown = PowertrainDetector.decideLocal(PowertrainEvidence(), 1L)
+        assertEquals(PowertrainType.UNKNOWN, PowertrainDetector.crossCheckBevWithCloud(localUnknown, mapOf("3235" to "55")).type)
+    }
+
     private class MemoryKv : PowertrainStore.KeyValue {
         private val s = HashMap<String, String>()
         private val l = HashMap<String, Long>()

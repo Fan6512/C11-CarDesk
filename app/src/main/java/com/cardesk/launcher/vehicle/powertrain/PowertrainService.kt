@@ -56,7 +56,8 @@ object PowertrainService {
     @Volatile
     var cardDismissedThisProcess: Boolean = false
 
-    /** 初始化（幂等、主线程友好：只读 SharedPreferences）。 */
+    /** 初始化（幂等、主线程友好：只读 SharedPreferences；加锁避免多线程首次进入竞态）。 */
+    @Synchronized
     fun attach(context: Context): PowertrainState {
         appContext = context.applicationContext
         val existing = store
@@ -69,11 +70,13 @@ object PowertrainService {
             override fun putLong(key: String, value: Long) { p.setLongValue(key, value) }
         }
         val s = PowertrainStore(kv)
+        val loaded = s.current()
+        // 先写 stateCache 再发布 store 引用，保证任何线程看到 store != null 时 stateCache 已是最新。
+        stateCache = loaded
         store = s
-        stateCache = s.current()
         attached.set(true)
-        Logx.i(LogTags.VEHICLE, "PowertrainService 已加载", "type" to stateCache.type.name, "source" to stateCache.source.storageId)
-        return stateCache
+        Logx.i(LogTags.VEHICLE, "PowertrainService 已加载", "type" to loaded.type.name, "source" to loaded.source.storageId)
+        return loaded
     }
 
     fun current(context: Context? = null): PowertrainState {
@@ -151,7 +154,10 @@ object PowertrainService {
                     val remain = deadline - now
                     Thread.sleep(minOf(SAMPLE_INTERVAL_MS, remain.coerceAtLeast(200L)))
                 }
-                val decision = PowertrainDetector.decideLocal(acc.build(), System.currentTimeMillis(), PowertrainSource.LOCAL_AUTO)
+                val localDecision = PowertrainDetector.decideLocal(acc.build(), System.currentTimeMillis(), PowertrainSource.LOCAL_AUTO)
+                // 本地判出 BEV 时，用云端原始 signalMap 交叉校验，防静止增程车无低频燃油事件被误判纯电。
+                val rawCloud = runCatching { EnergyCloud.rawSignalMap() }.getOrNull()
+                val decision = PowertrainDetector.crossCheckBevWithCloud(localDecision, rawCloud)
                 lastLocalDecisionReason = decision.reason + "（" + decision.evidenceSummary + "）"
                 val applied = st.applyAuto(decision, userInitiated = userInitiated)
                 val effective = if (applied != current(app)) publish(applied) else applied

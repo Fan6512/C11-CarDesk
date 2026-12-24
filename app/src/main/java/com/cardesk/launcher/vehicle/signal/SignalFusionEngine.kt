@@ -72,7 +72,9 @@ class SignalFusionEngine(
     fun resolve(key: SignalKey, nowMs: Long): SignalValue<Any>? {
         val map = entries[key] ?: return null
         val freshLocal = map.values.filter {
-            it.source.isLocal && nowMs - it.timestampMs <= key.staleMs
+            it.source.isLocal &&
+                it.timestampMs <= nowMs + CLOCK_SKEW_TOLERANCE_MS &&
+                nowMs - it.timestampMs <= key.staleMs
         }
         if (freshLocal.isNotEmpty()) {
             return freshLocal.maxWithOrNull(

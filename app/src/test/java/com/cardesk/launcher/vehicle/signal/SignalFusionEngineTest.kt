@@ -93,4 +93,18 @@ class SignalFusionEngineTest {
         assertEquals(350, e.resolveInt(SignalKey.RANGE_EV_KM, now)!!.value)
         assertNull(e.resolve(SignalKey.SPEED_KMH, now))
     }
+
+    @Test
+    fun `far future local timestamp is not treated as fresh`() {
+        val now = 1_000_000L
+        // 超出时钟倾斜容忍（10s）的未来时间戳不得被当作新鲜本地值
+        val farFuture = SignalFusionEngine()
+        farFuture.offer(SignalKey.SOC_PERCENT, 61, SignalOrigin.LOCAL_LOG, now + 60_000)
+        assertNull(farFuture.resolveInt(SignalKey.SOC_PERCENT, now))
+
+        // 小范围倾斜（5s 内）仍接受
+        val smallSkew = SignalFusionEngine()
+        smallSkew.offer(SignalKey.SOC_PERCENT, 62, SignalOrigin.LOCAL_LOG, now + 5_000)
+        assertEquals(62, smallSkew.resolveInt(SignalKey.SOC_PERCENT, now)!!.value)
+    }
 }

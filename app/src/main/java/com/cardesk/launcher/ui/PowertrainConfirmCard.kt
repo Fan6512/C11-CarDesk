@@ -33,6 +33,15 @@ class PowertrainConfirmCard(
     private val cloudBtn: TextView
     private val listener: (PowertrainState) -> Unit
 
+    /** 每秒刷新一次进度文案；dismiss / detach 时必须 removeCallbacks 停掉。 */
+    private val tickRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (parent == null) return
+            refreshStatusText()
+            if (PowertrainService.isLocalSampling()) postDelayed(this, 1_000L)
+        }
+    }
+
     init {
         background = Ui.round(pal.surfaceStrong, 26f, 2f, pal.accent).apply {
             setAlpha(248)
@@ -94,11 +103,8 @@ class PowertrainConfirmCard(
     }
 
     private fun tickProgress() {
-        postDelayed({
-            if (parent == null) return@postDelayed
-            refreshStatusText()
-            if (PowertrainService.isLocalSampling()) tickProgress()
-        }, 1_000L)
+        removeCallbacks(tickRunnable)
+        postDelayed(tickRunnable, 1_000L)
     }
 
     fun refreshStatusText() {
@@ -150,6 +156,7 @@ class PowertrainConfirmCard(
     }
 
     fun dismiss() {
+        removeCallbacks(tickRunnable)
         PowertrainService.removeListener(listener)
         if (parent is android.view.ViewGroup) {
             (parent as android.view.ViewGroup).removeView(this)
@@ -158,6 +165,7 @@ class PowertrainConfirmCard(
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(tickRunnable)
         PowertrainService.removeListener(listener)
         super.onDetachedFromWindow()
     }
