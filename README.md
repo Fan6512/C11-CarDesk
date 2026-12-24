@@ -16,6 +16,30 @@
 3. **一套代码兼容增程与纯电，首启识别动力类型**：不在编译期删死增程或纯电功能。首次启动时**采集基座/本地信号自动识别增程（REEV）或纯电（BEV）**；若无法可靠识别，**让用户手动选择**，或**根据云端信号辅助区分**（结果持久化，设置中可随时改/重检）。UI 卡片与后台任务按识别出的 `PowertrainType` **运行时动态门控**。
 4. **启动先自查权限，缺权限主动提示并自动补齐（已落地）**：启动后台统一检查 9 项权限（同时查 `permission grant` 与 AppOps 两层，`WRITE_SECURE_SETTINGS` 用写探针）；缺必需/推荐权限弹统一授权面板，自动尝试「已有 ADB/底座直授 → 静默 ADB → 内嵌已授权组件开启无线 ADB（少 root、不杀原车服务）→ 至多一次 USB 调试授权框（勾选一律允许后永久免弹）→ shell 批量补齐」，全齐自动收面板，手动兜底保留系统弹窗/设置页。详见 `docs/05`。
 
+## 已完成里程碑与工具（2026-12-24 更新）
+
+### M1 · 动力类型判型与信号融合（已落地并远程构建通过）
+- 代码位置：`vehicle/powertrain/`（`PowertrainDetector`、`PowertrainStore`、`PowertrainCapabilities`、`PowertrainService`）与 `vehicle/signal/`（`SignalFusionEngine`、`VehicleSignalHub`）。
+- 首启流程：`MainActivity.startLaunchServices` 启动 `VehicleSignalHub` 融合循环；未判定时后台跑 **13s 本地判型窗口**（只看字段是否出现：`3161` 油量、`RE_AVERAGE_OIL_CONSUME` 油耗、`strCar1609/1621` 弱证据；`avgOil=0.0` 也算增程证据；基线 SOC/续航健康且零增程证据才判纯电）。窗口结束仍 `UNKNOWN` 且无其他模态弹窗时，在右上角弹出**无遮罩非模态确认卡**（云端辅助 / 手动纯电 / 手动增程 / 再采集 / 稍后再说）。
+- 手动与设置入口：`设置 → 车控 → 动力类型` 可随时手动指定（`MANUAL` 优先级最高不被后台覆盖）、重新本地采集或云端辅助判型。
+- 运行时门控：`LauncherView` 状态栏油量/燃油续航/能量模式文案与电量融合、`VehiclePage` 油量/平均油耗标签、`showEnergyMode`、`LeapActuator.energyMode/forceCharge` 写入门控、`IssAutoStart.apply/guard` 后台 ISS 任务门控。
+
+### GitHub 远程构建（Actions）
+- 工作流：`.github/workflows/android-build.yml`（`Android Build`）。推 `main` 自动触发，也可在 Actions 页面手动运行并勾选 `run_broad_tests` 跑全量 Robolectric 单测（全量模式 `continue-on-error`，不阻断产物）。
+- 环境：GitHub `ubuntu-latest` + Temurin JDK 17 + runner 预装 SDK（`sdkmanager` 安装 `platforms;android-30` 与 `build-tools;30.0.3`）。
+- 产物（保留 14 天，在对应 run 页面底部 **Artifacts** 下载）：`C11EVDesk-debug-apk`（debug 签名 APK）与 `unit-test-reports`（JUnit 结果与 HTML 报告）。
+
+### 日志检测工具（方便车主不接电脑定位问题）
+- 位置：`设置 → 诊断日志`。
+  - 右栏「最近日志」上方新增筛选 chips：**全部 / 仅错误 / 警告+ / 异常 / 车控信号**（筛选作用于最近 1500 行落盘日志）。
+  - 左栏「日志检测」：
+    - **一键健康自检**：后台扫描最近 4000 条记录，按 11 条预置异常规则 + 兜底错误聚合命中（崩溃、ANR、SecurityException 权限拒绝、ADB 断连、底座离线、车控写入失败、信号通道受阻、存储降级、云端 token 失效、动力未判定），同时采集**动力判型与信号新鲜度、ADB/5555/LeapLink/底座状态、权限实测快照**，在桌面内直接弹出中文报告与处理建议（可点报告内「导出完整诊断包」）。
+    - **只看异常日志**：一键把右栏切到「异常」筛选。
+- 导出 zip（`Download/CarDesk/cardesk-logs-<时间>.zip`）新增附件（原有 `summary.txt` 与 `logs/` 不变，附件失败也不影响基础导出）：
+  - `health_report.txt`：健康自检完整报告（结论 + 分类统计 + 处理建议 + 样例 + 运行快照）。
+  - `filtered_issues.log`：所有异常筛选命中记录的**原文与完整堆栈续行**（最多保留最新 800 条）。
+  - `signal_powertrain_snapshot.txt`：动力类型判型来源、证据摘要、信号来源/新鲜度、ADB/底座/权限实测快照。
+
 ## 子系统方案总览
 
 | 子系统 | 方案选型 |
