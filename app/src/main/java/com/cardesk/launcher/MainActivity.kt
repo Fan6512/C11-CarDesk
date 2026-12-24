@@ -644,7 +644,8 @@ class MainActivity : Activity() {
      *
      * - 延后 [STARTUP_PERM_CHECK_DELAY_MS] 等启动页淡出、首帧稳定后再跑，判定全在后台线程；
      * - 先做系统特权 AppOps 自授（平台签名 system app 无感放行），再做权限 grant + AppOps 双层自查；
-     * - 缺「必需」或「推荐」权限且用户开着自动提醒 → 弹出统一权限面板（一键授权/系统弹窗/设置页）；
+     * - 缺「必需」或「推荐」权限且用户开着自动提醒 → 弹出统一权限面板并自动开通无线 ADB / 一次性授权补齐（`autoProvision = true`）；
+     *   面板自动模式只弹至多一次「允许 USB 调试」框，不连环弹运行时权限框，全部就绪自动收起；
      * - 仅「可选」权限（录音频谱）缺失 → 只记日志不弹窗，绝不把桌面顶去系统设置页。
      */
     private fun scheduleStartupPermissionAudit(view: LauncherView) {
@@ -670,8 +671,8 @@ class MainActivity : Activity() {
                     Logx.event(LogTags.APP, "启动权限自查发现缺失", "missing" to missing.joinToString(","))
                     if (!autoCheck) return@post
                     if (com.cardesk.launcher.core.perm.PermCatalog.shouldPromptStartupDialog(snapshot)) {
-                        // 必需/推荐权限缺失 → 直接弹出权限自查与授权面板索要（每次启动最多自动弹一次）
-                        view.showPermissionCenter(snapshot)
+                        // 必需/推荐权限缺失 → 弹出权限面板并自动走「无线 ADB 开通 → 有界一次授权框 → shell 批量补齐」（每次启动最多一次）
+                        view.showPermissionCenter(snapshot, autoProvision = true)
                     } else {
                         // 仅可选权限（如录音）缺失 → 不打断首屏，用户开对应功能时会再要
                         Logx.i(LogTags.APP, "启动权限自查：仅可选权限未授予，不弹窗", "missing" to missing.joinToString(","))

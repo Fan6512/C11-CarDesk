@@ -33,8 +33,8 @@ import com.cardesk.launcher.vehicle.leap.PrivilegeBridge
  *    `MODE_ERRORED(2)`（上游 `appOpsModeName` 注释已指出）。因此只有明确的 `MODE_IGNORED(1)` 才判「AppOps 拦截」，
  *    读不到（ERRORED / 异常 / null）时退回 permission grant 结果，避免制造永远授不掉的假阴性。
  * 3. **`WRITE_SECURE_SETTINGS` 用写删探针**：复用 [PermGrant.secureGranted]（`checkSelfPermission` 对该权限假阴性）。
- * 4. **绝不主动弹 USB 调试框**：静默 shell 批量授权只借用**已经连上**的 `LeapLink` 或底座 `/api/exec`
- *    （与 [LeapShell] 第 318 轮「绝不再主动启动 ADB 连接」一致）；通道不可用时降级系统弹窗或设置页，由用户主动选择。
+ * 4. **本类绝不主动弹 USB 调试框**：`grantViaShellBlocking` 只借用**已经连上**的 `LeapLink` 或底座 `/api/exec`。
+ *    无线 ADB 开启与有边界的一次性「允许 USB 调试」授权框由 [AutoAdbPermissioner] 统一编排（用户已确认允许该框按边界弹出）。
  *
  * 注意：[checkAll]、[tryPrivilegedSelfGrant]、[grantViaShellBlocking] 含跨进程 IPC / 文件写探针，**必须在后台线程调用**。
  */
@@ -281,6 +281,7 @@ object PermissionCenter {
         ids: Collection<PermId>,
         executor: ShellExecutor? = null,
         onProgress: (String) -> Unit = {},
+        channelName: String? = null,
     ): ShellGrantOutcome {
         val app = context.applicationContext
         onProgress("正在尝试系统特权开启 AppOps…")
@@ -310,8 +311,9 @@ object PermissionCenter {
         val nl = NotificationAccess.candidateComponents(app)
         val a11yFlat = LeapA11y.component(app).flattenToString()
         val script = PermCatalog.buildShellScript(pkg, remaining, nl, a11yFlat)
-        val channel = if (executor == null) shellChannelLabel().ifEmpty { "shell" } else "shell"
-        onProgress("正在通过 $channel 批量授予 ${remaining.size} 项权限（走底座时约需 15~25 秒）…")
+        val channel = channelName ?: (if (executor == null) shellChannelLabel().ifEmpty { "shell" } else "shell")
+        val slowHint = if (executor == null && channel != "静默 ADB") "（底座命令泵约需 15~25 秒）" else ""
+        onProgress("正在通过 $channel 批量授予 ${remaining.size} 项权限$slowHint…")
         Logx.i(LogTags.SETTING, "开始静默批量授权", "ids" to remaining.joinToString(","), "channel" to channel)
         val out = runCatching { directShell.run(script, 30_000L) }.getOrDefault("")
 

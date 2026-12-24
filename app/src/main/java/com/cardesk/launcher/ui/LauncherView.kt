@@ -3367,13 +3367,17 @@ class LauncherView(context: Context) : FrameLayout(context) {
         content.addView(dialog, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
-    /** 打开统一的权限自查与一键授权面板（已打开时置顶并静默刷新）。 */
+    /** 打开统一的权限自查与一键授权面板（已打开时置顶并静默刷新；autoProvision=true 时立即触发一次自动开通）。 */
     @JvmOverloads
-    fun showPermissionCenter(initial: List<com.cardesk.launcher.core.perm.PermItemStatus>? = null) {
+    fun showPermissionCenter(
+        initial: List<com.cardesk.launcher.core.perm.PermItemStatus>? = null,
+        autoProvision: Boolean = false,
+    ) {
         val existing = permissionDialog
         if (existing != null && existing.parent != null) {
             existing.bringToFront()
             existing.refreshStatuses(silent = true)
+            if (autoProvision) existing.startAutoProvision()
             return
         }
         var c: android.content.Context? = context
@@ -3381,7 +3385,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
             c = c.baseContext
         }
         val act = c as? android.app.Activity ?: return
-        val dialog = PermissionPanelView(context, resolveDialogPalette(), act, initial)
+        val dialog = PermissionPanelView(context, resolveDialogPalette(), act, initial, autoStartProvision = autoProvision)
         dialog.onClose = {
             removeAnimated(dialog) {
                 if (permissionDialog === dialog) permissionDialog = null

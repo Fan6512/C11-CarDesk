@@ -16,12 +16,14 @@ import com.cardesk.launcher.core.Shape
 import com.cardesk.launcher.core.Skin
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
+import com.cardesk.launcher.core.perm.AutoAdbPermissioner
 import com.cardesk.launcher.core.perm.PermCatalog
 import com.cardesk.launcher.core.perm.PermId
 import com.cardesk.launcher.core.perm.PermItemStatus
 import com.cardesk.launcher.core.perm.PermTier
 import com.cardesk.launcher.core.perm.PermissionCenter
 import com.cardesk.launcher.core.perm.RuntimeBatch
+import com.cardesk.launcher.core.perm.WifiAdbEnabler
 import com.cardesk.launcher.ui.anim.Motion
 import com.cardesk.launcher.ui.widget.OverlayBackdrop
 import java.util.ArrayDeque
@@ -30,18 +32,22 @@ import java.util.ArrayDeque
  * 权限自查与一键授权面板（风格对齐 [NavSlotDialog]：全屏遮罩 + Palette/Skin 圆角面板，1920×1080 设计坐标）。
  *
  * 交互规则：
- * - **「一键授权全部缺失」**：后台先走特权 AppOps 自授 + 静默 shell（已连 ADB 或权限底座）批量授予并回读；
- *   剩余可用系统弹窗申请的运行时权限（定位 → 存储 → 录音）**严格串行**弹出；仍剩的特殊设置项明确提示逐行处理，
- *   绝不连续跳多个系统设置页把用户绕晕。
- * - **单项「去授权」**：对该项先静默授，未成功则立刻走该项的系统弹窗（运行时权限）或系统设置页（特殊权限）。
+ * - **自动开通模式**（启动缺必需/推荐权限自动弹出时）：面板打开即后台跑 [AutoAdbPermissioner]：
+ *   已有 ADB/底座直接 shell 批量授 → 静默 ADB 连接 → 未开 5555 时调用内嵌已授权原生组件开无线 ADB →
+ *   未信任公钥时按「每次开机/会话最多一次」弹一次「允许 USB 调试」→ 连上后直连 ADB 批量授并回读。
+ *   自动模式下**不**自动连环弹运行时框或跳设置页；全部就绪后自动收起面板，不影响驾驶。
+ * - **「一键授权全部缺失」**：走同一开通流程（手动模式允许重试与再次请求公钥授权）；剩余可用系统弹窗申请的
+ *   运行时权限（定位 → 存储 → 录音）**严格串行**弹出；仍剩的特殊设置项明确提示逐行处理。
+ * - **单项「去授权」**：对该项先走静默/ADB 流程，未成功则立刻走该项的系统弹窗或系统设置页。
  * - 从系统设置页返回桌面（`MainActivity.onResume`）会回调 [onHostResume] **自动复检刷新**，无需手动点重查。
- * - 关闭面板**不会**中断已在后台执行的 shell 授权，跑完会 Toast 汇报结果并刷新 `PermissionCenter.lastSnapshot`。
+ * - 关闭面板**不会**中断已在后台执行的授权，跑完会刷新 `PermissionCenter.lastSnapshot`（面板已关则 Toast 汇报）。
  */
 class PermissionPanelView(
     context: Context,
     private val pal: Palette,
     private val activity: Activity,
     initial: List<PermItemStatus>?,
+    private val autoStartProvision: Boolean = false,
 ) : FrameLayout(context) {
 
     var onClose: (() -> Unit)? = null
@@ -52,6 +58,7 @@ class PermissionPanelView(
     private var statuses: List<PermItemStatus> = initial ?: emptyList()
     private var checking = false
     private var granting = false
+    private var autoProvisionAttempted = false
     private var notifiedAllReady = false
 
     /** 串行运行时权限队列，一次只弹一组系统授权框。 */
@@ -75,6 +82,9 @@ class PermissionPanelView(
         } else {
             renderList()
             updateHeader()
+        }
+        if (autoStartProvision) {
+            post { startAutoProvision() }
         }
     }
 
@@ -215,15 +225,19 @@ class PermissionPanelView(
     private fun updateHeader() {
         summaryTv.text = PermCatalog.summary(statuses)
         val ch = PermissionCenter.shellChannelLabel()
-        channelTv.text = if (ch.isNotEmpty()) {
-            "当前静默授权通道：$ch（可直接后台授予，无需逐个跳设置）"
-        } else {
-            "当前无已连接的静默 shell 通道（点「去授权」会自动降级为系统弹窗或系统设置页）"
+        val adbState = if (WifiAdbEnabler.wifiAdbEnabled()) "无线 ADB 开关已开" else "无线 ADB 未开启"
+        channelTv.text = when {
+            ch.isNotEmpty() -> "当前静默授权通道：$ch · $adbState（可直接后台授予，无需逐个跳设置）"
+            else -> "当前通道：$adbState（缺少权限时将自动开通无线 ADB 并走一次性授权，也可点「去授权」用系统弹窗/设置页）"
         }
         updateAutoCheckBtn()
         val missingRequired = PermCatalog.missingIds(statuses, PermTier.REQUIRED).size
-        grantRequiredBtn.alpha = if (missingRequired > 0) 1f else 0.45f
-        grantAllBtn.text = if (missingIdsAll().isEmpty()) "权限已全部就绪" else "一键授权全部缺失（${missingIdsAll().size} 项）"
+        grantRequiredBtn.alpha = if (missingRequired > 0 && !granting) 1f else 0.45f
+        grantAllBtn.text = when {
+            granting -> "正在自动开通并授权…"
+            missingIdsAll().isEmpty() -> "权限已全部就绪"
+            else -> "一键授权全部缺失（${missingIdsAll().size} 项）"
+        }
     }
 
     private fun missingIdsAll(): List<PermId> = PermCatalog.missingIds(statuses)
@@ -339,7 +353,7 @@ class PermissionPanelView(
     // ------------------------------------------------------------------ 授权流程
 
     fun refreshStatuses(silent: Boolean) {
-        if (checking || closed) return
+        if (checking || closed || granting) return
         checking = true
         if (!silent) progressTv.text = "正在后台检查权限状态…"
         Thread({
@@ -350,7 +364,7 @@ class PermissionPanelView(
                 checking = false
                 if (closed) return@post
                 statuses = res
-                progressTv.text = ""
+                if (!granting) progressTv.text = ""
                 renderList()
                 updateHeader()
                 if (missingIdsAll().isEmpty() && !notifiedAllReady) {
@@ -359,6 +373,75 @@ class PermissionPanelView(
                 }
             }
         }, "perm-center-check").apply { isDaemon = true }.start()
+    }
+
+    /**
+     * 启动面板自动触发的自动开通（每次面板实例最多一次）。
+     * 只跑静默/ADB 通道与一次 RSA 框，不自动连环弹运行时权限框；全部就绪后自动收起面板。
+     */
+    fun startAutoProvision() {
+        if (closed || autoProvisionAttempted || granting) return
+        autoProvisionAttempted = true
+        granting = true
+        setGrantButtonsEnabled(false)
+        progressTv.text = "准备自动补齐缺失权限…"
+        updateHeader()
+        Thread({
+            val app = activity.applicationContext
+            val baseSnapshot = if (statuses.isNotEmpty()) statuses else {
+                runCatching { PermissionCenter.checkAll(app, freshProbe = true) }.getOrDefault(emptyList())
+            }
+            val ids = PermCatalog.missingIds(baseSnapshot)
+            if (ids.isEmpty()) {
+                handler.post {
+                    granting = false
+                    if (closed) return@post
+                    statuses = baseSnapshot
+                    progressTv.text = "所有权限均已就绪"
+                    setGrantButtonsEnabled(true)
+                    renderList()
+                    updateHeader()
+                    scheduleAutoCloseIfReady()
+                }
+                return@Thread
+            }
+            val outcome = runCatching {
+                AutoAdbPermissioner.provisionBlocking(
+                    context = app,
+                    ids = ids,
+                    manual = false,
+                    onProgress = { msg -> handler.post { if (!closed && granting) progressTv.text = msg } },
+                    shouldContinue = { !closed },
+                )
+            }.getOrElse {
+                PermissionCenter.ShellGrantOutcome(
+                    statuses = baseSnapshot,
+                    shellTried = false,
+                    message = "自动授权异常：" + (it.message ?: it.javaClass.simpleName),
+                )
+            }
+            val stillMissing = ids.filter { id -> outcome.statuses.any { st -> st.id == id && !st.granted } }
+            handler.post {
+                granting = false
+                statuses = outcome.statuses
+                if (closed) return@post
+                progressTv.text = if (stillMissing.isEmpty()) "所选权限已全部就绪" else outcome.message
+                setGrantButtonsEnabled(true)
+                renderList()
+                updateHeader()
+                if (stillMissing.isEmpty()) {
+                    scheduleAutoCloseIfReady()
+                } else {
+                    Logx.i(LogTags.SETTING, "自动开通后仍有权限未授予（交由用户决定）", "missing" to stillMissing.joinToString(","))
+                }
+            }
+        }, "perm-center-auto-provision").apply { isDaemon = true }.start()
+    }
+
+    private fun scheduleAutoCloseIfReady() {
+        handler.postDelayed({
+            if (!closed && !granting && missingIdsAll().isEmpty()) close()
+        }, AUTO_CLOSE_ALL_READY_MS)
     }
 
     private fun grantAll(requiredOnly: Boolean) {
@@ -386,13 +469,16 @@ class PermissionPanelView(
         runShellThenFollowUp(listOf(id), single = true)
     }
 
-    /** 后台静默授权；回主线程刷新，并对剩余缺失项自动接续运行时弹窗（单项模式还会自动跳特殊设置页）。 */
+    /** 后台走自动 ADB 开通 + shell 批量授权；回主线程刷新，手动点击允许对剩余项接续运行时弹窗/设置页。 */
     private fun runShellThenFollowUp(ids: List<PermId>, single: Boolean = false) {
         Thread({
             val outcome = runCatching {
-                PermissionCenter.grantViaShellBlocking(activity.applicationContext, ids) { msg ->
-                    handler.post { if (!closed) progressTv.text = msg }
-                }
+                AutoAdbPermissioner.provisionBlocking(
+                    context = activity.applicationContext,
+                    ids = ids,
+                    manual = true,
+                    onProgress = { msg -> handler.post { if (!closed) progressTv.text = msg } },
+                )
             }.getOrElse {
                 PermissionCenter.ShellGrantOutcome(
                     statuses = statuses,
@@ -401,9 +487,12 @@ class PermissionPanelView(
                 )
             }
             handler.post {
-                if (closed) return@post
-                granting = false
                 statuses = outcome.statuses
+                granting = false
+                if (closed) {
+                    Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
+                    return@post
+                }
                 progressTv.text = outcome.message
                 setGrantButtonsEnabled(true)
                 renderList()
@@ -413,6 +502,7 @@ class PermissionPanelView(
                 val stillMissing = ids.filter { id -> statuses.any { st -> st.id == id && !st.granted } }
                 if (stillMissing.isEmpty()) {
                     progressTv.text = "所选权限均已就绪"
+                    scheduleAutoCloseIfReady()
                     return@post
                 }
                 val batches = PermCatalog.runtimeBatches(stillMissing)
@@ -482,15 +572,17 @@ class PermissionPanelView(
     }
 
     private fun setGrantButtonsEnabled(enabled: Boolean) {
+        isEnabled = enabled
+        updateHeader()
         val alpha = if (enabled) 1f else 0.55f
         grantAllBtn.alpha = alpha
         grantRequiredBtn.alpha = alpha
-        isEnabled = enabled
     }
 
     companion object {
         const val PANEL_W = 1380
         const val PANEL_H = 900
         private const val RESUME_RECHECK_DELAY_MS = 380L
+        private const val AUTO_CLOSE_ALL_READY_MS = 2_500L
     }
 }
