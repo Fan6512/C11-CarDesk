@@ -24,7 +24,6 @@ import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.core.media.MediaKeyRoute
 import com.cardesk.launcher.core.media.MediaKeyRuntime
 import com.cardesk.launcher.core.media.MusicController
-import com.cardesk.launcher.core.media.NotificationAccess
 import com.cardesk.launcher.ui.LaunchSplashView
 import com.cardesk.launcher.ui.LauncherView
 
@@ -134,14 +133,9 @@ class MainActivity : Activity() {
      */
     private val pendingReadyActions = ArrayList<(LauncherView) -> Unit>()
 
-    /**
-     * 已经因为「没通知使用权」跳过一次系统设置页。
-     *
-     * 防止从设置页返回后又跳一次（用户明明点了拒绝）。
-     */
-    private var notificationGuideShown = false
-
-    private val notificationCheck = Runnable { checkNotificationPermission() }
+    /** 启动权限自查是否已在本次 Activity 生命周期内执行过（防止重复排队弹窗）。 */
+    @Volatile
+    private var startupPermAuditStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -177,10 +171,8 @@ class MainActivity : Activity() {
         com.cardesk.launcher.core.SceneQuickControls.stateSource =
             com.cardesk.launcher.vehicle.leap.LeapStates::of
         com.cardesk.launcher.vehicle.leap.LeapStates.invalidate()
-        // 2.0.24：读 `/sdcard/leap_logcat`（车机日志）需要存储权限。
-        // 这是这台车机上**唯一**不需要 READ_LOGS、也不需要 ADB 的车辆数据来源，
-        // 缺权限的话胎压/续航/车速/能耗就全是空的。只在真的缺权限时问一次。
-        requestStorageOnce()
+        // 存储 / 定位 / 车控 / 通知使用权等统一由 startLaunchServices 末尾的启动权限自查处理；
+        // 移除旧的「只问一次」requestStorageOnce（用户误点拒绝后会永久漏检 /sdcard/leap_logcat 读取权限）。
 
         // 2.0.25：预置自动任务只在**首次**播种一次（含「开机 45 秒关行人警示音」）。
         runCatching { com.cardesk.launcher.core.ScheduledTasks.seedPresetsOnce(com.cardesk.launcher.core.Prefs(applicationContext)) }
@@ -507,24 +499,9 @@ class MainActivity : Activity() {
         }.onFailure { Logx.w(LogTags.MEDIA, "启动后唤起媒体 App 失败", it) }
 
 
-        // MainActivity.checkNotificationPermission():1297-1305 —— 没通知使用权就跳系统设置页。
-        // 这里延后一点再判：通知监听服务是**异步绑定**的，立刻判会把「还没绑上」误判成「没授权」，
-        // 白白把用户弹到系统设置页。
-        view.removeCallbacks(notificationCheck)
-        view.postDelayed(notificationCheck, NOTIFICATION_CHECK_DELAY_MS)
-        // 定位权限（天气要用）。真机上「权限显示已授予但一个位置都拿不到」——
-        // 根因是 AppOps 没打开（pm grant 只写 permission grant）。
-        // 这里走一次正常授权流程：system app 直接写 AppOps，普通安装走系统弹窗。
-        view.postDelayed(locationCheck, LOCATION_CHECK_DELAY_MS)
-        // 录音权限（氛围灯频谱要用）。
-        //
-        // ## 为什么启动时**不弹窗**
-        //
-        // 弹窗会打断首屏观感，而频谱是「氛围灯」这个可选功能的附属品。
-        // 所以启动时只走**不打扰用户**的特权路径（system app 直接开 AppOps）；
-        // 系统弹窗留到用户进「氛围灯」设置页时再要 —— 那时用户正要开这个功能，
-        // 弹窗最自然（见 `ui/SettingsOverlay.pageAmbient`）。
-        view.postDelayed(recordAudioCheck, RECORD_AUDIO_CHECK_DELAY_MS)
+        // 统一启动权限自查（替代原先分散的 notificationCheck / locationCheck / recordAudioCheck）：
+        // 后台先静默开系统特权 AppOps，再双层检查全部权限，按需弹统一授权面板。
+        scheduleStartupPermissionAudit(view)
     }
 
     /** 启动页淡出，随后移除自己（桌面已经完整可交互）。 */
@@ -663,58 +640,50 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 录音权限的**静默**检查（不弹窗）。
+     * 统一启动权限自查（替代旧的三套分散逻辑：存储只问一次 / 定位单独弹框 / 通知使用权直接跳设置页）。
      *
-     * system app 有 `SET_APPOP` 时直接把自己的录音 AppOps 打开；
-     * 拿不到也不影响任何功能（真正弹窗的时机在设置页）。
+     * - 延后 [STARTUP_PERM_CHECK_DELAY_MS] 等启动页淡出、首帧稳定后再跑，判定全在后台线程；
+     * - 先做系统特权 AppOps 自授（平台签名 system app 无感放行），再做权限 grant + AppOps 双层自查；
+     * - 缺「必需」或「推荐」权限且用户开着自动提醒 → 弹出统一权限面板（一键授权/系统弹窗/设置页）；
+     * - 仅「可选」权限（录音频谱）缺失 → 只记日志不弹窗，绝不把桌面顶去系统设置页。
      */
-    private val recordAudioCheck = Runnable {
-        // 第191轮：AppOps 查询/写入是**跨进程调用**，真机上开机那几秒要几百毫秒到几秒。
-        // 放主线程上会卡住启动页淡出动画和桌面首帧 → 挪到后台线程。
-        Thread {
-            runCatching {
-                val granted = com.cardesk.launcher.core.Permissions.hasRecordAudioAppOp(applicationContext)
-                if (!granted) {
-                    com.cardesk.launcher.core.Permissions.tryGrantRecordAudioAppOps(applicationContext)
+    private fun scheduleStartupPermissionAudit(view: LauncherView) {
+        if (startupPermAuditStarted) return
+        startupPermAuditStarted = true
+        view.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            Thread({
+                runCatching {
+                    com.cardesk.launcher.core.perm.PermissionCenter.tryPrivilegedSelfGrant(applicationContext)
                 }
-                Logx.i(
-                    LogTags.APP,
-                    "录音权限检查（不弹窗）",
-                    "granted" to granted,
-                    "state" to com.cardesk.launcher.core.Permissions.describeRecordAudioState(this@MainActivity),
-                )
-            }.onFailure { Logx.w(LogTags.APP, "录音权限检查失败", it) }
-        }.apply { name = "cardesk-perm-audio" }.start()
+                val snapshot = runCatching {
+                    com.cardesk.launcher.core.perm.PermissionCenter.checkAll(applicationContext)
+                }.getOrDefault(emptyList())
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    val autoCheck = com.cardesk.launcher.core.perm.PermissionCenter.isAutoCheckEnabled(applicationContext)
+                    val missing = com.cardesk.launcher.core.perm.PermCatalog.missingIds(snapshot)
+                    if (missing.isEmpty()) {
+                        Logx.i(LogTags.APP, "启动权限自查：全部权限已具备")
+                        return@post
+                    }
+                    Logx.event(LogTags.APP, "启动权限自查发现缺失", "missing" to missing.joinToString(","))
+                    if (!autoCheck) return@post
+                    if (com.cardesk.launcher.core.perm.PermCatalog.shouldPromptStartupDialog(snapshot)) {
+                        // 必需/推荐权限缺失 → 直接弹出权限自查与授权面板索要（每次启动最多自动弹一次）
+                        view.showPermissionCenter(snapshot)
+                    } else {
+                        // 仅可选权限（如录音）缺失 → 不打断首屏，用户开对应功能时会再要
+                        Logx.i(LogTags.APP, "启动权限自查：仅可选权限未授予，不弹窗", "missing" to missing.joinToString(","))
+                    }
+                }
+            }, "cardesk-perm-startup-audit").apply { isDaemon = true }.start()
+        }, STARTUP_PERM_CHECK_DELAY_MS)
     }
 
-    /**
-     * 申请定位权限（延后一点，别和桌面首帧抢）。
-     *
-     * ## 第191轮：静默判定挪到后台线程
-     *
-     * 判定要查 PackageManagerService 和 AppOpsService（**跨进程调用**），
-     * 真车开机那几秒系统自己也在忙 —— 这段在主线程上要几百毫秒到几秒。
-     *
-     * 以前它跑在主线程，而且 `LOCATION_CHECK_DELAY_MS = 3500` 正好卡在
-     * 启动页淡出动画（220ms）中间 → 启动页被多压 **3.7 秒**。
-     *
-     * 现在：静默判定在后台线程做，只有「真的要弹系统授权框」才回主线程
-     * （弹框必须在主线程）。
-     */
-    private val locationCheck = Runnable {
-        Thread {
-            val granted = runCatching {
-                com.cardesk.launcher.core.Permissions.ensureLocationSilently(applicationContext)
-            }.getOrDefault(false)
-            if (granted) return@Thread
-            // 需要系统授权框 → 回主线程弹。
-            mainHandler.post {
-                if (isFinishing || isDestroyed) return@post
-                runCatching {
-                    com.cardesk.launcher.core.Permissions.requestLocationDialog(this@MainActivity)
-                }.onFailure { Logx.w(LogTags.WEATHER, "定位权限处理失败", it) }
-            }
-        }.apply { name = "cardesk-perm-location" }.start()
+    /** 打开权限自查与一键授权面板（供设置页或外部调用）。 */
+    fun showPermissionCenter() {
+        whenLauncherReady { view -> view.showPermissionCenter() }
     }
 
     /**
@@ -741,6 +710,13 @@ class MainActivity : Activity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // 权限中心面板使用的独立 requestCode（0x6201~0x6203）优先路由给面板串行队列，
+        // 不复用 Permissions.REQUEST_STORAGE(4403) —— 那个分支批下来会顺手弹视频选择器。
+        if (launcher?.handlePermissionRequestResult(requestCode) == true) {
+            Logx.i(LogTags.SETTING, "权限中心运行时权限回调", "requestCode" to requestCode)
+            runCatching { launcher?.refreshWeather() }
+            return
+        }
         // 第219轮：存储权限批下来了 ⇒ 把**应用内视频选择器**接着打开。
         if (requestCode == com.cardesk.launcher.core.Permissions.REQUEST_STORAGE) {
             val granted = grantResults.isNotEmpty() &&
@@ -839,13 +815,10 @@ class MainActivity : Activity() {
         Logx.i(LogTags.APP, "onResume")
         logTopTasks("onResume")
         hideSystemUi()
-        // 从系统「通知使用权」页返回时再判一次：授权成功就不该再跳
-        // 从系统「应用权限」页返回时也再判一次定位。
+        // 从系统设置页 / 运行时授权返回时，若权限面板开着则自动复检；
+        // 未打开面板时不主动弹框或跳设置页（用户在桌面上操作时绝不打扰）。
         whenLauncherReady { view ->
-            view.removeCallbacks(notificationCheck)
-            view.postDelayed(notificationCheck, NOTIFICATION_CHECK_DELAY_MS)
-            view.removeCallbacks(locationCheck)
-            view.postDelayed(locationCheck, LOCATION_CHECK_DELAY_MS)
+            view.refreshPermissionPanelOnResume()
             // 授权 / 开关状态可能变了：重算「其它应用的沉浸策略」。
             //
             // 第三百五十五轮：带 `force = true` —— 回到桌面 / 拿回焦点正是
@@ -1031,103 +1004,7 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    /**
-     * 通知使用权检查 + 引导。
-     *
-     * **判定条件一致**：系统白名单里没有我们的通知监听组件 → 跳
-     * `android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS`。
-     *
-     * 只有这一条通路（只看
-     * `enabled_notification_listeners` 白名单串，所以它**总是弹**。
-     * 之前我们把条件放宽成「会话枚举有没有通路」（`MEDIA_CONTENT_CONTROL`
-     * 也算，于是平台签名的 system 包（自带该权限）在真机上永远不弹 ——
-     * 与行为不符，用户反馈「版是会弹的」。
-     *
-     * 与差异只有一处：**本次进程内只引导一次**
-     * 用户拒绝后不会被反复弹走（每次 onCreate 都会弹）。
-     */
-    private fun checkNotificationPermission() {
-        // 第191轮：查询通知监听服务白名单是**跨进程调用**，
-        // 真机上开机那几秒要几百毫秒 —— 放主线程上会卡住启动页淡出动画。
-        // 判定放后台线程；只有「要跳系统设置页」才回主线程。
-        Thread {
-            val granted = runCatching { NotificationAccess.isReferenceGranted(this@MainActivity) }
-                .getOrDefault(false)
-            mainHandler.post { handleNotificationPermissionResult(granted) }
-        }.apply { name = "cardesk-perm-notification" }.start()
-    }
-
-    /**
-     * 通知使用权判定的结果处理（**主线程**）。
-     *
-     * 「跳系统设置页」必须在主线程做（要起 Activity）。
-     */
-    private fun handleNotificationPermissionResult(granted: Boolean) {
-        if (isFinishing || isDestroyed) return
-        if (granted) {
-            if (notificationGuideShown) {
-                Logx.i(LogTags.APP, "通知使用权已授予", "state" to NotificationAccess.describeEnumeration(this))
-            }
-            notificationGuideShown = false
-            return
-        }
-        if (notificationGuideShown) return
-        notificationGuideShown = true
-        Logx.event(
-            LogTags.APP,
-            "未授予通知使用权，跳系统设置页引导",
-            "component" to NotificationAccess.referenceListenerComponent(this),
-        )
-        val opened = NotificationAccess.openSettings(this)
-        if (opened) {
-            // 没有这一步；只是给用户一个「为什么要跳」的提示，不改变任何行为
-            Toast.makeText(
-                this,
-                "请在系统设置中授予「通知使用权」，否则桌面无法读取音乐信息",
-                Toast.LENGTH_LONG,
-            ).show()
-        }
-        Logx.i(
-            LogTags.APP, "通知使用权引导结束",
-            "opened" to opened,
-            "state" to NotificationAccess.describeEnumeration(this),
-        )
-    }
-
     private fun hideSystemUi() = applyWindowBars(this)
-
-    /**
-     * 只为「读车机日志文件」申请一次存储权限（2.0.24）。
-     *
-     * 为什么是它：`/sdcard/leap_logcat` 里是车机日志服务落的日志，普通 App 用存储权限
-     * 就能读；而 `READ_LOGS`（logcat 直读）在这台车上拿不到、ADB 每次开机都要点授权。
-     * 所以这条是**唯一稳定**的车辆数据来源，缺权限就没有胎压/续航/车速/能耗。
-     *
-     * 只问一次：用 [Prefs] 记一个标志，用户拒绝了也不再反复弹（桌面弹窗抢焦点很烦）。
-     */
-    private fun requestStorageOnce() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        val perm = android.Manifest.permission.READ_EXTERNAL_STORAGE
-        if (checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            return
-        }
-        val prefs = com.cardesk.launcher.core.Prefs(this)
-        if (prefs.flag(KEY_STORAGE_ASKED, false)) return
-        prefs.setFlag(KEY_STORAGE_ASKED, true)
-        runCatching {
-            com.cardesk.launcher.core.log.Logx.i(
-                com.cardesk.launcher.core.log.LogTags.VEHICLE,
-                "申请存储权限（读车机日志用）",
-            )
-            requestPermissions(arrayOf(perm), REQ_STORAGE)
-        }.onFailure {
-            com.cardesk.launcher.core.log.Logx.w(
-                com.cardesk.launcher.core.log.LogTags.VEHICLE,
-                "申请存储权限失败",
-                it,
-            )
-        }
-    }
 
     /**
      * 按「用原车状态栏与 Dock」开关设置窗口的系统栏标志（第三百二十六轮）。
@@ -1601,12 +1478,6 @@ class MainActivity : Activity() {
         private const val REQ_INSTRUMENT_MASK_DAY = 0x5106
         private const val REQ_INSTRUMENT_MASK_NIGHT = 0x5107
 
-        /** 2.0.24：读车机日志所需的存储权限请求码。 */
-        private const val REQ_STORAGE = 0x5105
-
-        /** 存储权限是否已经问过（拒绝后不再反复弹）。 */
-        private const val KEY_STORAGE_ASKED = "storage_perm_asked"
-
         /**
          * 当前活着的桌面 Activity（全局 Dock 要把动作递进来时用）。
          *
@@ -1751,28 +1622,20 @@ class MainActivity : Activity() {
         /** 启动页淡出时长（毫秒）。要短到不挡操作，长到不闪。 */
         const val SPLASH_FADE_MS = 220L
 
-        /**
-         * 延迟多久再判通知使用权。
-         *
-         * 通知监听服务是系统异步绑定的，刚启动时通常还没绑上；
-         * 太早判会把「还没绑上」误判成「没授权」，白把用户弹到系统设置页。
-         */
-        const val NOTIFICATION_CHECK_DELAY_MS = 2000L
+        /** 延迟多久做统一的启动权限自查（等启动页淡出、首帧稳定后再后台判定）。 */
+        const val STARTUP_PERM_CHECK_DELAY_MS = 2800L
 
         /**
-         * 延迟多久再申请定位权限。
-         *
-         * 定位权限是天气的前提，但弹窗会打断首屏观感 —— 延后一点再问。
-         * 用户拒绝后不会重复弹（系统行为），只在 `onResume` 再判一次状态。
+         * 静态入口：供 `SettingsOverlay` 等拿不到 `MainActivity` 实例的地方打开权限自查面板。
+         * 在面板上用户可以自己跳系统设置页，回来后 `onResume` 自动复检，因此这里不直接跳系统页。
          */
-        const val LOCATION_CHECK_DELAY_MS = 3500L
-
-        /**
-         * 延迟多久做**录音权限的静默检查**（只开 AppOps，不弹窗）。
-         *
-         * 跟定位一样延后一点，别和桌面首帧抢；
-         * 真正的系统弹窗在用户进「氛围灯」设置页时才发起。
-         */
-        const val RECORD_AUDIO_CHECK_DELAY_MS = 4000L
+        @JvmStatic
+        fun openPermissionCenter() {
+            val act = instance ?: return
+            act.runOnUiThread {
+                runCatching { act.showPermissionCenter() }
+                    .onFailure { Logx.w(LogTags.SETTING, "打开权限中心失败", it) }
+            }
+        }
     }
 }

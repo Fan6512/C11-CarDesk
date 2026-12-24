@@ -5781,6 +5781,28 @@ class SettingsOverlay(
         //   读车辆数据（电量/车速/胎压…）= READ_LOGS
         // 两者都带 development 标记，可以 pm grant 授给普通应用 ——
         // 授一次就永久有效，之后**完全不需要 ADB**，也就不会再弹 USB 授权框。
+        section("权限自查与启动检查")
+        val permSnap = com.cardesk.launcher.core.perm.PermissionCenter.lastSnapshot
+        val permSummary = if (permSnap.isEmpty()) {
+            "点下方按钮立即检查并一键授权（车控/存储/悬浮窗/定位/通知/无障碍）"
+        } else {
+            com.cardesk.launcher.core.perm.PermCatalog.summary(permSnap) +
+                "  上次检查：" + java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(permSnap.let { java.util.Date(com.cardesk.launcher.core.perm.PermissionCenter.lastCheckedAtMs) })
+        }
+        val permOk = permSnap.isNotEmpty() &&
+            !com.cardesk.launcher.core.perm.PermCatalog.shouldPromptStartupDialog(permSnap)
+        kvRow("权限总览", permSummary, permOk)
+        switchRow(
+            "启动时自动检查并提示缺失权限",
+            com.cardesk.launcher.core.perm.PermissionCenter.isAutoCheckEnabled(context),
+        ) { enabled ->
+            com.cardesk.launcher.core.perm.PermissionCenter.setAutoCheckEnabled(context, enabled)
+        }
+        kvRow("检查策略", "缺必需弹授权面板，缺推荐仅轻提示（不再强行切去系统通知设置页）", true)
+        actionButton("权限自查与一键授权", primary = true, full = true) {
+            com.cardesk.launcher.MainActivity.openPermissionCenter()
+        }
+
         section("车控与车辆数据（一次授权）")
         val missing = com.cardesk.launcher.vehicle.leap.PermGrant.missing(context)
         if (missing.isEmpty()) {
@@ -6575,6 +6597,9 @@ class SettingsOverlay(
         // 「哪一项没就绪 → 点一键跳转 / 复制 adb 命令」。
         // 之所以放诊断页而不是各功能页：用户排障时第一反应是进这里看「到底缺什么」。
         section("接管所需权限")
+        actionButton("打开统一权限自查面板（一键检查与索要全部权限）", primary = true, full = true) {
+            com.cardesk.launcher.MainActivity.openPermissionCenter()
+        }
         kvRow(
             "写系统设置（方控接管）",
             com.cardesk.launcher.vehicle.leap.LeapIo.statusLine(),

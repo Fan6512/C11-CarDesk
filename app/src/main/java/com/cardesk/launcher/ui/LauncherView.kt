@@ -695,6 +695,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
      */
     private var builtEnhancedNav = false
     private var navSlotDialog: NavSlotDialog? = null
+    private var permissionDialog: PermissionPanelView? = null
     /** Dock 拖动排序模式下的顶部悬浮控制条（高度 968，完整让出底部 112px 给 Dock 拖动）。 */
     private var dockReorderOverlay: FrameLayout? = null
 
@@ -1923,6 +1924,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
         climate = null
         hvac = null
         navSlotDialog = null
+        permissionDialog = null
         dockReorderOverlay = null
         if (DockBarView.reorderMode) DockBarView.setReorderMode(context, false)
         recentTasksPage = null
@@ -3364,6 +3366,42 @@ class LauncherView(context: Context) : FrameLayout(context) {
         navSlotDialog = dialog
         content.addView(dialog, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
+
+    /** 打开统一的权限自查与一键授权面板（已打开时置顶并静默刷新）。 */
+    @JvmOverloads
+    fun showPermissionCenter(initial: List<com.cardesk.launcher.core.perm.PermItemStatus>? = null) {
+        val existing = permissionDialog
+        if (existing != null && existing.parent != null) {
+            existing.bringToFront()
+            existing.refreshStatuses(silent = true)
+            return
+        }
+        var c: android.content.Context? = context
+        while (c is android.content.ContextWrapper && c !is android.app.Activity) {
+            c = c.baseContext
+        }
+        val act = c as? android.app.Activity ?: return
+        val dialog = PermissionPanelView(context, resolveDialogPalette(), act, initial)
+        dialog.onClose = {
+            removeAnimated(dialog) {
+                if (permissionDialog === dialog) permissionDialog = null
+                GlobalDockService.refreshStyleAndSlots()
+            }
+        }
+        permissionDialog = dialog
+        // 挂在 content 最顶层（在状态栏与设置层之上），关闭时 removeAnimated 从 content 摘除
+        content.addView(dialog, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        GlobalDockService.refreshStyleAndSlots()
+    }
+
+    /** 从系统设置页返回桌面时自动复检权限面板。 */
+    fun refreshPermissionPanelOnResume() {
+        permissionDialog?.onHostResume()
+    }
+
+    /** 把运行时权限结果转给权限面板（未命中面板时返回 false 走原分支）。 */
+    fun handlePermissionRequestResult(requestCode: Int): Boolean =
+        permissionDialog?.handleRequestPermissionsResult(requestCode) ?: false
 
     /**
      * 解析当前配色。
@@ -8603,6 +8641,7 @@ fun toggleCam360() {
         vehiclePage != null -> "vehiclePage"
         recentTasksPage != null -> "recentTasks"
         dockReorderOverlay != null -> "dockReorder"
+        permissionDialog != null -> "permissionDialog"
         navSlotDialog != null -> "navSlotDialog"
         taskList != null -> "taskList"
         taskEditor != null -> "taskEditor"
@@ -8625,6 +8664,7 @@ fun toggleCam360() {
             vehiclePage != null ||
             recentTasksPage != null ||
             dockReorderOverlay != null ||
+            permissionDialog != null ||
             navSlotDialog != null ||
             taskList != null ||
             taskEditor != null ||
@@ -9427,6 +9467,13 @@ fun toggleCam360() {
     /** 由 Activity 转发返回键：先关浮层，再回首页；都没得关时返回 false。 */
     fun onBack(): Boolean {
         Logx.event(LogTags.APP, "返回键")
+        // 权限自查面板挂在 content 最顶层，返回键优先收它
+        permissionDialog?.let { dlg ->
+            if (dlg.parent != null) {
+                dlg.close()
+                return true
+            }
+        }
         // 2.0.45：编辑器比面板更靠上，先关它。
         if (quickPanelEditor != null) {
             closeQuickPanelEditor()
