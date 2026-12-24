@@ -1,0 +1,123 @@
+package com.cardesk.launcher.core.log
+
+import android.content.Context
+import com.cardesk.launcher.core.AdbBridge
+import com.cardesk.launcher.core.perm.PermCatalog
+import com.cardesk.launcher.core.perm.PermissionCenter
+import com.cardesk.launcher.core.perm.WifiAdbEnabler
+import com.cardesk.launcher.vehicle.leap.LeapIo
+import com.cardesk.launcher.vehicle.leap.LeapLink
+import com.cardesk.launcher.vehicle.leap.PrivilegeBridge
+import com.cardesk.launcher.vehicle.powertrain.PowertrainService
+import com.cardesk.launcher.vehicle.signal.VehicleSignalHub
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 诊断状态采集器（Android 胶水层，**只读**）。
+ *
+ * - 绝不调用任何 `enable*` / `restore*` / `selfTest` 等会改车机状态的函数；
+ * - 所有段落独立 `runCatching`，某一段挂了只写一行错误，不影响其余段与日志导出；
+ * - 必须在后台线程调用（`PrivilegeBridge.online()` 有一次最多 ~600ms 的本地 HTTP 探测）。
+ */
+object DiagnosticProbe {
+
+    /** 汇总三段运行快照：动力与信号、ADB 与底座、权限实测。 */
+    fun runtimeSections(context: Context, freshPermissions: Boolean = false): List<Pair<String, String>> {
+        val app = context.applicationContext
+        val out = ArrayList<Pair<String, String>>()
+        out.add("动力类型与信号融合" to safe { powertrainSection(app) })
+        out.add("ADB 与权限底座" to safe { adbSection(app) })
+        out.add("权限实测" to safe { permissionSection(app, freshPermissions) })
+        return out
+    }
+
+    /** 完整健康自检（阻塞，后台线程调用）：最近落盘日志 + 规则扫描 + 运行快照。 */
+    fun runHealthReport(context: Context, freshPermissions: Boolean = false): LogAnalyzer.HealthReport {
+        val raw = runCatching { Logx.tail(HEALTH_TAIL_LINES) }.getOrDefault("")
+        val records = LogAnalyzer.parseText(raw)
+        val sections = runCatching { runtimeSections(context, freshPermissions) }.getOrDefault(emptyList())
+        return LogAnalyzer.analyze(records, runtimeSections = sections)
+    }
+
+    private fun powertrainSection(app: Context): String {
+        PowertrainService.attach(app)
+        val pt = PowertrainService.current(app)
+        val cap = PowertrainService.capabilities(app)
+        val timeStr = if (pt.decidedAtMs > 0L) {
+            SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(Date(pt.decidedAtMs))
+        } else {
+            "未判定"
+        }
+        return buildString {
+            append("判定结果：").append(pt.type.label).append("（来源=").append(pt.source.label)
+                .append("，时间=").append(timeStr).append("）\n")
+            append("证据摘要：").append(pt.evidenceSummary.ifEmpty { "-" }).append('\n')
+            append("最近判型说明：").append(PowertrainService.lastReasonSummary()).append('\n')
+            append("门控：油量显隐=").append(cap.showFuelPercent)
+                .append("，能量模式=").append(cap.showEnergyMode)
+                .append("，保电可写=").append(cap.allowForceChargeWrite)
+                .append("，ISS后台允许=").append(cap.issBackgroundAllowed).append('\n')
+            append(VehicleSignalHub.describe())
+        }
+    }
+
+    private fun adbSection(app: Context): String {
+        return buildString {
+            val adb = runCatching { AdbBridge.AdbRuntime.state(app) }.getOrNull()
+            if (adb != null) {
+                append("系统 ADB：uid=").append(adb.uid)
+                    .append(" 平台签名=").append(adb.platformSigned)
+                    .append(" adb_enabled=").append(adb.adbSetting)
+                    .append(" dev_enabled=").append(adb.devSetting).append('\n')
+                append("无线端口：service=").append(adb.servicePort)
+                    .append(" persist=").append(adb.persistPort)
+                    .append(" 5555可连接=").append(adb.portOpen)
+                    .append(" 本机IP=").append(adb.localIp).append('\n')
+                append("USB functions=").append(adb.usbFunctions)
+                    .append(" adbd=").append(adb.adbdService)
+                    .append(" 恢复快照：").append(adb.restoreSummary).append('\n')
+            } else {
+                append("系统 ADB：读取失败\n")
+            }
+            append("LeapLink：state=").append(LeapLink.state)
+                .append(" connected=").append(LeapLink.connected())
+                .append(" lastQuietError=").append(LeapLink.lastQuietError.ifEmpty { "无" }).append('\n')
+            append("WifiAdbEnabler：").append(WifiAdbEnabler.lastDetail).append('\n')
+            append("LeapIo：").append(runCatching { LeapIo.statusLine() }.getOrDefault("读取失败"))
+                .append(" shellReady=").append(runCatching { LeapIo.shellReady() }.getOrDefault(false)).append('\n')
+            // 只输出在线状态与错误原因，不把 loopback token 打印进可分享的报告里。
+            val online = runCatching { PrivilegeBridge.online() }.getOrDefault(false)
+            append("PrivilegeBridge 底座：online=").append(online)
+                .append(" lastError=").append(if (online) "无" else PrivilegeBridge.lastError.ifEmpty { "无" }).append('\n')
+        }
+    }
+
+    private fun permissionSection(app: Context, freshPermissions: Boolean): String {
+        val list = if (freshPermissions) {
+            PermissionCenter.checkAll(app, freshProbe = false)
+        } else {
+            PermissionCenter.lastSnapshot.ifEmpty { runCatching { PermissionCenter.checkAll(app, freshProbe = false) }.getOrDefault(emptyList()) }
+        }
+        if (list.isEmpty()) return "权限快照为空（读取失败或尚未完成检查）"
+        val sb = StringBuilder()
+        sb.append("汇总：").append(PermCatalog.summary(list))
+        val missing = PermCatalog.missingTitles(list)
+        if (missing.isNotEmpty()) sb.append("\n未授予项：").append(missing.joinToString("、"))
+        sb.append('\n')
+        for (spec in PermCatalog.ALL) {
+            val st = list.firstOrNull { it.id == spec.id }
+            sb.append("- ").append(spec.title).append("：")
+                .append(if (st?.granted == true) "已授予" else "未授予")
+            if (!st?.detail.isNullOrEmpty()) sb.append("（").append(st?.detail).append("）")
+            sb.append('\n')
+        }
+        return sb.toString()
+    }
+
+    private fun safe(block: () -> String): String =
+        runCatching { block() }.getOrElse { "读取异常：${it.javaClass.simpleName}: ${it.message}" }
+
+    private const val HEALTH_TAIL_LINES = 4_000
+}

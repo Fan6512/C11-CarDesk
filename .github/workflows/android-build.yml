@@ -52,7 +52,8 @@ jobs:
           ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest \
             --tests "com.cardesk.launcher.vehicle.powertrain.*" \
             --tests "com.cardesk.launcher.vehicle.signal.*" \
-            --tests "com.cardesk.launcher.core.perm.*"
+            --tests "com.cardesk.launcher.core.perm.*" \
+            --tests "com.cardesk.launcher.core.log.LogAnalyzerTest"
 
       - name: Run broad unit tests
         if: ${{ inputs.run_broad_tests }}

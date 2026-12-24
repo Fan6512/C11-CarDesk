@@ -7228,11 +7228,102 @@ class SettingsOverlay(
                     BUTTON_GAP,
                 )
                 hostCol.addView(btnRow, LinearLayout.LayoutParams(-1, -2))
+
+                section("日志检测")
+                noteRaw(
+                    logLastCheckSummary.ifBlank {
+                        "可一键扫描崩溃、权限拒绝、ADB/底座断连、车控写入失败、信号与动力判型异常，并给出处理建议。"
+                    },
+                )
+                actionPair(
+                    "一键健康自检",
+                    "只看异常日志",
+                    leftPrimary = true,
+                    onLeft = { runHealthCheckFlow() },
+                    onRight = {
+                        logFilterModeIndex = LOG_FILTER_ISSUES_INDEX
+                        rebuildKeepScroll()
+                    },
+                )
             }
             inColumn(right) {
                 recentLogColumn()
             }
         }
+    }
+
+    private var logFilterModeIndex: Int = 0
+    private var logLastCheckSummary: String = ""
+
+    private fun runHealthCheckFlow() {
+        Toast.makeText(context, "正在后台扫描日志与车辆状态…", Toast.LENGTH_SHORT).show()
+        val appCtx = context.applicationContext
+        Thread({
+            val report = runCatching {
+                com.cardesk.launcher.core.log.DiagnosticProbe.runHealthReport(appCtx, freshPermissions = false)
+            }.getOrNull()
+            post {
+                if (report == null) {
+                    Toast.makeText(context, "自检读取失败，请重试或直接导出诊断包", Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                logLastCheckSummary = report.shortSummary()
+                showHealthReportPanel(report)
+                rebuildKeepScroll()
+            }
+        }, "cardesk-health-check").apply { isDaemon = true }.start()
+    }
+
+    /** 在设置层内部弹出的自检报告面板（挂在 SettingsOverlay 自身顶层，无窗口 token 问题）。 */
+    private fun showHealthReportPanel(report: com.cardesk.launcher.core.log.LogAnalyzer.HealthReport) {
+        val dim = FrameLayout(context).apply {
+            setBackgroundColor(Color.argb(190, 0, 0, 0))
+            isClickable = true
+        }
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(sc(32), sc(26), sc(32), sc(24))
+            background = Ui.round(pal.surfaceStrong, sc(24).toFloat(), sc(2).toFloat(), pal.accent)
+        }
+        val titleTv = stext("日志健康自检报告", 24f, pal.text).apply { setTypeface(typeface, Typeface.BOLD) }
+        card.addView(titleTv, LinearLayout.LayoutParams(-1, -2))
+        val verdictTv = stext(
+            report.verdictLabel + "（错误 ${report.errorCount} / 警告 ${report.warnCount}）",
+            18f,
+            if (report.verdictLevel >= 2) pal.warn else pal.ok,
+        ).apply { setTypeface(typeface, Typeface.BOLD) }
+        card.addView(verdictTv, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = sc(8) })
+
+        val sv = ScrollView(context)
+        val bodyTv = stext(report.toText(), 16f, pal.text).apply {
+            setLineSpacing(sc(4).toFloat(), 1.2f)
+        }
+        sv.addView(bodyTv, ViewGroup.LayoutParams(-1, -2))
+        card.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f).also {
+            it.topMargin = sc(14)
+            it.bottomMargin = sc(8)
+        })
+
+        val btnRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        fun addDlgBtn(v: TextView, gap: Int, onClick: () -> Unit) {
+            v.setOnClickListener { onClick() }
+            btnRow.addView(v, LinearLayout.LayoutParams(0, sc(64), 1f).also {
+                it.topMargin = sc(12); it.bottomMargin = sc(24)
+                if (gap > 0) it.leftMargin = sc(gap)
+            })
+        }
+        addDlgBtn(makeButton("导出完整诊断包", primary = true, danger = false, full = false), 0) {
+            com.cardesk.launcher.core.log.LogTools.export(context) { msg ->
+                com.cardesk.launcher.core.log.LogTools.toast(context, msg)
+            }
+        }
+        addDlgBtn(makeButton("关闭报告", primary = false, danger = false, full = false), 16) {
+            (dim.parent as? ViewGroup)?.removeView(dim)
+        }
+        card.addView(btnRow, LinearLayout.LayoutParams(-1, -2))
+
+        dim.addView(card, LayoutParams(sc(1180), sc(800), Gravity.CENTER))
+        addView(dim, LayoutParams(-1, -1))
     }
 
     /**
@@ -7246,14 +7337,44 @@ class SettingsOverlay(
      */
     private fun recentLogColumn() {
         section("最近日志")
-        val raw = com.cardesk.launcher.core.log.LogTools.preview(LOG_PREVIEW_LINES)
-        val lines = raw.split('\n').filter { it.isNotBlank() }
-        if (lines.isEmpty() || raw.startsWith("(暂无日志)")) {
-            noteRaw("(暂无日志)")
+        val modes = LOG_FILTER_MODES
+        val modeIdx = logFilterModeIndex.coerceIn(0, modes.lastIndex)
+        chipRow(
+            "",
+            modes.map { it.label },
+            modeIdx,
+            compact = true,
+            height = LOG_CHIP_ROW_H,
+            subtitle = null,
+            subtitleMarked = false,
+        ) { idx ->
+            logFilterModeIndex = idx
+            rebuildKeepScroll()
+        }
+
+        val raw = runCatching { com.cardesk.launcher.core.log.Logx.tail(LOG_SCAN_TAIL_LINES) }.getOrDefault("")
+        val records = com.cardesk.launcher.core.log.LogAnalyzer.parseText(raw)
+        val shown = com.cardesk.launcher.core.log.LogAnalyzer
+            .filter(records, modes[modeIdx], maxOut = LOG_PREVIEW_LINES)
+            .takeLast(LOG_PREVIEW_LINES)
+        if (shown.isEmpty()) {
+            noteRaw(if (records.isEmpty()) "(暂无日志)" else "当前筛选条件下无匹配（已扫描最近 ${records.size} 条记录）")
             return
         }
-        lines.forEach { line ->
-            val entry = parseLogLine(line)
+        noteRaw("最近 ${records.size} 条中命中 ${shown.size} 条（导出包附完整异常原文）")
+        shown.forEach { rec ->
+            val lvl = when (rec.level) {
+                'E' -> LogLevel.ERROR
+                'W' -> LogLevel.WARN
+                'D' -> LogLevel.DEBUG
+                else -> LogLevel.INFO
+            }
+            val body = buildString {
+                val shortTag = rec.tag.removePrefix("CarDesk/")
+                if (shortTag.isNotEmpty()) append(shortTag).append(' ')
+                append(rec.message)
+                if (rec.continuation.isNotEmpty()) append("  [含").append(rec.continuation.size).append("行堆栈]")
+            }
             val holder = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -7263,21 +7384,21 @@ class SettingsOverlay(
             // 「12:34:56」在原字号下正好 62px 宽（列宽 66），
             // 1.6 档会变成约 100px —— 列宽不放大就会被截成「12:34:」。
             holder.addView(
-                stext(entry.time, LOG_TIME_TEXT, pal.textFaint).apply { gravity = Gravity.CENTER_VERTICAL },
+                stext(rec.time.ifEmpty { "--:--:--" }, LOG_TIME_TEXT, pal.textFaint).apply { gravity = Gravity.CENTER_VERTICAL },
                 LinearLayout.LayoutParams(sc(LOG_TIME_W), -1),
             )
             holder.addView(
-                stext(entry.level.label, LOG_BADGE_TEXT, levelColor(entry.level)).apply {
+                stext(lvl.label, LOG_BADGE_TEXT, levelColor(lvl)).apply {
                     gravity = Gravity.CENTER
                     background = Ui.round(
-                        pal.withAlpha(levelColor(entry.level), PILL_TAG_FILL_ALPHA),
+                        pal.withAlpha(levelColor(lvl), PILL_TAG_FILL_ALPHA),
                         BADGE_RADIUS,
                     )
                 },
                 LinearLayout.LayoutParams(sc(LOG_BADGE_W), sc(LOG_BADGE_H)).also { it.leftMargin = sc(6) },
             )
             holder.addView(
-                stext(entry.body, LOG_BODY_TEXT, pal.textDim).apply {
+                stext(body, LOG_BODY_TEXT, if (lvl == LogLevel.ERROR) pal.warn else pal.textDim).apply {
                     gravity = Gravity.CENTER_VERTICAL
                     maxLines = 1
                     ellipsize = android.text.TextUtils.TruncateAt.END
@@ -7668,6 +7789,15 @@ class SettingsOverlay(
 
         /** 左栏宽度：面板内 x450..1240（右栏「最近日志」起 x1273）。 */
         const val LOG_LEFT_W = 790
+        val LOG_FILTER_MODES = listOf(
+            com.cardesk.launcher.core.log.LogAnalyzer.FilterMode.ALL,
+            com.cardesk.launcher.core.log.LogAnalyzer.FilterMode.ERROR,
+            com.cardesk.launcher.core.log.LogAnalyzer.FilterMode.WARN_UP,
+            com.cardesk.launcher.core.log.LogAnalyzer.FilterMode.ISSUES,
+            com.cardesk.launcher.core.log.LogAnalyzer.FilterMode.SIGNAL,
+        )
+        const val LOG_FILTER_ISSUES_INDEX = 3
+        const val LOG_SCAN_TAIL_LINES = 1500
 
         /** 日志级别那行 chips 的高度（画板 组标题下紧跟一行 chips，约 68）。 */
         const val LOG_CHIP_ROW_H = 68

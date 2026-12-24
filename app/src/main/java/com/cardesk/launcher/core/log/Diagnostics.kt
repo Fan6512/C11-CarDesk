@@ -172,6 +172,39 @@ object Diagnostics {
                 zos.putNextEntry(ZipEntry("summary.txt"))
                 zos.write(summary.toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
+                // M 日志检测工具：随诊断包附带健康自检报告、异常筛选原文（含堆栈续行）与动力/信号/ADB 快照。
+                // 附件生成失败绝不能拖垮原有 summary.txt + logs/ 导出，独立兜底写错误说明。
+                runCatching {
+                    val allText = picked.joinToString("\n") { p ->
+                        runCatching { p.file.readText(Charsets.UTF_8) }.getOrDefault("")
+                    }
+                    val lines = allText.split('\n').takeLast(30_000)
+                    val records = LogAnalyzer.parseLines(lines)
+                    val sections = runCatching { DiagnosticProbe.runtimeSections(app, freshPermissions = false) }
+                        .getOrDefault(emptyList())
+                    val report = LogAnalyzer.analyze(records, runtimeSections = sections)
+                    putZipText(zos, "health_report.txt", report.toText())
+                    val issueRecords = LogAnalyzer.filter(records, LogAnalyzer.FilterMode.ISSUES, maxOut = 800)
+                    val issuesBody = buildString {
+                        append("CarDesk 异常筛选日志：命中 ").append(issueRecords.size)
+                            .append(" 条（本次导出扫描错误共 ").append(report.errorCount)
+                            .append(" 条、警告 ").append(report.warnCount).append(" 条）\n\n")
+                        issueRecords.forEach { r ->
+                            append(r.rawText).append('\n')
+                        }
+                    }
+                    putZipText(zos, "filtered_issues.log", issuesBody)
+                    putZipText(
+                        zos,
+                        "signal_powertrain_snapshot.txt",
+                        sections.joinToString("\n\n") { (title, body) -> "[$title]\n$body" },
+                    )
+                }.onFailure { err ->
+                    Logx.w(TAG, "生成诊断包自检附件失败", err)
+                    runCatching {
+                        putZipText(zos, "health_report.txt", "自检附件生成异常: ${err.message}\n（不影响 summary.txt 与 logs/）\n")
+                    }
+                }
                 for (item in picked) {
                     val entryName = "logs/${item.file.name}"
                     zos.putNextEntry(ZipEntry(entryName))
@@ -235,6 +268,12 @@ object Diagnostics {
      * 切点大概率落在某一行中间 ⇒ 写进包里的第一行是**半行**，
      * grep 时会很别扭。所以先丢掉被切断的那半行，从下一个换行开始写。
      */
+    private fun putZipText(zos: ZipOutputStream, name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+    }
+
     private fun copyTail(out: OutputStream, file: File, maxBytes: Long) {
         val len = file.length()
         if (len <= maxBytes) {
