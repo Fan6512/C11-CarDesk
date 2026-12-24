@@ -78,6 +78,9 @@ object ApkStore {
      * 和「网络不通」要区分开 —— 后者是问题，前者只是还没传。
      */
     fun fetchIndex(context: Context, timeoutMs: Int = 10_000): FetchResult {
+        if (!com.cardesk.launcher.core.update.ArtifactPolicy.THIRD_PARTY_APK_ENABLED) {
+            return FetchResult.Failed(com.cardesk.launcher.core.update.ArtifactPolicy.DISABLED_REASON)
+        }
         return try {
             val conn = URL(INDEX_URL).openConnection() as HttpURLConnection
             conn.connectTimeout = timeoutMs
@@ -116,6 +119,7 @@ object ApkStore {
         onProgress: (Int) -> Unit = {},
         onDetail: (Long, Long, Long) -> Unit = { _, _, _ -> },
     ): File? {
+        if (!com.cardesk.launcher.core.update.ArtifactPolicy.THIRD_PARTY_APK_ENABLED) return null
         // 文件名来自清单（外部数据）—— 只取最后一段，别让它带路径
         val fileName = entry.file.substringAfterLast('/').ifBlank { "app.apk" }
         val target = File(File(context.cacheDir, "apkstore"), fileName)
@@ -159,5 +163,7 @@ object ApkStore {
      * 「文件是否是个能解析的 APK」仍然会查。
      */
     fun install(context: Context, apk: File): AppUpdate.InstallResult =
-        AppUpdate.installExternal(context, apk)
+        if (!com.cardesk.launcher.core.update.ArtifactPolicy.THIRD_PARTY_APK_ENABLED)
+            AppUpdate.InstallResult.Fail(com.cardesk.launcher.core.update.ArtifactPolicy.DISABLED_REASON)
+        else AppUpdate.installExternal(context, apk)
 }
