@@ -135,7 +135,7 @@ object LogAnalyzer {
                 }
             }
             sb.append("\n提示：本报告会随「导出诊断包」写入 zip 内的 health_report.txt，\n")
-                .append("同时包内 filtered_issues.log 收录了全部异常筛选命中的原文与堆栈。\n")
+                .append("同时包内 filtered_issues.log 仅记录命中的时间、级别和类型，不含原文与堆栈。\n")
             return sb.toString()
         }
     }

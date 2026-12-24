@@ -264,11 +264,7 @@ class CarControlPanel(
             "light_auto" -> LeapActuator.light(LeapSpec.EXTRA_AUTO_LIGHT, true)
             "light_off" -> LeapActuator.light(LeapSpec.EXTRA_ALL_LIGHT_OFF, true)
 
-            "mode_comfort" -> LeapActuator.driverMode(LeapSpec.MODE_COMFORT)
-            "mode_sport" -> LeapActuator.driverMode(LeapSpec.MODE_SPORT)
-            "mode_custom" -> LeapActuator.driverMode(LeapSpec.MODE_CUSTOM)
-            "mode_extreme" -> LeapActuator.driverMode(LeapSpec.MODE_EXTREME)
-            "mode_eco" -> LeapActuator.driverMode(LeapSpec.MODE_ECO)
+            "mode_comfort", "mode_sport", "mode_custom", "mode_extreme", "mode_eco" -> false
 
             "scn_guard" -> LeapActuator.scene(LeapSpec.EXTRA_GUARD, on)
             "scn_rest" -> LeapActuator.scene(LeapSpec.EXTRA_REST, on)

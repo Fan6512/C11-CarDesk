@@ -470,23 +470,8 @@ class KeyActionExecutor(
      * 目标非法 / 已经在目标模式 ⇒ 记日志后不动（不打扰用户）。
      */
     private fun switchDriveMode(target: Int, source: String) {
-        if (!DriveModeSwitch.isValidTarget(target)) {
-            Logx.w(LogTags.KEYS, "按键增强：驾驶模式目标非法", "source" to source, "target" to target)
-            return
-        }
-        VehicleController.setDriveMode(target) { ok, message ->
-            Logx.i(
-                LogTags.KEYS,
-                "按键增强：驾驶模式结果",
-                "source" to source,
-                "target" to target,
-                "ok" to ok,
-                "message" to message,
-            )
-            if (!ok) {
-                Toast.makeText(context, message.ifEmpty { "驾驶模式切换失败" }, Toast.LENGTH_SHORT).show()
-            }
-        }
+        // 方控快捷动作不绕过桌面双重确认。
+        Toast.makeText(context, "请在桌面驾驶模式面板确认切换", Toast.LENGTH_SHORT).show()
     }
 
     /** 切换 360 环影。 */

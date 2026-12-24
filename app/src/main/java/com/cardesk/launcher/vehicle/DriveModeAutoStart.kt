@@ -54,6 +54,7 @@ object DriveModeAutoStart {
             Logx.d(LogTags.VEHICLE, "自动切换驾驶模式：开关关闭", "trigger" to trigger)
             return
         }
+        if (!com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(app).allowDriveModeWrite) return
         val target = prefs.startSwitchMode
         if (!DriveModeSwitch.isValidTarget(target)) {
             Logx.w(

@@ -373,6 +373,10 @@ object VehicleController {
      * @param onResult `(ok, message)`，message 可直接展示给用户
      */
     fun setDriveMode(value: Int, onResult: (Boolean, String) -> Unit) {
+        if (!com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(appContext()).allowDriveModeWrite) {
+            onResult(false, "动力类型未确认，暂不允许切换驾驶模式")
+            return
+        }
         if (!initialized || !::gateway.isInitialized) {
             Logx.w(LogTags.VEHICLE, "切换驾驶模式被忽略（车控未初始化）", "value" to value)
             onResult(false, "车控还没连接好，稍后再试")
@@ -381,6 +385,10 @@ object VehicleController {
         val gw = gateway
         val mock = gw.id == "mock"
         Thread {
+            if (!com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(appContext()).allowDriveModeWrite) {
+                main.post { onResult(false, "动力类型未确认，暂不允许切换驾驶模式") }
+                return@Thread
+            }
             val label = DriveMode.fullLabel(value)
             // 两参优先 + zone 降级（与对标 App DriveModeController.writeDriveModeAdaptApi 一致）。
             var written = DriveModeSwitch.write(gw, value)

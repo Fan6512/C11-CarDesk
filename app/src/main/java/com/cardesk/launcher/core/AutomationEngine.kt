@@ -307,7 +307,7 @@ object AutomationEngine {
     fun evaluate(tasks: List<ScheduledTask>, snapshot: Snapshot, nowMs: Long): List<ScheduledTask> {
         val triggered = mutableListOf<ScheduledTask>()
         for (task in tasks) {
-            if (!task.enabled || ScheduledTasks.isStartupCondition(task.condition)) continue
+            if (!task.enabled || !ScheduledTasks.isAutomaticActionAllowed(task.action) || ScheduledTasks.isStartupCondition(task.condition)) continue
             val matched = matches(task, snapshot) ?: continue
             if (!matched) {
                 lastMatched[task.id] = false
@@ -588,6 +588,11 @@ object AutomationEngine {
 
     /** 执行单条动作（供自动任务引擎与开机/进桌面调度共用）。 */
     fun executeAction(context: Context, task: ScheduledTask) {
+        // 执行端拒绝历史配置中的危险自动操作；不修改用户存量任务。
+        if (!ScheduledTasks.isAutomaticActionAllowed(task.action)) {
+            Logx.w(LogTags.TASK, "自动任务已拒绝：此动作不允许自动执行", "id" to task.id)
+            return
+        }
         when (task.action) {
             ScheduledTasks.ACTION_SEAT_HEAT_DRIVER -> {
                 val lvl = task.target.toIntOrNull()?.coerceIn(0, 3) ?: 2
@@ -624,11 +629,7 @@ object AutomationEngine {
                     .setTempC(passenger = false, celsius = celsius)
                 Logx.i(LogTags.TASK, "自动任务设定主驾温度", "celsius" to celsius, "ok" to ok)
             }
-            ScheduledTasks.ACTION_DRIVE_MODE -> {
-                val mode = task.target.toIntOrNull() ?: com.cardesk.launcher.vehicle.leap.LeapSpec.MODE_COMFORT
-                val ok = com.cardesk.launcher.vehicle.leap.LeapActuator.driverMode(mode)
-                Logx.i(LogTags.TASK, "自动任务切驾驶模式", "mode" to mode, "ok" to ok)
-            }
+
             ScheduledTasks.ACTION_TRUNK_OPEN ->
                 Logx.i(
                     LogTags.TASK, "自动任务开后备箱",
@@ -683,10 +684,6 @@ object AutomationEngine {
                 }
             }
             // —— 2.0.25 新增动作 ——
-            ScheduledTasks.ACTION_PEDESTRIAN_OFF -> logAct(
-                task, "关闭行人警示音",
-                com.cardesk.launcher.vehicle.leap.LeapActuator.pedestrian(false),
-            )
             ScheduledTasks.ACTION_PEDESTRIAN_ON -> logAct(
                 task, "开启行人警示音",
                 com.cardesk.launcher.vehicle.leap.LeapActuator.pedestrian(true),

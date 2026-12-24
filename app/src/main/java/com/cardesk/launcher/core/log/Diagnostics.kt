@@ -165,7 +165,7 @@ object Diagnostics {
             }
             val logs = picked.map { it.file }
             val droppedFiles = all.size - picked.size
-            val summary = summary(app, droppedFiles > 0, droppedFiles, tailCutBytes)
+            val summary = "CarDesk 脱敏诊断包\n版本：${versionName(app)}\nSDK：${Build.VERSION.SDK_INT}\n日志文件：${picked.size}（省略 $droppedFiles 份）\n原始正文及标识未导出。\n"
             val cacheZip = File(app.cacheDir, name)
             var bytes = 0L
             ZipOutputStream(FileOutputStream(cacheZip)).use { zos ->
@@ -182,7 +182,8 @@ object Diagnostics {
                     val records = LogAnalyzer.parseLines(lines)
                     val sections = runCatching { DiagnosticProbe.runtimeSections(app, freshPermissions = true) }
                         .getOrDefault(emptyList())
-                    val report = LogAnalyzer.analyze(records, runtimeSections = sections)
+                    val analyzed = LogAnalyzer.analyze(records, runtimeSections = sections)
+                    val report = analyzed.copy(hits = analyzed.hits.map { it.copy(samples = emptyList()) })
                     putZipText(zos, "health_report.txt", report.toText())
                     val issueRecords = LogAnalyzer.filter(records, LogAnalyzer.FilterMode.ISSUES, maxOut = 800)
                     val issuesBody = buildString {
@@ -190,7 +191,7 @@ object Diagnostics {
                             .append(" 条（本次导出扫描错误共 ").append(report.errorCount)
                             .append(" 条、警告 ").append(report.warnCount).append(" 条）\n\n")
                         issueRecords.forEach { r ->
-                            append(r.rawText).append('\n')
+                            append(LogPrivacy.recordMetadata(r)).append('\n')
                         }
                     }
                     putZipText(zos, "filtered_issues.log", issuesBody)
@@ -205,18 +206,14 @@ object Diagnostics {
                 }.onFailure { err ->
                     Logx.w(TAG, "生成诊断包自检附件失败", err)
                     runCatching {
-                        putZipText(zos, "health_report_error.txt", "自检附件生成异常: ${err.message}\n（不影响 summary.txt 与 logs/）\n")
+                        putZipText(zos, "health_report_error.txt", "自检附件生成异常（不含原始参数）\n")
                     }
                 }
-                for (item in picked) {
-                    val entryName = "logs/${item.file.name}"
-                    zos.putNextEntry(ZipEntry(entryName))
-                    if (item.bytes < 0L || item.file.length() <= item.bytes) {
-                        item.file.inputStream().use { it.copyTo(zos) }
-                    } else {
-                        copyTail(zos, item.file, item.bytes)
-                    }
-                    zos.closeEntry()
+                for ((index, item) in picked.withIndex()) {
+                    // 历史文件可能含未脱敏的多行正文；禁止原样复制。
+                    val rows = LogAnalyzer.parseText(runCatching { item.file.readText(Charsets.UTF_8) }.getOrDefault(""))
+                    val safe = rows.takeLast(30_000).joinToString("\n") { LogPrivacy.recordMetadata(it) }
+                    putZipText(zos, "logs/events-$index.log", safe)
                 }
             }
             bytes = cacheZip.length()

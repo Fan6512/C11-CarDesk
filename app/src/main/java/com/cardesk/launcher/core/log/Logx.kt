@@ -109,7 +109,7 @@ object Logx {
         message: String,
         vararg fields: Pair<String, Any?>,
     ) {
-        val full = LogFormat.message(message, fields)
+        val full = LogPrivacy.format(tag, message, fields)
         try {
             Log.d(tag, full)
         } catch (t: Throwable) {
@@ -159,13 +159,14 @@ object Logx {
         error: Throwable?,
         fields: Array<out Pair<String, Any?>>,
     ) {
-        val full = LogFormat.message(message, fields)
+        val full = LogPrivacy.format(tag, message, fields)
+        val safeError = LogPrivacy.safeError(error)
         try {
             when (level) {
-                LogLevel.DEBUG -> Log.d(tag, full, error)
-                LogLevel.INFO -> Log.i(tag, full, error)
-                LogLevel.WARN -> Log.w(tag, full, error)
-                LogLevel.ERROR -> Log.e(tag, full, error)
+                LogLevel.DEBUG -> Log.d(tag, full, safeError)
+                LogLevel.INFO -> Log.i(tag, full, safeError)
+                LogLevel.WARN -> Log.w(tag, full, safeError)
+                LogLevel.ERROR -> Log.e(tag, full, safeError)
             }
         } catch (t: Throwable) {
             // Logcat 本身失败不能影响业务
@@ -183,7 +184,7 @@ object Logx {
             if (!level.reached(level())) return
             if (!LogThrottle.allow("dup:$tag|$full", DEBUG_DUP_WINDOW_MS)) return
         }
-        runCatching { sink?.write(level, tag, full, error) }
+        runCatching { sink?.write(level, tag, full, safeError) }
     }
 
     /**
@@ -211,7 +212,7 @@ object Logx {
     fun totalBytes(): Long = sink?.totalBytes() ?: 0L
 
     /** 末尾若干行（预览用）。 */
-    fun tail(lines: Int = 200): String = sink?.tail(lines).orEmpty()
+    fun tail(lines: Int = 200): String = LogPrivacy.sanitizePreview(sink?.tail(lines).orEmpty())
 
     /** 清空日志。 */
     fun clear() {

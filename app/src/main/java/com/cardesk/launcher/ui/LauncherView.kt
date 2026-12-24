@@ -4173,6 +4173,10 @@ class LauncherView(context: Context) : FrameLayout(context) {
      * 只是这台增程车上驾驶模式功能号读不到，弹出来三项都用不了。
      */
     private fun showDriveMode() {
+        if (!com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(context).allowDriveModeWrite) {
+            toast("动力类型未确认，请先设置动力类型")
+            return
+        }
         // 第220轮：用后台采样线程的快照，**不再在主线程上同步读一遍车控**。
         //
         // 以前这里一次 `currentVehicleInfo()` 要 30~60 次同步 binder 往返 ——
@@ -4781,29 +4785,7 @@ fun toggleCam360() {
                     toast(msg)
                 }
             }
-            com.cardesk.launcher.core.SceneQuickControls.DRIVE_MODE_CYCLE -> {
-                val curRaw = lastVehicleInfo?.driveModeRaw
-                val supported = VehicleController.supportedDriveModes(curRaw)
-                if (supported.isEmpty()) {
-                    toast("当前无可用驾驶模式")
-                    return
-                }
-                val curNorm = curRaw?.let { com.cardesk.launcher.vehicle.DriveMode.normalizeModeId(it) }
-                val curIdx = supported.indexOfFirst {
-                    com.cardesk.launcher.vehicle.DriveMode.normalizeModeId(it) == curNorm
-                }
-                val nextMode = supported[(curIdx + 1) % supported.size]
-                VehicleController.setDriveMode(nextMode) { ok, msg ->
-                    if (ok) {
-                        toast(msg)
-                        refresh()
-                    } else {
-                        // AdaptAPI 的驾驶模式写入在部分车机上被拒（这台车就是），
-                        // 退到车友用的免权限广播通道。见 cycleDriveModeByBroadcast。
-                        cycleDriveModeByBroadcast()
-                    }
-                }
-            }
+            com.cardesk.launcher.core.SceneQuickControls.DRIVE_MODE_CYCLE -> showDriveMode()
             com.cardesk.launcher.core.SceneQuickControls.HOTSPOT_TOGGLE -> {
                 val target = !com.cardesk.launcher.core.HotspotController.isEnablingOrEnabled(context)
                 com.cardesk.launcher.core.HotspotController.setEnabledAsync(context, target, "桌面快捷车控") { res ->
@@ -4817,68 +4799,6 @@ fun toggleCam360() {
             // 回桌面 / 风量步进 / 空调面板）：走上汽通用那套广播通道，见 executeExtraQuickControl。
             else -> executeExtraQuickControl(id)
         }
-    }
-
-    /**
-     * 驾驶模式降级循环（2.0.23）。
-     *
-     * AdaptAPI 的 `setFunctionValue(570491136, …)` 在部分车机上直接返回失败
-     * （桌面没有 `WRITE_` 级权限时就是这样），而车友的实现证明
-     * `com.leapmotor.speech.tocarcontrol` + `type=MMI_DRIVER_MODE_SET` 这条广播
-     * **不需要任何权限**就能切。所以主通道失败时退到它。
-     *
-     * 广播没有回执、也读不到当前档，只能「记住上一次我们发过的那一档」：
-     * 从上次的下一位开始试，第一个投递成功的就用它。
-     * 状态记在 [Prefs.setCtlInt]（`drive_mode_broadcast_idx`），跨重启保留。
-     */
-    private fun cycleDriveModeByBroadcast() {
-        Thread {
-            val modes = com.cardesk.launcher.vehicle.leap.LeapSpec.MODES
-            val lastIdx = prefs.ctlInt(KEY_DRIVE_MODE_BROADCAST_IDX, -1)
-            var doneIdx = -1
-            for (step in 1..modes.size) {
-                val idx = if (lastIdx < 0) step - 1 else (lastIdx + step) % modes.size
-                val mode = modes[idx]
-                if (com.cardesk.launcher.vehicle.leap.LeapActuator.driverMode(mode)) {
-                    doneIdx = idx
-                    break
-                }
-            }
-            if (doneIdx >= 0) prefs.setCtlInt(KEY_DRIVE_MODE_BROADCAST_IDX, doneIdx)
-            val label = if (doneIdx >= 0) {
-                driveModeBroadcastLabel(modes[doneIdx]).also {
-                    // 2.0.58：广播通道也读不回当前模式，成功后落盘一份，面板才有得显示。
-                    prefs.driveModeLastLabel = it.removeSuffix("模式")
-                    com.cardesk.launcher.vehicle.leap.DriveModeProbe.invalidate()
-                }
-            } else {
-                ""
-            }
-            Logx.event(
-                LogTags.VEHICLE,
-                if (doneIdx >= 0) "驾驶模式（广播降级）已下发" else "驾驶模式（广播降级）下发失败",
-                "mode" to (if (doneIdx >= 0) modes[doneIdx] else -1),
-                "label" to label,
-            )
-            post {
-                if (doneIdx >= 0) {
-                    toast("已切换到 $label")
-                    refresh()
-                } else {
-                    toast("切换失败：驾驶模式通道不可用")
-                }
-            }
-        }.start()
-    }
-
-    /** 广播档位 → 界面文案（车机语音里叫「领跑」，我们界面叫「极致」）。 */
-    private fun driveModeBroadcastLabel(mode: Int): String = when (mode) {
-        com.cardesk.launcher.vehicle.leap.LeapSpec.MODE_COMFORT -> "舒适模式"
-        com.cardesk.launcher.vehicle.leap.LeapSpec.MODE_SPORT -> "运动模式"
-        com.cardesk.launcher.vehicle.leap.LeapSpec.MODE_CUSTOM -> "自定义模式"
-        com.cardesk.launcher.vehicle.leap.LeapSpec.MODE_ECO -> "经济模式"
-        com.cardesk.launcher.vehicle.leap.LeapSpec.MODE_EXTREME -> "极致模式"
-        else -> "驾驶模式 $mode"
     }
 
     /**
