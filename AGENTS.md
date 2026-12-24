@@ -18,6 +18,12 @@
    - **默认使用 `git revert <commit>`**（生成反向提交，历史可追溯、可二次回滚）。
    - **未经用户明确同意，绝不执行 `git reset --hard`、强制推送 (`git push --force`)、删除分支/tag 或 `--amend` 改写已提交历史**。
    - 绝不使用 `git commit --no-verify` 绕过仓库钩子。
+5. **远端与推送网络注意（本机实测）**：
+   - 远端 `origin` = `https://github.com/Fan6512/C11-CarDesk.git`（公开仓库，默认分支 `main`）。
+   - 本机 Bash 默认环境变量带有 `http_proxy/https_proxy=http://127.0.0.1:52257`，它会导致 `git push` 连 `github.com` 报 `Empty reply from server`。推送时用直连方式绕过这几个环境变量：
+     `env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy GIT_TERMINAL_PROMPT=0 git push`
+     （凭据由本机 Git Credential Manager 提供，无需在命令里写 token；若直连不通可显式加 `-c http.proxy=http://127.0.0.1:7890` 走本机系统代理。）
+   - 每次推送前先确认本地改动已全部 commit，推完后 `git status` 应显示与 `origin/main` 同步。
 
 ## 2. 工程硬红线（改代码时不能破坏）
 
