@@ -153,7 +153,7 @@ object Diagnostics {
                 if (remain <= 0L) break
                 val len = f.length()
                 if (len <= remain) {
-                    picked.add(Picked(f, -1L))
+                    picked.add(Picked(f, len))
                     pickedBytes += len
                 } else {
                     // 装不下 ⇒ 取**尾部** remain 字节（最新的一段），并就此停下
@@ -166,6 +166,15 @@ object Diagnostics {
             val logs = picked.map { it.file }
             val droppedFiles = all.size - picked.size
             val summary = "CarDesk 脱敏诊断包\n版本：${versionName(app)}\nSDK：${Build.VERSION.SDK_INT}\n日志文件：${picked.size}（省略 $droppedFiles 份）\n原始正文及标识未导出。\n"
+            // 按选定时的长度预算读取一次；即使日志并发增长也不超预算。
+            val recordsByFile = picked.map { pickedFile ->
+                val bytes = pickedFile.bytes.coerceAtLeast(0L)
+                val buffer = java.io.ByteArrayOutputStream()
+                runCatching {
+                    if (bytes > 0L) copyBoundedTail(buffer, pickedFile.file, bytes)
+                }
+                LogAnalyzer.parseText(buffer.toByteArray().toString(Charsets.UTF_8))
+            }
             val cacheZip = File(app.cacheDir, name)
             var bytes = 0L
             ZipOutputStream(FileOutputStream(cacheZip)).use { zos ->
@@ -175,11 +184,7 @@ object Diagnostics {
                 // M 日志检测工具：随诊断包附带健康自检报告、异常筛选原文（含堆栈续行）与动力/信号/ADB 快照。
                 // 附件生成失败绝不能拖垮原有 summary.txt + logs/ 导出，独立兜底写错误说明。
                 runCatching {
-                    val allText = picked.joinToString("\n") { p ->
-                        runCatching { p.file.readText(Charsets.UTF_8) }.getOrDefault("")
-                    }
-                    val lines = allText.split('\n').takeLast(30_000)
-                    val records = LogAnalyzer.parseLines(lines)
+                    val records = recordsByFile.flatten().takeLast(30_000)
                     val sections = runCatching { DiagnosticProbe.runtimeSections(app, freshPermissions = true) }
                         .getOrDefault(emptyList())
                     val analyzed = LogAnalyzer.analyze(records, runtimeSections = sections)
@@ -209,11 +214,19 @@ object Diagnostics {
                         putZipText(zos, "health_report_error.txt", "自检附件生成异常（不含原始参数）\n")
                     }
                 }
-                for ((index, item) in picked.withIndex()) {
-                    // 历史文件可能含未脱敏的多行正文；禁止原样复制。
-                    val rows = LogAnalyzer.parseText(runCatching { item.file.readText(Charsets.UTF_8) }.getOrDefault(""))
-                    val safe = rows.takeLast(30_000).joinToString("\n") { LogPrivacy.recordMetadata(it) }
-                    putZipText(zos, "logs/events-$index.log", safe)
+                var remaining = PACK_LOG_BYTES
+                for ((index, rows) in recordsByFile.withIndex()) {
+                    if (remaining <= 0L) break
+                    val safe = StringBuilder()
+                    // 记录只含 ASCII 固定 tag/类别和时间；逐记录限制导出大小。
+                    for (record in rows.asReversed()) {
+                        val line = LogPrivacy.recordMetadata(record) + "\n"
+                        val size = line.toByteArray(Charsets.UTF_8).size.toLong()
+                        if (size > remaining) break
+                        safe.append(line)
+                        remaining -= size
+                    }
+                    putZipText(zos, "logs/events-$index.log", safe.toString())
                 }
             }
             bytes = cacheZip.length()
@@ -298,6 +311,23 @@ object Diagnostics {
                     written += can
                 }
             }
+        }
+    }
+
+    /** 固定长度读取，不依赖随后增长的 file.length()。 */
+    private fun copyBoundedTail(out: OutputStream, file: File, maxBytes: Long) {
+        RandomAccessFile(file, "r").use { raf ->
+            val length = raf.length()
+            val count = minOf(length, maxBytes).coerceAtLeast(0L).toInt()
+            if (count == 0) return
+            val start = length - count
+            val bytes = ByteArray(count)
+            raf.seek(start)
+            raf.readFully(bytes)
+            val from = if (start == 0L) 0 else bytes.indexOf('\n'.code.toByte()).let {
+                if (it < 0) count else it + 1
+            }
+            if (from < count) out.write(bytes, from, count - from)
         }
     }
 

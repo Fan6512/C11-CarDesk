@@ -196,21 +196,21 @@ object LogAnalyzer {
             title = "系统权限拒绝（SecurityException / Permission denial）",
             severity = Severity.HIGH,
             pattern = Regex("SecurityException|Permission denial|Permission\\s+[\\w.]+\\s+denial|Neither user \\d+ nor current process has"),
-            advice = "车机系统级权限未放行：到设置 → 车辆信息 → 权限自查面板点「一键授权」；普通安装需走一次无线 ADB 授权。",
+            advice = "车机系统级权限未放行：权限未确认时保持只读；需要功能可在设置中主动检查权限。",
         ),
         IssueRule(
             id = "perm",
             title = "必需权限缺失 / 自动授权未完成",
             severity = Severity.MEDIUM,
             pattern = Regex("启动权限自查发现缺失|权限自查[^\\n]*未授予|自动授权失败|pm grant[^\\n]*Failure"),
-            advice = "打开设置 → 车辆信息 → 权限自查与一键授权；若提示 5555 未授权，先在弹出的授权框点「始终允许」。",
+            advice = "打开设置 → 权限自查；仅按需要由用户主动授权。",
         ),
         IssueRule(
             id = "adb",
             title = "ADB / shell 通道未连接",
             severity = Severity.MEDIUM,
             pattern = Regex("5555 端口未监听|静默 ADB 未连接|未授权（需一次性点|shell 无响应|adbd[^\\n]*offline|Connection refused[^\\n]*5555"),
-            advice = "已开无线 ADB 的车：到开发者选项确认无线调试已开并勾选始终允许；未开 ADB 的车可继续用权限底座，基础桌面不受影响。",
+            advice = "调试连接未启用时保持普通桌面功能；如确有需要请从设置中主动管理权限。",
         ),
         IssueRule(
             id = "privilege_offline",
@@ -256,6 +256,9 @@ object LogAnalyzer {
         ),
     )
 
+    internal fun matchesRule(rule: IssueRule, text: String): Boolean =
+        rule.pattern.containsMatchIn(text) || text.split(' ', '\n').contains("issue=${rule.id}")
+
     /** 执行规则聚合扫描（同一条记录命中多条不同规则时分别计入对应规则）。 */
     fun scanIssues(records: List<Record>, sampleLimit: Int = 2): List<IssueHit> {
         val hits = ArrayList<IssueHit>()
@@ -265,7 +268,7 @@ object LogAnalyzer {
             val samples = ArrayList<String>()
             var count = 0
             for ((idx, r) in records.withIndex()) {
-                if (rule.pattern.containsMatchIn(r.fullText)) {
+                if (matchesRule(rule, r.fullText)) {
                     count++
                     matchedSpecific[idx] = true
                     if (r.time.isNotEmpty()) times.add(r.time)
@@ -314,7 +317,7 @@ object LogAnalyzer {
             FilterMode.ALL -> { _ -> true }
             FilterMode.ERROR -> { r -> r.level == 'E' }
             FilterMode.WARN_UP -> { r -> r.level == 'W' || r.level == 'E' }
-            FilterMode.ISSUES -> { r -> r.level == 'E' || RULES.any { rule -> rule.pattern.containsMatchIn(r.fullText) } }
+            FilterMode.ISSUES -> { r -> r.level == 'E' || RULES.any { rule -> matchesRule(rule, r.fullText) } }
             FilterMode.SIGNAL -> { r ->
                 r.tag in SIGNAL_TAGS || SIGNAL_KEYWORDS.any { k -> r.fullText.contains(k) }
             }

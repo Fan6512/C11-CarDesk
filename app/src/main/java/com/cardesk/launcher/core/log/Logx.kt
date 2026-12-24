@@ -110,14 +110,15 @@ object Logx {
         vararg fields: Pair<String, Any?>,
     ) {
         val full = LogPrivacy.format(tag, message, fields)
+        val safeTag = LogPrivacy.safeTag(tag)
         try {
-            Log.d(tag, full)
+            Log.d(safeTag, full)
         } catch (t: Throwable) {
             // Logcat 本身失败不能影响业务
         }
         if (!LogThrottle.allow("file:$key", intervalMs)) return
         if (!LogLevel.DEBUG.reached(level())) return
-        runCatching { sink?.write(LogLevel.DEBUG, tag, full, null) }
+        runCatching { sink?.write(LogLevel.DEBUG, safeTag, full, null) }
     }
 
     /** 调试级（带异常）。DEBUG 不落盘，只在 logcat 里看。 */
@@ -159,14 +160,14 @@ object Logx {
         error: Throwable?,
         fields: Array<out Pair<String, Any?>>,
     ) {
-        val full = LogPrivacy.format(tag, message, fields)
-        val safeError = LogPrivacy.safeError(error)
+        val full = LogPrivacy.format(tag, message, fields, error)
+        val safeTag = LogPrivacy.safeTag(tag)
         try {
             when (level) {
-                LogLevel.DEBUG -> Log.d(tag, full, safeError)
-                LogLevel.INFO -> Log.i(tag, full, safeError)
-                LogLevel.WARN -> Log.w(tag, full, safeError)
-                LogLevel.ERROR -> Log.e(tag, full, safeError)
+                LogLevel.DEBUG -> Log.d(safeTag, full)
+                LogLevel.INFO -> Log.i(safeTag, full)
+                LogLevel.WARN -> Log.w(safeTag, full)
+                LogLevel.ERROR -> Log.e(safeTag, full)
             }
         } catch (t: Throwable) {
             // Logcat 本身失败不能影响业务
@@ -184,7 +185,7 @@ object Logx {
             if (!level.reached(level())) return
             if (!LogThrottle.allow("dup:$tag|$full", DEBUG_DUP_WINDOW_MS)) return
         }
-        runCatching { sink?.write(level, tag, full, safeError) }
+        runCatching { sink?.write(level, safeTag, full, null) }
     }
 
     /**

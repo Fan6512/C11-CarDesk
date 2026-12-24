@@ -937,9 +937,18 @@ class MainActivity : Activity() {
      * 第九十三轮：桌面可能还没构造（启动页阶段），此时先排队，首帧后执行。
      */
     private fun handleGlobalDockIntent(intent: Intent?) {
-        // 对外 HOME 只负责打开桌面；不接收任何内部动作参数。
-        intent?.removeExtra(EXTRA_ACTION)
-        pendingInternalDockAction.getAndSet(null)?.let { runDockAction(it, fromIntent = false) }
+        // 对外 HOME 仅恢复桌面界面。不接受任何额外参数，也不推断双击或内部动作。
+        val noExtras = runCatching { intent?.extras?.isEmpty != false }.getOrDefault(false)
+        if (!noExtras) {
+            intent?.removeExtra(EXTRA_ACTION)
+            return
+        }
+        val pending = pendingInternalDockAction.getAndSet(null)
+        if (pending != null) {
+            runDockAction(pending, fromIntent = false)
+        } else if (intent?.action == Intent.ACTION_MAIN && intent?.categories?.contains(Intent.CATEGORY_HOME) == true) {
+            runExternalHome()
+        }
     }
 
     /**

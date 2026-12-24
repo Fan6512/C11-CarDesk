@@ -107,37 +107,6 @@ object LeapIo {
     fun shellReady(): Boolean = LeapShell.available()
 
     /**
-     * 借用已连上的 shell **给自己补授权**。
-     *
-     * `WRITE_SECURE_SETTINGS` / `READ_LOGS` 都是 `development` 级权限，
-     * `adb shell pm grant` 就能授；而我们已经握着 shell（uid=2000），
-     * 所以可以直接补上 —— 补上之后写 `strCar*` / 读系统日志都走**直连**，
-     * 不再依赖 shell 每次都在线（车机锁车后 adbd 会断）。
-     *
-     * 2026-12-11：**失败要能重试**。以前 `grantTried` 一次就永久封死，
-     * 开机那会儿 shell 还没连上就再也补不了授权；现在只在成功时封死，
-     * 失败后隔 30 秒仍可再试（最多 5 次）。
-     */
-    @Volatile
-    private var grantDone = false
-
-    @Volatile
-    private var grantAttempts = 0
-
-    @Volatile
-    private var grantNextTryAt = 0L
-
-    fun trySelfGrant() {
-        if (grantDone) return
-        if (grantAttempts >= 5) return
-        val now = System.currentTimeMillis()
-        if (now < grantNextTryAt) return
-        grantAttempts++
-        grantNextTryAt = now + 30_000L
-        if (grantNow()) grantDone = true
-    }
-
-    /**
      * 立刻借 shell 补一次授权（设置页那个按钮用）。
      *
      * @return shell 回执里看到 grant-done
@@ -165,7 +134,6 @@ object LeapIo {
         val ok = out.contains("grant-done")
         // 立刻用「无害写入试探」回读真实结果（checkSelfPermission 对这两条系统权限不可靠）
         val secure = PermGrant.secureGranted(ctx)
-        if (secure) grantDone = true
         Logx.i(
             LogTags.VEHICLE, "借 shell 自授权",
             "ok" to ok,
@@ -186,8 +154,6 @@ object LeapIo {
      */
     fun refreshChannelLocks() {
         val ctx = app ?: return
-        // shell 在线时先给自己补一次授权（只做一次，见 [trySelfGrant]）
-        if (LeapLink.connected()) trySelfGrant()
         if (settingsBlocked && PermGrant.secureGranted(ctx)) {
             settingsBlocked = false
             Logx.i(LogTags.VEHICLE, "写设置已获权限，改回直连")
@@ -596,9 +562,8 @@ object LeapIo {
      * 按需准备静默 ADB（第319轮）：经权限底座预置公钥 + `persist.sys.leap.wifiadb=1`
      * 后直连 5555；**全程只做无弹窗握手，绝不触发「允许 USB 调试」授权框**。
      */
-    fun ensureAdb() {
-        app?.let { LeapLink.start(it) }
-    }
+    // 诊断/采集不得自动建立调试连接。
+    fun ensureAdb() = Unit
 
     /** 诊断一行：三条路各自走得通不通。 */
     /**

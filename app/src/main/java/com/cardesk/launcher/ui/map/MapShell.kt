@@ -51,7 +51,6 @@ object MapShell {
     /** 初始化车控上下文并后台准备静默 ADB（不弹授权框、不阻塞调用方）。 */
     fun ensure(context: Context) {
         LeapIo.init(context)
-        LeapLink.start(context.applicationContext)
     }
 
     /** 等静默 ADB 直连就绪，最多 [ms]。搬屏本来就在后台线程，这里可以老实等。 */

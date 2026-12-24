@@ -1447,19 +1447,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
         }.onFailure { Logx.w(LogTags.CAM360, "启动 360 联动失败", it) }
         mark("svc:camera360")
 
-        // 第320轮：开机后后台静默连接 ADB（只做无弹窗握手，绝不发送公钥、不弹授权框）。
-        // 车机由「零跑无感adb」在开机约 20 秒把 persist.sys.leap.wifiadb 置 1，adbd 才监听 5555；
-        // 公钥已改成 Android 9 认的 524 字节结构，第一次「始终允许」后 adb_keys 永久记住，
-        // 以后每次开机直接签名通过。LeapLink 内部按 3 秒间隔重试约 30 秒覆盖这段启动窗口。
-        // 没授权过时只停在 FAILED（不弹窗），用户在 设置→ADB 调试 点一次「连接并授权」即可。
-        runCatching {
-            val appCtx = context.applicationContext
-            Thread({
-                runCatching { Thread.sleep(10_000) }
-                runCatching { com.cardesk.launcher.vehicle.leap.LeapLink.start(appCtx) }
-            }, "leap-adb-boot").apply { isDaemon = true }.start()
-        }.onFailure { Logx.w(LogTags.VEHICLE, "开机静默 ADB 启动失败", it) }
-
+        // 不自动启动调试连接；需要时由设置页的明确授权操作开启。
         // 第三百一十五轮：方控广播动态注册。
         //
         // 车机把方向盘按键做成**隐式广播**，API 28 起隐式广播不再投递给后台应用的
