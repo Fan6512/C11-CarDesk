@@ -2494,21 +2494,7 @@ class SettingsOverlay(
         //
         // 落盘键 `start_navi_cast_enabled` 仍保留在 Prefs.kt，
         // 将来真要做导航投屏时可以直接接回去。
-        switchRow("自动切换驾驶模式", prefs.startSwitchEnabled) {
-            val from = prefs.startSwitchEnabled
-            prefs.startSwitchEnabled = it
-            logSetting("start_switch_enabled", "自动切换驾驶模式", from, it)
-        }
-        // 动态读取本车支持的驾驶模式（无主线程 binder 开销，读不到时回落经济 / 舒适 / 运动）。
-        val bootModes = VehicleController.supportedDriveModes()
-        val modeLabels = bootModes.map { DriveMode.chipLabel(it) }
-        // 画板 s01 的目标驾驶模式是小胶囊（约 52×34、右端 1838）。
-        chipRow("目标驾驶模式", modeLabels, driveModeIndex(bootModes, prefs.startSwitchMode), chipH = 34) { idx ->
-            val from = prefs.startSwitchMode
-            val to = bootModes[idx]
-            prefs.startSwitchMode = to
-            logSetting("start_switch_mode", "目标驾驶模式", from, to)
-        }
+        note("安全限制：开机自动切换驾驶模式已停用。原设置保留，手动切换请在桌面驾驶模式面板确认。")
     }
 
 

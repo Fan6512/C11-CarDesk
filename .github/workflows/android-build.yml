@@ -83,7 +83,7 @@ jobs:
           retention-days: 14
 
       - name: Upload debug APK
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: C11EVDesk-debug-apk
