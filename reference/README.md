@@ -11,7 +11,9 @@
 - 备份导出文件：`/sdcard/Download/AMap95/flyscreen-backup.json`（外层含 `MultipleScreen`、`MaskEnabled`、`MaskDay/MaskNight` base64、`DisplaySelection`）。
 
 ### `cpdash-themes/`（车迹助手内置主题样例）
-从车迹助手 APK `assets/instrument_themes/` 原样提取，用于后续开发 `.cpdash` v1.16 渲染器时的**离线单元测试 / Robolectric 离屏渲染测试输入**：
+从车迹助手 APK `assets/instrument_themes/` 原样提取，用于后续开发 `.cpdash` v1.16 渲染器时的**离线单元测试 / Robolectric 离屏渲染测试输入**。
+
+> **版权说明**：以下 4 个主题样例的原始版权归「车迹助手」原作者所有，仅作为学习研究 `.cpdash` 开放格式兼容性时的测试参考输入，不用于商业用途；若原作者认为不妥请联系删除或替换为自绘样例。
 
 | 文件 | 主题名 | 备注 |
 | --- | --- | --- |
