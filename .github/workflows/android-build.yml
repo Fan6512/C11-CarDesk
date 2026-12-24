@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       run_broad_tests:
@@ -53,7 +56,11 @@ jobs:
             --tests "com.cardesk.launcher.vehicle.powertrain.*" \
             --tests "com.cardesk.launcher.vehicle.signal.*" \
             --tests "com.cardesk.launcher.core.perm.*" \
-            --tests "com.cardesk.launcher.core.log.LogAnalyzerTest"
+            --tests "com.cardesk.launcher.core.log.LogAnalyzerTest" \
+            --tests "com.cardesk.launcher.core.log.LogPrivacyTest" \
+            --tests "com.cardesk.launcher.core.AutomationEngineTest" \
+            --tests "com.cardesk.launcher.core.update.ArtifactPolicyTest" \
+            --tests "com.cardesk.launcher.ui.DriveModePanelTest"
 
       - name: Run broad unit tests
         if: ${{ inputs.run_broad_tests }}
@@ -76,6 +83,7 @@ jobs:
           retention-days: 14
 
       - name: Upload debug APK
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: C11EVDesk-debug-apk
