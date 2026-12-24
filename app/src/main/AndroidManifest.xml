@@ -1,0 +1,313 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- 应用抽屉「禁用/启用」：仅平台签名的系统应用能拿到此权限，普通安装会降级为提示。 -->
+    <uses-permission android:name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!--
+      第219轮：读共享存储（应用内视频库要列 Download/CarDesk 里的视频）。
+      车机上本包是 uid 1000 系统应用 ⇒ 这一层天然 granted；
+      普通安装（AVD / 侧载）才需要运行时申请（Permissions.ensureStoragePermission）。
+    -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <!--
+      媒体会话枚举权限（也声明了它）。
+      AOSP MediaSessionService.enforceMediaPermissions() 的判定是：
+        持有 MEDIA_CONTENT_CONTROL 权限 **或** 传入的组件是已启用的通知监听器。
+      平台签名的 system 版能拿到这个 signature|privileged 权限，
+      于是会话枚举不再依赖「通知使用权」白名单 —— 车机上更稳。
+      debug 版拿不到（不是平台签名），会退回走通知监听器那条路。
+    -->
+    <uses-permission android:name="android.permission.MEDIA_CONTENT_CONTROL" />
+    <!--也声明了它（联网前的连通性判断）；漏声明会让诊断快照里显示「未授予」-->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!--
+      第五十二轮：HUD 功能整体下线（原 `HudLink` / `HudScanDialog` 已删除），
+      蓝牙权限（BLUETOOTH / BLUETOOTH_ADMIN / BLUETOOTH_SCAN / BLUETOOTH_CONNECT）
+      原本只服务于 HUD 设备扫描，现在没有任何调用方，一并撤掉 ——
+      车机是 Android 9，BLUETOOTH_SCAN 属于运行时权限，留着只是白要授权。
+
+      第138轮：状态栏的**蓝牙图标改成按真实状态显示**
+      （开没开 / 连没连，见 `ui/shell/SystemStatusSampler`），
+      `BluetoothAdapter.isEnabled()` / `getProfileConnectionState()` 需要
+      `BLUETOOTH`（normal 权限，装机即授予）。
+      只加 `BLUETOOTH` —— `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` 是运行时权限，
+      车机是 Android 9，用不上，也不白要授权。
+    -->
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <!-- 天气子系统（WeatherDesk）：需要定位权限才能取到设备位置做天气查询-->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!--
+      氛围灯（第七十轮）：频谱采集要挂在**正在播放的音频会话**上。
+
+      - RECORD_AUDIO：Visualizer 抓**别的 App** 的输出必须要它；
+      - MODIFY_AUDIO_SETTINGS：注册 AudioManager 的播放配置监听器必须要它
+        （那是唯一能拿到「别人正在放的那个会话 id」的公开入口）。
+
+      两个都是运行时 / 特权权限：
+      - system 变体（装在 /system/priv-app + 平台签名）走 privapp 白名单；
+      - 普通安装包需要用户手动授权，拿不到时频谱状态会显示「不可用」。
+    -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- LAN 传输：传输期保活（WakeLock + WifiLock）需要这三个权限-->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- 诊断日志导出到 Download/CarDesk/：Android 9 及以下需要写外部存储权限；
+         Android 10+ 走 MediaStore，不需要该权限-->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!--
+      接管 P2：读系统日志拿语音识别原文（广播里经常只有半句）。
+
+      `READ_LOGS` 是 `signature|development` —— 装机不会授予，要靠
+      `adb shell pm grant <包名> android.permission.READ_LOGS`。
+      **必须先在清单里声明**，否则 `pm grant` 会报「没申请过这个权限」。
+      拿不到时语音通道自动只走广播（设置页那行会写明）。
+    -->
+    <uses-permission android:name="android.permission.READ_LOGS" />
+
+    <!--
+      写车控设置（`Settings.Global` 的 `strCar*` / 温度 / 风量…）。
+
+      **2026-12-11 修**：这条以前只在代码里用、清单里没声明 —— 结果是
+      `pm grant` 直接报「Package 没申请过这个权限」，设置页永远显示
+      「还差：写车控设置」，用户点多少次「一次性授权」都没用。
+      权限本身是 `signature|privileged|development`，声明之后
+      `adb shell pm grant` 就能授给普通应用。
+    -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+
+    <!-- 快捷面板的「屏幕亮度」滑杆（第276轮）：写 Settings.System.SCREEN_BRIGHTNESS。
+         平台签名（sharedUserId=android.uid.system）下默认持有；
+         普通安装包声明了也拿不到，[BrightnessControl] 会探到只读并转成「跳系统设置」。 -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+
+    <!-- ================= 全局 Dock（第八十七轮）=================
+         这些权限只在**系统变体 / 平台签名**下真正授予；普通安装包里声明了
+         也拿不到，代码必须能在「没权限」时完整降级（模拟器验收走的就是这条）。
+
+         - SYSTEM_ALERT_WINDOW：TYPE_APPLICATION_OVERLAY(2038) 的前置权限；
+           这是默认路径（没有 RRO 时唯一能跑的路径）。
+         - FOREGROUND_SERVICE：startForegroundService 必须有；没有它
+           全局 Dock 服务一启动就崩（Android 8+）。
+         - INTERNAL_SYSTEM_WINDOW：TYPE_NAVIGATION_BAR_PANEL(2024) 的权限；
+           只有平台签名 / system 应用能拿。
+         - CHANGE_OVERLAY_PACKAGES：系统变体里管理覆盖包时用。
+         - STATUS_BAR_SERVICE：隐藏系统状态栏（StatusBarManager.disable）。
+         - INSTALL_PACKAGES：insets 覆盖包（RRO）只有在 system 变体里
+           才可能由本应用安装，普通包靠用户手动装。
+    -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- 蓝牙（状态栏图标的连接状态查询）。
+         经典蓝牙权限在 Android 11 及以下是「普通权限」，装上就有效；
+         Android 12+ 才有 BLUETOOTH_SCAN / BLUETOOTH_CONNECT（车机是 9，用不上）。 -->
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-permission android:name="android.permission.INTERNAL_SYSTEM_WINDOW" />
+    <uses-permission android:name="android.permission.CHANGE_OVERLAY_PACKAGES" />
+    <uses-permission android:name="android.permission.STATUS_BAR_SERVICE" />
+    <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
+
+    <application
+        android:allowBackup="false"
+        android:hardwareAccelerated="true"
+        android:largeHeap="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme" android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:resizeableActivity="false"
+            android:screenOrientation="landscape"
+            android:theme="@style/AppTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".core.media.MediaNotificationListener"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- 全局 Dock 宿主（第八十七轮）：前台服务 + 常驻窗口。
+             exported=false：只由本应用（桌面 / 开机广播 / 设置页）拉起，
+             不接受外部应用绑定或 startService。 -->
+        <service
+            android:name=".core.dock.GlobalDockService"
+            android:exported="false"
+            android:label="@string/app_name" />
+
+        <!-- 仪表歌词投射（第一百三十三轮）：把歌词窗口加到**副屏**自己的
+             WindowManager 上。
+             exported=false：只由本应用（设置页 / 开机广播 / 桌面启动）拉起。
+             不用 foregroundServiceType：Android 9 上普通后台 Service 足够，
+             加前台类型反而要在清单里声明 targetSdk 对应的权限，
+             在这台 API 28 的车机上反而更容易起不来。 -->
+        <service
+            android:name=".cluster.ClusterLyricsService"
+            android:exported="false"
+            android:label="@string/app_name" />
+
+        <!-- 仪表遮罩（第328轮）：在仪表屏右侧 720×720 贴渐变遮罩图，
+             参考车友 LeapTool2。只由本应用拉起。 -->
+        <service
+            android:name=".cluster.InstrumentMaskService"
+            android:exported="false"
+            android:label="@string/app_name" />
+
+        <!-- 仪表封面（第134轮）：把我们自己的封面位图暴露成仪表读得到的
+             content:// Uri（`content://<applicationId>.artwork/cover/<key>`）。
+
+             exported=true 且**不设任何读写权限** ——
+             仪表是别的进程（未必与我们同 uid），走 provider 才能保证读得到；
+             `file://` 指向我们私有目录的话对方多半读不了。
+
+             暴露的只是一张封面图：路径只认我们自己生成的 key，其它一律 404。 -->
+        <provider
+            android:name=".core.media.ArtworkProvider"
+            android:authorities="${applicationId}.artwork"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:label="@string/app_name" />
+
+        <provider
+            android:name=".core.update.ApkFileProvider"
+            android:authorities="${applicationId}.apkprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <receiver
+            android:name=".core.SystemOps$InstallResultReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.cardesk.launcher.action.INSTALL_COMMIT" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".core.TaskReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+          第三百一十五轮：方控按键广播。
+
+          车机把方向盘按键做成有序广播（不是 KeyEvent），所以必须在清单里静态注册
+          才能「桌面不在前台也收得到」——这也是「按键增强」以前只在桌面里有反应的根因。
+
+          priority 拉满：系统语音助手同样监听这些广播，我们要排在它前面才能决定
+          「执行桌面绑定的动作」还是「放行给系统语音」。exported=true 是必须的
+          （广播来自系统进程），无 android:permission —— 车机固件发送时未声明权限，
+          声明了反而收不到。
+        -->
+        <receiver
+            android:name=".ui.OemKeyReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter android:priority="2147483647">
+                <category android:name="android.intent.category.DEFAULT" />
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+                <action android:name="ecarx.intent.action.ECARX_KEY_RVOICEASSIST_EVENT" />
+                <action android:name="ecarx.intent.action.ECARX_KEY_CUSTOM_EVENT" />
+                <action android:name="ecarx.intent.action.ECARX_KEY_RSRC_EVENT" />
+                <action android:name="ecarx.intent.action.ECARX_KEY_RCALL_EVENT" />
+                <action android:name="ecarx.intent.action.ECARX_KEY_RMULTIFUNCTION_EVENT" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+          接管 P0：零跑方控广播（`com.leapmotor.action.METER.CTRL` 等三条）。
+
+          这三条是**零跑 C11 自己的协议**，与上面的 ECarx 协议完全无关 ——
+          桌面原来只注册 ECarx，所以在这台车上「按键增强」一直是空的。
+          priority 拉满：车机自己的方控处理也要抢在它前面（我们写 65535 让位的
+          那套逻辑必须在收到按键的**同一时刻**补写，晚一步原车就自己切歌了）。
+        -->
+        <receiver
+            android:name=".ui.WheelReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter android:priority="2147483647">
+                <category android:name="android.intent.category.DEFAULT" />
+                <action android:name="com.leapmotor.action.METER.CTRL" />
+                <action android:name="com.leapmotor.action.METER_CTRL" />
+                <action android:name="com.leapmotor.action.STEERING_WHEEL" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+          接管 P2：零听（讯飞）语音结果五条 action。两种拼写都要（原厂把
+          `autofly` 拼错了，固件按错的发）。
+        -->
+        <receiver
+            android:name=".ui.VoiceReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter android:priority="1000">
+                <category android:name="android.intent.category.DEFAULT" />
+                <action android:name="com.iflytek.adapter.navi" />
+                <action android:name="com.iflytek.adapter.navi.speech" />
+                <action android:name="com.leapmotor.speech.tomedia" />
+                <action android:name="com.iflytek.autofly.sendToSpeech.message" />
+                <action android:name="com.iflytek.aufofly.sendToSpeech.message" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+          接管 P4：无障碍（界面点歌 + 拦截原车音乐/地图）。
+
+          `BIND_ACCESSIBILITY_SERVICE` 是系统要求的权限，由系统绑定；
+          用户必须在「设置 → 无障碍」里手动打开，代码无法自动开。
+        -->
+        <service
+            android:name=".core.a11y.LeapA11yService"
+            android:exported="true"
+            android:label="@string/a11y_summary"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/leap_a11y" />
+        </service>
+    </application>
+</manifest>

@@ -1,0 +1,17 @@
+CarDesk 源码（版本 2.0.92）
+
+构建环境：
+  - JDK 17
+  - Gradle 8.9（可用 Android Studio 自带或系统 Gradle）
+  - Android SDK：compileSdk 30 / build-tools 34.0.0
+
+零跑版（com.cardesk.leapmotor）构建命令：
+  gradle :app:assembleDebug -PcardeskPackage=com.cardesk.leapmotor --no-daemon
+
+产物：
+  app/build/outputs/apk/debug/app-debug.apk
+
+说明：
+  - 本压缩包未包含签名密钥（platform-key/）、local.properties、build 产物与 dist APK。
+  - 零跑版使用 debug 签名；系统版（assembleSystem）需要平台签名密钥，按 app/build.gradle.kts 内说明自行放置。
+  - 首次构建需要联网下载 Gradle 插件与依赖。

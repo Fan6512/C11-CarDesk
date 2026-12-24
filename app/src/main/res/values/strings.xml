@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">零动桌面</string>
+    <string name="boot_done">零动桌面已随系统启动</string>
+    <!--
+      无障碍服务的说明（P4）。系统「无障碍」列表里显示的就是这两段，
+      必须写清楚「它只做什么」，否则用户不敢开。
+    -->
+    <string name="a11y_summary">语音点歌与拦截原车应用</string>
+    <string name="a11y_desc">只在两件事上使用：把歌名填进音乐 App 的搜索框并点第一条结果（界面点歌）；说完话后的十几秒内，如果原车音乐或地图被拉起来，替用户按返回把它退回去。不读取、不上传任何屏幕内容。</string>
+</resources>

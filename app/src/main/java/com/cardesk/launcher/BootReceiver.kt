@@ -1,0 +1,158 @@
+package com.cardesk.launcher
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import com.cardesk.launcher.core.Prefs
+import com.cardesk.launcher.core.log.LogTags
+import com.cardesk.launcher.core.log.Logx
+
+/**
+ * 开机后把桌面拉起来。作为 HOME 应用的兜底：部分车机不主动 re-launch HOME。
+ *
+ * 第五十五轮顺带承担了「自动 ADB」的自启执行：
+ * 设置页那两个开关以前只**记录状态**（勾上就写一下 `adb_enabled`），
+ * 注释里说「重启后由 BootReceiver 再尝试」，但 BootReceiver 根本没做。
+ * 现在真正接上了，执行端在 [com.cardesk.launcher.core.AdbAutoStart]：
+ *
+ * - `adbAuto` → 开调试开关 **并把 USB 功能位切到 ADB**（与手动「开启 USB 调试」同链路）；
+ * - `adbWirelessAuto` → 再把无线端口切到 5555 并确认它真的接受连接。
+ *
+ * 两个开关都关时，开机不做任何系统设置写入。
+ * 一次开机只成功执行一次；桌面冷启动（`LauncherView`）也调同一个入口，
+ * 因为部分车机冷启动不发 `BOOT_COMPLETED`。
+ *
+ * 第155轮：拉桌面这件事本身**由设置页的「桌面开机启动」管**了
+ * （以前是无条件拉，设置项只写盘没人读 —— 功能一直存在，只是没有开关管它）。
+ *
+ * ## 注意：全局 Dock 不受这个开关影响
+ *
+ * [com.cardesk.launcher.core.dock.GlobalDockService] 是**独立的前台服务**，
+ * 开机必须常驻（否则用户直接开导航时底栏缺位）。
+ * 它有自己的开关（`globalDockEnabled`），跟「桌面开机启动」是两件事，
+ * 所以这里照样无条件拉。
+ */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
+            intent.action != Intent.ACTION_LOCKED_BOOT_COMPLETED
+        ) {
+            return
+        }
+        Logx.init(context.applicationContext)
+        // bootMs = 开机以来毫秒。诊断包里跟「启动分段」的 bootMs 一对照，
+        // 就能分清「系统开机到广播用掉多久」和「广播到桌面首帧用掉多久」。
+        Logx.i(
+            LogTags.APP,
+            "收到开机广播",
+            "action" to intent.action,
+            "bootMs" to android.os.SystemClock.elapsedRealtime(),
+        )
+        val prefs = Prefs(context.applicationContext)
+        // 第155轮：「桌面开机启动」这个开关终于接上了实现。
+        //
+        // 之前这里**无条件**拉桌面（兜底那些不主动 re-launch HOME 的车机），
+        // 而设置页那个开关只写盘没人读 —— 功能一直存在，只是没有开关管它。
+        // 现在由用户决定：关掉就**不显式**拉桌面
+        // （车机自己会拉 HOME 的话，用户看到的还是桌面，不受影响）。
+        //
+        // 默认值是「开」，所以老用户升级后的开机行为跟今天一模一样。
+        if (prefs.bootAutostart) {
+            val launch = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            try {
+                context.startActivity(launch)
+                Logx.i(
+                    LogTags.APP,
+                    "开机广播已拉起桌面",
+                    "bootMs" to android.os.SystemClock.elapsedRealtime(),
+                )
+            } catch (e: Throwable) {
+                // Android 10+ 后台启动 Activity 受限，作为 HOME 应用通常已被系统拉起，失败可忽略
+                Logx.w(LogTags.APP, "开机广播拉起桌面失败（Android 10+ 后台启动受限）", e)
+            }
+        } else {
+            Logx.i(
+                LogTags.APP,
+                "开机不拉起桌面（用户关掉了「桌面开机启动」）",
+                "bootMs" to android.os.SystemClock.elapsedRealtime(),
+            )
+        }
+        // 全局 Dock（第八十七轮）：开机就要常驻。
+        // 不能只靠「桌面启动时顺手拉」—— 车机冷启动后用户可能直接开导航，
+        // 桌面进程（以及它里面的服务）要等用户回 HOME 才会起来，那时 Dock 早就缺位了；
+        // 这里直接 startForegroundService，独立于桌面 Activity。
+        runCatching { com.cardesk.launcher.core.dock.GlobalDockService.ensureStarted(context) }
+            .onFailure { Logx.w(LogTags.DOCK, "开机启动全局 Dock 失败", it) }
+        // 第318轮：开机不再自动动 adbd（那是开机弹「允许 USB 调试」的另一来源）；
+        // shell 统一走权限底座命令泵。手机/调试仍可在设置→ADB 调试里手动开启。
+        applyClusterLyricsStart(context)
+        // 自动关闭启停（修复 BUG-20261130-01）：与桌面启动（LauncherView）共用同一入口与冷却
+        runCatching {
+            com.cardesk.launcher.vehicle.IssAutoStart.apply(context, com.cardesk.launcher.vehicle.IssAutoStart.TRIGGER_BOOT)
+        }.onFailure { Logx.w(LogTags.VEHICLE, "开机自动关闭启停失败", it) }
+        // 第135轮：开机自动切换驾驶模式。
+        //
+        // 这个开关以前**只存不执行**（设置页写、没人读），用户报「功能无效」。
+        // 执行端在这里补上；桌面启动那条路（LauncherView）也调同一个入口，
+        // 两个触发点共用同一套冷却，一次开机只切一次。
+        runCatching {
+            com.cardesk.launcher.vehicle.DriveModeAutoStart.apply(context, "开机广播")
+        }.onFailure { Logx.w(LogTags.VEHICLE, "开机自动切换驾驶模式失败", it) }
+        // 开机自动热点：与桌面启动共用 10 分钟冷却，避免重复开关。
+        runCatching {
+            com.cardesk.launcher.core.HotspotController.applyAutoStart(context, "开机广播")
+        }.onFailure { Logx.w(LogTags.SYS, "开机自动热点失败", it) }
+        // 接管模块（方控 / 歌名同步 / 语音流转 / 锁车音效）：幂等，开关关着什么都不做。
+        //
+        // 必须在开机就装：锁车音效要等**锁车那一刻**才响，而用户那时不会回桌面；
+        // 方控接管也要在广播到达前把 `LAST_PLAY_MEDIA_TYPE` 写好。
+        runCatching { com.cardesk.launcher.core.wheel.TakeoverHub.install(context.applicationContext) }
+            .onFailure { Logx.w(LogTags.KEYS, "开机安装接管模块失败", it) }
+    }
+
+    /**
+     * 开机把「仪表歌词投射」服务拉起来（第一百三十三轮）。
+     *
+     * ## 为什么桌面起来之后还要再拉一次
+     *
+     * 桌面是 HOME 应用，冷启动一般会被系统拉起 → `MainActivity` 里已经起过一次。
+     * 但 Android 10+ 禁止后台启动 Activity，上面那次 `startActivity` **可能失败**
+     * （车机不主动 re-launch HOME 时尤其容易失败）；
+     * 桌面起不来 = `MainActivity.startLaunchServices` 跑不到 = 投射服务不会起来。
+     *
+     * 所以这里独立拉一次。开机广播的接收方在系统里有**临时白名单**
+     * （`BOOT_COMPLETED` 在 Android 8+ 的后台启动豁免名单里），
+     * 所以 `startService` 不会被后台执行限制挡掉。
+     *
+     * 失败不重试：服务自己带指数退避（1s → 30s），
+     * 屏还没热起来 / 悬浮窗权限还没生效时它会自己重连。
+     */
+    private fun applyClusterLyricsStart(context: Context) {
+        val app = context.applicationContext
+        if (!Prefs(app).clusterOverlayEnabled) return
+        runCatching { com.cardesk.launcher.cluster.ClusterLyricsService.apply(app) }
+            .onFailure { Logx.w(LogTags.CLUSTER, "开机启动仪表歌词投射失败", it) }
+    }
+
+    /**
+     * 开机自动打开 ADB（按设置页的两个开关）。
+     *
+     * ## 修复 2.0.16-preview「自动 ADB 无效，需手动开启」
+     *
+     * 这里以前只调 `enableDebug()` + `enableWireless()`：写设置、切端口，
+     * **没有切 USB 功能位**。这台车机的 adbd 要等 USB 功能位切到 ADB 才被拉起，
+     * 所以自动链路跑完状态页是「已开启」、电脑却连不上；手动按钮
+     * （`enableUsbSession()` = 开调试 + 切 USB 功能位）才真的通。
+     *
+     * 现在执行链路统一收在 [com.cardesk.launcher.core.AdbAutoStart]：
+     * 与手动按钮同一条链路、内部后台线程、失败退避重试、结果落盘并写日志。
+     * 桌面冷启动（`LauncherView`）也调同一个入口 —— 有些车机（含这台）
+     * 冷启动不发 `BOOT_COMPLETED`，光靠广播就是永远不执行。
+     */
+    private fun applyAdbAutoStart(context: Context) {
+        // 第318轮起停用：见调用处注释。
+    }
+
+}
