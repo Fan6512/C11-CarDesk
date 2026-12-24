@@ -7346,6 +7346,51 @@ class SettingsOverlay(
      * 真车状态以仪表和原车面板为准。
      */
     private fun pageCarControl() {
+        section("动力类型（纯电 / 增程）")
+        val ptSvc = com.cardesk.launcher.vehicle.powertrain.PowertrainService
+        val ptState = ptSvc.current(context)
+        val ptCaps = ptSvc.capabilities(context)
+        kvRow("当前判定", "${ptState.type.label}（${ptState.source.label}）", ok = ptState.isKnown)
+        chipRow(
+            "手动指定",
+            listOf("纯电", "增程"),
+            if (ptState.type == com.cardesk.launcher.vehicle.powertrain.PowertrainType.REEV) 1 else 0,
+            subtitle = null,
+            subtitleMarked = false,
+        ) { idx ->
+            val target = if (idx == 0) com.cardesk.launcher.vehicle.powertrain.PowertrainType.BEV
+            else com.cardesk.launcher.vehicle.powertrain.PowertrainType.REEV
+            ptSvc.setManual(context, target)
+            Toast.makeText(context, "已设为${target.label}，界面与车控门控立即生效", Toast.LENGTH_LONG).show()
+            rebuildKeepScroll()
+        }
+        noteRaw(
+            "门控状态：油量=${if (ptCaps.showFuelPercent) "开" else "关"}、" +
+                "能量模式=${if (ptCaps.showEnergyMode) "开" else "关"}、" +
+                "强制保电=${if (ptCaps.allowForceChargeWrite) "可写" else "禁写"}、" +
+                "ISS后台=${if (ptCaps.issBackgroundAllowed) "开" else "关"}\n" +
+                ptSvc.lastReasonSummary(),
+        )
+        actionPair(
+            "重新本地采集（13s）",
+            "云端辅助判型",
+            leftPrimary = true,
+            onLeft = {
+                ptSvc.startLocalDetection(context, userInitiated = true) { d, _ ->
+                    Toast.makeText(context, d.reason, Toast.LENGTH_LONG).show()
+                    rebuildKeepScroll()
+                }
+                Toast.makeText(context, "已开始 13 秒本地信号采集…", Toast.LENGTH_SHORT).show()
+            },
+            onRight = {
+                ptSvc.detectFromCloud(context) { d, _ ->
+                    Toast.makeText(context, d.reason, Toast.LENGTH_LONG).show()
+                    rebuildKeepScroll()
+                }
+                Toast.makeText(context, "正在请求云端判型…", Toast.LENGTH_SHORT).show()
+            },
+        )
+
         section("车控快捷键")
 
         val panel = CarControlPanel(context, pal, prefs, scale = fScale)

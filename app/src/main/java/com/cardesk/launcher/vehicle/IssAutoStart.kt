@@ -347,6 +347,16 @@ object IssAutoStart {
             if (!quiet) Logx.d(LogTags.VEHICLE, "自动关闭启停：开关关闭", "trigger" to trigger)
             return
         }
+        if (!com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(app).issBackgroundAllowed) {
+            if (!quiet) {
+                Logx.d(
+                    LogTags.VEHICLE, "自动关闭启停：动力类型门控跳过",
+                    "trigger" to trigger,
+                    "pt" to com.cardesk.launcher.vehicle.powertrain.PowertrainService.current(app).type.name,
+                )
+            }
+            return
+        }
         // 开机广播和桌面启动可能前后脚到：串行化，后到的那个直接放弃
         if (!running.compareAndSet(false, true)) {
             if (!quiet) {
@@ -394,6 +404,7 @@ object IssAutoStart {
     ) {
         if (!isPowered(ignitionState)) return
         if (!Prefs(context.applicationContext).issKeepEnabled) return
+        if (!com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(context).issBackgroundAllowed) return
         val last = lastGuardAt.get()
         if (last != 0L && nowUptime >= last && nowUptime - last < GUARD_INTERVAL_MS) return
         if (!lastGuardAt.compareAndSet(last, nowUptime)) return

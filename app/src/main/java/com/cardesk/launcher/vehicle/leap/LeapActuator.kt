@@ -549,6 +549,17 @@ object LeapActuator {
             Logx.w(LogTags.SIGNAL, "能量模式取值非法，已忽略", "mode" to mode)
             return false
         }
+        val appCtx = LeapIo.appContext() ?: com.cardesk.launcher.vehicle.VehicleController.appContext()
+        if (appCtx != null &&
+            !com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(appCtx).allowEnergyModeWrite
+        ) {
+            Logx.w(
+                LogTags.SIGNAL, "当前动力类型禁止下发增程能量模式",
+                "mode" to mode,
+                "pt" to com.cardesk.launcher.vehicle.powertrain.PowertrainService.current(appCtx).type.name,
+            )
+            return false
+        }
         val ok = SpeechCtl.car(LeapSpec.EXTRA_POWER_MODE, mode).delivered
         Logx.i(LogTags.SIGNAL, "能量模式下发", "mode" to mode, "ok" to ok)
         return ok
@@ -569,6 +580,16 @@ object LeapActuator {
      */
     fun forceCharge(on: Boolean): Boolean {
         if (on) {
+            val appCtx = LeapIo.appContext() ?: com.cardesk.launcher.vehicle.VehicleController.appContext()
+            if (appCtx != null &&
+                !com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(appCtx).allowForceChargeWrite
+            ) {
+                Logx.w(
+                    LogTags.SIGNAL, "当前动力类型禁止开启强制保电",
+                    "pt" to com.cardesk.launcher.vehicle.powertrain.PowertrainService.current(appCtx).type.name,
+                )
+                return false
+            }
             val modeOk = SpeechCtl.car(LeapSpec.EXTRA_POWER_MODE, LeapSpec.POWER_MODE_FUEL).delivered
             // 车机切模式要一点点时间才放开开关，隔 300ms 再发，否则会被判「当前无法开启」。
             // 只在**非主线程**等：自动任务在主线程跑，阻塞 300ms 会掉帧。

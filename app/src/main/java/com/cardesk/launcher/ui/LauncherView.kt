@@ -696,6 +696,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
     private var builtEnhancedNav = false
     private var navSlotDialog: NavSlotDialog? = null
     private var permissionDialog: PermissionPanelView? = null
+    private var powertrainCard: PowertrainConfirmCard? = null
     /** Dock 拖动排序模式下的顶部悬浮控制条（高度 968，完整让出底部 112px 给 Dock 拖动）。 */
     private var dockReorderOverlay: FrameLayout? = null
 
@@ -3403,6 +3404,25 @@ class LauncherView(context: Context) : FrameLayout(context) {
         permissionDialog?.onHostResume()
     }
 
+    /** 首启动力类型确认卡：挂在 content 右上角（x=1040..1860, y=120..550），无遮罩不挡桌面交互。 */
+    fun showPowertrainConfirmCard() {
+        val existing = powertrainCard
+        if (existing != null && existing.parent != null) {
+            existing.bringToFront()
+            existing.refreshStatusText()
+            return
+        }
+        val card = PowertrainConfirmCard(context, resolveDialogPalette()) {
+            powertrainCard = null
+        }
+        powertrainCard = card
+        content.addView(card, Ui.frame(820, 430, Gravity.TOP or Gravity.START, 1040, 120))
+        card.bringToFront()
+    }
+
+    /** 是否有模态弹窗 / 设置页 / 权限面板 / 原厂面板占用首屏（确认卡避开这些时机）。 */
+    fun hasBlockingOverlayForPowertrain(): Boolean = floatMapYieldReason() != null
+
     /** 把运行时权限结果转给权限面板（未命中面板时返回 false 走原分支）。 */
     fun handlePermissionRequestResult(requestCode: Int): Boolean =
         permissionDialog?.handleRequestPermissionsResult(requestCode) ?: false
@@ -4093,6 +4113,14 @@ class LauncherView(context: Context) : FrameLayout(context) {
      * 至少不会卡在「正在切换」。
      */
     private fun showEnergyMode() {
+        if (!com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(context).allowEnergyModeWrite) {
+            android.widget.Toast.makeText(
+                context,
+                "纯电或未判定车型不支持增程能量模式（可在设置 → 车控中确认动力类型）",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
         val info = runCatching {
             com.cardesk.launcher.vehicle.VehicleSignalSampler.ensureSnapshot()
         }.getOrNull()
@@ -8246,33 +8274,30 @@ fun toggleCam360() {
         }
         val driveLabel = info.driveModeLabel
             ?.takeIf { it != com.cardesk.launcher.vehicle.DriveMode.UNKNOWN_LABEL }
-        statusBar.assistText = optimistic
-            ?: energyLabel
-            ?: prefs.energyModeLast
-            ?: driveLabel
-            ?: com.cardesk.launcher.vehicle.leap.EnergyMode.LABEL_EV
-        // 三百五十轮：三分屏顶栏的读数 —— 电量（进度条）/ 挡位，
-        // 外加本轮新增的**瞬时功率**（正 = 驱动，负 = 回收；null 时状态栏画 `-- kW`）。
-        // 2026-12-12：续航（`468km`）已从状态栏整块删除，不再下发（见 ShellStatusBar 的说明）。
-        // 电量 / 油量：**登录零跑账号后走官方云端**（EnergyCloud，前台每 30 秒一轮），
-        // 未登录或这一轮没取到 → 回落到车机本地信号。
-        //
-        // 为什么油量没有本地兜底：车机本地通道**根本没有油量百分比**
-        // （VHAL 属性、XML 节点、车控 APK 字符串里都查过），只有云端 3235 这个字段有。
-        // 所以未登录时油量组按「无数据」处理（-1），状态栏整组不画 ——
-        // 纯电车型看到的也是这个状态，语义一致。
-        val cloud = com.cardesk.launcher.energy.EnergyCloud.last()
-        val cloudOn = cloud.loggedIn
+        val ptCaps = com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(context)
+        statusBar.assistText = if (ptCaps.showEnergyMode) {
+            optimistic
+                ?: energyLabel
+                ?: prefs.energyModeLast
+                ?: driveLabel
+                ?: com.cardesk.launcher.vehicle.leap.EnergyMode.LABEL_EV
+        } else {
+            driveLabel ?: com.cardesk.launcher.vehicle.leap.EnergyMode.LABEL_EV
+        }
+        // 信号融合（M1b）：本地（基座 / logcat / UDS）未过期优先于云端，云端仅作本地缺失兜底。
+        // VehicleSignalHub 内部用的是 LeapState 的真实续航字段（不是 VehicleInfo 默认的 386 假值）。
+        val hubSoc = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.socPercent() }.getOrNull()
+        val hubRangeEv = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.rangeEvKm() }.getOrNull()
         statusBar.socPercent =
-            if (cloudOn && cloud.soc >= 0) cloud.soc else (info.socPercent ?: -1)
-        // 电量组的续航（2026-12-12 第二轮版式要重新显示 km）：
-        // **只认云端** `rangeEv`（3257 / 3260），未登录或这一轮没取到就画 `--`。
-        // 用户明确要求不要车机本地兜底 —— 本地 `info.rangeKm` 在无信号时是
-        // `VehicleInfo` 的默认值（386），拿它顶上等于给用户看假数据。
-        statusBar.rangeKm =
-            if (cloudOn && cloud.rangeEv >= 0) cloud.rangeEv else ShellStatusBar.RANGE_UNKNOWN_VALUE
+            hubSoc ?: (info.socPercent?.takeIf { it in 0..100 } ?: -1)
+        statusBar.rangeKm = hubRangeEv ?: ShellStatusBar.RANGE_UNKNOWN_VALUE
         statusBar.fuelPercent =
-            if (cloudOn && cloud.fuel >= 0) cloud.fuel else ShellStatusBar.FUEL_UNKNOWN_VALUE
+            if (ptCaps.showFuelPercent) {
+                runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.fuelPercent() }.getOrNull()
+                    ?: ShellStatusBar.FUEL_UNKNOWN_VALUE
+            } else {
+                ShellStatusBar.FUEL_UNKNOWN_VALUE
+            }
         statusBar.gear = info.gear
         statusBar.powerKw = info.powerKw
         // 燃油百分比没有车端数据源，交给状态栏自己显示默认值 `--%`
@@ -8321,18 +8346,20 @@ fun toggleCam360() {
             sky = weatherSky,
             temp = weatherTemp ?: info.ambientTemp.takeIf { !it.isNaN() }?.toInt(),
         )
-        // 燃油：2026-12-12 起显示在**状态栏左段**（电量旁边），右侧已无油量。
-        // 数据源优先**云端**（登录零跑账号后才有油量这个字段）；未登录时车机本地
-        // 通道读不到油量百分比，`info.fuelPercent` 通常是 null → 状态栏整段不画。
-        val cloudFuel = com.cardesk.launcher.energy.EnergyCloud.last()
-        val fuelFromCloud = cloudFuel.loggedIn && cloudFuel.fuel >= 0
-        scenePage.fuelPercent = if (fuelFromCloud) cloudFuel.fuel else info.fuelPercent
+        // 燃油：增程版（REEV）才显示油量与燃油续航；BEV / UNKNOWN 整组隐藏，避免把纯电 SOC 误当油。
+        val fusedFuel = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.fuelPercent() }.getOrNull()
+            ?: info.fuelPercent
+        val fusedFuelKm = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.fuelRangeKm() }.getOrNull()
+        scenePage.fuelPercent = if (ptCaps.showFuelPercent) fusedFuel else null
         statusBar.fuelPercent =
-            if (fuelFromCloud) cloudFuel.fuel else ShellStatusBar.FUEL_UNKNOWN_VALUE
-        // 油量组的续航：只有云端有（`fuelKm`，3259 优先、其次 3256）。
+            if (ptCaps.showFuelPercent) (fusedFuel ?: ShellStatusBar.FUEL_UNKNOWN_VALUE)
+            else ShellStatusBar.FUEL_UNKNOWN_VALUE
         statusBar.fuelRangeKm =
-            if (fuelFromCloud && cloudFuel.fuelKm >= 0) cloudFuel.fuelKm
-            else ShellStatusBar.RANGE_UNKNOWN_VALUE
+            if (ptCaps.showFuelRange) {
+                fusedFuelKm?.takeIf { it >= 0 } ?: ShellStatusBar.RANGE_UNKNOWN_VALUE
+            } else {
+                ShellStatusBar.RANGE_UNKNOWN_VALUE
+            }
         lastVehicleInfo = info
         // 第276轮：面板开着时跟着每秒数据刷新（车控点亮 / 信息数值）。
         paintQuickPanel()
@@ -9737,6 +9764,8 @@ fun toggleCam360() {
     }
 
     override fun onDetachedFromWindow() {
+        powertrainCard?.let { c -> runCatching { c.dismiss() } }
+        powertrainCard = null
         // 第三百一十八轮：视频解码 executor 关掉（Activity 销毁，不需要再复用）。
         videoCodecExecutor?.shutdown()
         videoCodecExecutor = null

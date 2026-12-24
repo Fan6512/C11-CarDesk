@@ -580,10 +580,19 @@ class VehiclePage(context: Context, private val pal: Palette) : FrameLayout(cont
         setValue(rangeValue, if (info.rangeKm >= 0) "${info.rangeKm}" else "--")
         // 「油量 / 电量」：增程车两个都有，纯电车只有电量。
         // 有油量就先显示油，没有油量再显示电量（带「电」前缀，免得被当成油）。
+        val ptCaps = com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(context)
+        val fusedFuel = if (ptCaps.showFuelPercent) {
+            runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.fuelPercent() }.getOrNull()
+                ?: info.fuelPercent
+        } else {
+            null
+        }
+        val hubSoc = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.socPercent() }.getOrNull()
+            ?: info.socPercent
         setTextIfChanged(
             fuelValue,
-            info.fuelPercent?.let { "$it%" }
-                ?: info.socPercent?.let { "电 $it%" }
+            fusedFuel?.let { "$it%" }
+                ?: hubSoc?.let { "电 $it%" }
                 ?: "--",
         )
         setTextIfChanged(
@@ -596,7 +605,7 @@ class VehiclePage(context: Context, private val pal: Palette) : FrameLayout(cont
         )
         // 平均油耗 / 平均电耗（2.0.58）：纯电车没有油耗，但日志里有 `KWHA` 百公里电耗。
         // 有油耗就显示油耗，没有就显示电耗，标签跟着换 —— 别让纯电车永远挂 `--`。
-        val oil = info.avgFuelConsumption?.takeIf { it > 0.0 }
+        val oil = if (ptCaps.showAvgOil) info.avgFuelConsumption?.takeIf { it > 0.0 } else null
         val kwh = info.avgKwh?.takeIf { it > 0f }
         setTextIfChanged(
             avgFuelValue,
@@ -607,7 +616,7 @@ class VehiclePage(context: Context, private val pal: Palette) : FrameLayout(cont
             },
         )
         avgFuelLabel?.let { label ->
-            val want = if (oil == null && kwh != null) "平均电耗" else "平均油耗"
+            val want = if (!ptCaps.showAvgOil || (oil == null && kwh != null)) "平均电耗" else "平均油耗"
             if (label.text?.toString() != want) label.text = want
         }
         setTextIfChanged(

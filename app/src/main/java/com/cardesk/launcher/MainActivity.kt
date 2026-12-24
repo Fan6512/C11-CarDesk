@@ -499,9 +499,41 @@ class MainActivity : Activity() {
         }.onFailure { Logx.w(LogTags.MEDIA, "启动后唤起媒体 App 失败", it) }
 
 
+        // M1 动力类型：启动本地信号融合中枢；未知车型跑一次 13s 本地判型窗口。
+        // 窗口结束后若仍未判定且无其他模态浮层，再弹右上角非模态确认卡（绝不阻塞首屏）。
+        runCatching {
+            com.cardesk.launcher.vehicle.powertrain.PowertrainService.startFirstLaunchDetection(applicationContext)
+            view.postDelayed({
+                if (isFinishing || isDestroyed) return@postDelayed
+                maybeShowPowertrainCard(view, attempt = 0)
+            }, com.cardesk.launcher.vehicle.powertrain.PowertrainService.WINDOW_MS + 1_500L)
+        }.onFailure { Logx.w(LogTags.APP, "动力类型首启检测启动失败", it) }
+
         // 统一启动权限自查（替代原先分散的 notificationCheck / locationCheck / recordAudioCheck）：
         // 后台先静默开系统特权 AppOps，再双层检查全部权限，按需弹统一授权面板。
         scheduleStartupPermissionAudit(view)
+    }
+
+    /**
+     * 首启判型确认卡调度：只在「仍 UNKNOWN + 本进程未点过稍后再说 + 无模态浮层」时出现。
+     * 若撞上权限面板 / 设置页 / 弹窗则每 5 秒重试一次，最多重试 12 次（1 分钟）后放弃。
+     */
+    private fun maybeShowPowertrainCard(view: LauncherView, attempt: Int) {
+        if (isFinishing || isDestroyed) return
+        val svc = com.cardesk.launcher.vehicle.powertrain.PowertrainService
+        if (svc.current(applicationContext).isKnown || svc.cardDismissedThisProcess) return
+        val busy = svc.isLocalSampling() || runCatching { view.hasBlockingOverlayForPowertrain() }.getOrDefault(false)
+        if (busy) {
+            if (attempt < 12) {
+                view.postDelayed({
+                    if (isFinishing || isDestroyed) return@postDelayed
+                    maybeShowPowertrainCard(view, attempt + 1)
+                }, 5_000L)
+            }
+            return
+        }
+        runCatching { view.showPowertrainConfirmCard() }
+            .onFailure { Logx.w(LogTags.APP, "弹出动力类型确认卡失败", it) }
     }
 
     /** 启动页淡出，随后移除自己（桌面已经完整可交互）。 */
