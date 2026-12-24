@@ -59,7 +59,6 @@ class PermissionPanelView(
     private var statuses: List<PermItemStatus> = initial ?: emptyList()
     private var checking = false
     private var granting = false
-    private var autoProvisionAttempted = false
     private var notifiedAllReady = false
 
     /** 后台采样、主线程只读的通道缓存（避免在 UI 线程起 getprop 进程或做底座 HTTP 探测）。 */
@@ -83,14 +82,10 @@ class PermissionPanelView(
     init {
         build()
         if (initial == null) {
-            // refreshStatuses 完成后会自动触发 startAutoProvision（避免与检查线程并发 checkAll）
             refreshStatuses(silent = false)
         } else {
             renderList()
             updateHeader()
-            if (autoStartProvision) {
-                post { startAutoProvision() }
-            }
         }
     }
 
@@ -382,94 +377,8 @@ class PermissionPanelView(
                     notifiedAllReady = true
                     Toast.makeText(context, "所有权限均已就绪", Toast.LENGTH_SHORT).show()
                 }
-                if (autoStartProvision && !autoProvisionAttempted && !granting) {
-                    startAutoProvision()
-                }
             }
         }, "perm-center-check").apply { isDaemon = true }.start()
-    }
-
-    /**
-     * 启动面板自动触发的自动开通（每次面板实例最多一次）。
-     * 只跑静默/ADB 通道与一次 RSA 框，不自动连环弹运行时权限框；全部就绪后自动收起面板。
-     */
-    fun startAutoProvision() {
-        if (closed || autoProvisionAttempted || granting) return
-        autoProvisionAttempted = true
-        granting = true
-        setGrantButtonsEnabled(false)
-        progressTv.text = "准备自动补齐缺失权限…"
-        updateHeader()
-        val snapshotOnMain = statuses
-        Thread({
-            val app = activity.applicationContext
-            val baseSnapshot = if (snapshotOnMain.isNotEmpty()) snapshotOnMain else {
-                runCatching { PermissionCenter.checkAll(app, freshProbe = true) }.getOrDefault(emptyList())
-            }
-            if (baseSnapshot.isEmpty()) {
-                handler.post {
-                    granting = false
-                    if (closed) return@post
-                    progressTv.text = "权限检查失败，请点「重新检查」"
-                    setGrantButtonsEnabled(true)
-                    updateHeader()
-                }
-                return@Thread
-            }
-            // 自动模式只补「必需/推荐」项：可选项（如录音频谱）缺失不该阻止面板自动收起。
-            val ids = PermCatalog.missingIds(baseSnapshot).filter { PermCatalog.spec(it).tier != PermTier.OPTIONAL }
-            if (ids.isEmpty()) {
-                val channel = runCatching { PermissionCenter.shellChannelLabel() }.getOrDefault("")
-                val adbOn = runCatching { WifiAdbEnabler.wifiAdbEnabled() }.getOrDefault(false)
-                handler.post {
-                    granting = false
-                    if (closed) return@post
-                    statuses = baseSnapshot
-                    channelLabelCached = channel
-                    wifiAdbOnCached = adbOn
-                    progressTv.text = "所有权限均已就绪"
-                    setGrantButtonsEnabled(true)
-                    renderList()
-                    updateHeader()
-                    scheduleAutoCloseIfReady()
-                }
-                return@Thread
-            }
-            val outcome = runCatching {
-                AutoAdbPermissioner.provisionBlocking(
-                    context = app,
-                    ids = ids,
-                    manual = false,
-                    onProgress = { msg -> handler.post { if (!closed && granting) progressTv.text = msg } },
-                    shouldContinue = { !closed },
-                )
-            }.getOrElse {
-                PermissionCenter.ShellGrantOutcome(
-                    statuses = baseSnapshot,
-                    shellTried = false,
-                    message = "自动授权异常：" + (it.message ?: it.javaClass.simpleName),
-                )
-            }
-            val channel = runCatching { PermissionCenter.shellChannelLabel() }.getOrDefault("")
-            val adbOn = runCatching { WifiAdbEnabler.wifiAdbEnabled() }.getOrDefault(false)
-            val stillMissing = ids.filter { id -> outcome.statuses.any { st -> st.id == id && !st.granted } }
-            handler.post {
-                granting = false
-                statuses = outcome.statuses
-                channelLabelCached = channel
-                wifiAdbOnCached = adbOn
-                if (closed) return@post
-                progressTv.text = if (stillMissing.isEmpty()) "所选权限已全部就绪" else outcome.message
-                setGrantButtonsEnabled(true)
-                renderList()
-                updateHeader()
-                if (stillMissing.isEmpty()) {
-                    scheduleAutoCloseIfReady()
-                } else {
-                    Logx.i(LogTags.SETTING, "自动开通后仍有权限未授予（交由用户决定）", "missing" to stillMissing.joinToString(","))
-                }
-            }
-        }, "perm-center-auto-provision").apply { isDaemon = true }.start()
     }
 
     private fun scheduleAutoCloseIfReady() {

@@ -60,42 +60,11 @@ object PermGrant {
      *
      * 结果缓存 4 秒：设置页一次刷新会问两三遍，没必要每次都写一遍 settings。
      */
-    fun secureGranted(context: Context): Boolean {
-        val now = System.currentTimeMillis()
-        if (now - probeAt < PROBE_TTL_MS) return probeResult
-        val ok = probeWrite(context)
-        probeResult = ok
-        probeAt = now
-        return ok
-    }
+    // 只读判定；没有可验证权限时保持拒绝，不通过写入尝试确认。
+    fun secureGranted(context: Context): Boolean = granted(context, WRITE_SECURE)
 
-    @Volatile
-    private var probeResult = false
-
-    @Volatile
-    private var probeAt = 0L
-
-    private const val PROBE_TTL_MS = 4_000L
-
-    /** 探针键：不带 `strCar` 前缀，车机没有任何服务观察它。 */
-    private const val PROBE_KEY = "cardesk_perm_probe"
-
-    private fun probeWrite(context: Context): Boolean = runCatching {
-        val cr = context.contentResolver
-        android.provider.Settings.Global.putString(cr, PROBE_KEY, "1")
-        true
-    }.getOrElse { t ->
-        // `getOrElse` 只接 Throwable，SecurityException 走这里
-        if (t !is SecurityException) {
-            Logx.w(LogTags.VEHICLE, "写设置试探异常", "err" to t.message)
-        }
-        false
-    }
-
-    /** 授权流程走完以后清掉缓存，下一次 `secureGranted` 重新试探。 */
-    fun invalidateProbe() {
-        probeAt = 0L
-    }
+    /** 保留旧调用接口；只读检查不再缓存写入探针。 */
+    fun invalidateProbe() = Unit
 
     /** 两个都授过了才算完整。 */
     fun allGranted(context: Context): Boolean = logGranted(context) && secureGranted(context)

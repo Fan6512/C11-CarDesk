@@ -241,7 +241,7 @@
         <receiver
             android:name=".ui.OemKeyReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter android:priority="2147483647">
                 <category android:name="android.intent.category.DEFAULT" />
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
@@ -264,7 +264,7 @@
         <receiver
             android:name=".ui.WheelReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter android:priority="2147483647">
                 <category android:name="android.intent.category.DEFAULT" />
                 <action android:name="com.leapmotor.action.METER.CTRL" />
@@ -280,7 +280,7 @@
         <receiver
             android:name=".ui.VoiceReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter android:priority="1000">
                 <category android:name="android.intent.category.DEFAULT" />
                 <action android:name="com.iflytek.adapter.navi" />

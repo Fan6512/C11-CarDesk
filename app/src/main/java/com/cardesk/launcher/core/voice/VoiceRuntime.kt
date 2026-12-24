@@ -103,25 +103,7 @@ object VoiceRuntime {
     fun install(context: Context) {
         val ctx = context.applicationContext ?: context
         app = ctx
-        if (receiver == null) {
-            synchronized(this) {
-                if (receiver == null) {
-                    val filter = IntentFilter().apply {
-                        VoiceProtocol.ACTIONS.forEach { addAction(it) }
-                        priority = 1000
-                    }
-                    val r = object : android.content.BroadcastReceiver() {
-                        override fun onReceive(c: Context?, i: Intent?) = onIntent(c ?: ctx, i)
-                    }
-                    runCatching { ctx.registerReceiver(r, filter) }
-                        .onSuccess {
-                            receiver = r
-                            Logx.i(LogTags.KEYS, "语音流转：广播已注册")
-                        }
-                        .onFailure { Logx.w(LogTags.KEYS, "语音流转：广播注册失败", it) }
-                }
-            }
-        }
+        // 只允许非导出清单入口；不再动态接收无法验证发送者的广播。
         syncLog()
     }
 
@@ -129,7 +111,8 @@ object VoiceRuntime {
     fun syncLog() {
         val ctx = app ?: return
         val prefs = Prefs(ctx)
-        val want = prefs.leapVoiceOn && prefs.leapVoiceLog
+        // 日志文本无法证明来源，不能作为自动动作输入。
+        val want = false
         if (want && !logRunning) startLog() else if (!want && logRunning) stopLog()
         if (!want) logState = if (prefs.leapVoiceOn) "未开启" else "总开关关闭"
     }
@@ -150,7 +133,7 @@ object VoiceRuntime {
             Logx.d(LogTags.KEYS, "语音流转：广播没有原文", "action" to action)
             return
         }
-        Logx.i(LogTags.KEYS, "语音流转：收到广播", "action" to action, "text" to text)
+        Logx.i(LogTags.KEYS, "语音流转：收到广播", "action" to action)
         handle(app ?: ctx, text, "广播")
     }
 

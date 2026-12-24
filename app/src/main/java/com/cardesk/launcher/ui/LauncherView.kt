@@ -3378,7 +3378,6 @@ class LauncherView(context: Context) : FrameLayout(context) {
         if (existing != null && existing.parent != null) {
             existing.bringToFront()
             existing.refreshStatuses(silent = true)
-            if (autoProvision) existing.startAutoProvision()
             return
         }
         var c: android.content.Context? = context
@@ -3386,7 +3385,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
             c = c.baseContext
         }
         val act = c as? android.app.Activity ?: return
-        val dialog = PermissionPanelView(context, resolveDialogPalette(), act, initial, autoStartProvision = autoProvision)
+        val dialog = PermissionPanelView(context, resolveDialogPalette(), act, initial, autoStartProvision = false)
         dialog.onClose = {
             removeAnimated(dialog) {
                 if (permissionDialog === dialog) permissionDialog = null

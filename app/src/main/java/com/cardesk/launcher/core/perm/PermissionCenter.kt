@@ -98,7 +98,7 @@ object PermissionCenter {
                 val ok = PermGrant.secureGranted(app)
                 PermItemStatus(
                     id, ok,
-                    if (ok) "Settings.Global 写删探针通过（可写 strCar*）" else "写 Settings.Global 被 SecurityException 拒绝",
+                    if (ok) "系统报告权限已授予（只读自查）" else "未确认系统权限，保持只读",
                 )
             }
             PermId.READ_LOGS -> {
