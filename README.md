@@ -20,7 +20,7 @@
 | 桌面本体 | CarDesk v2.0.92（Kotlin 自绘 View，纯 framework API），包名默认 `com.cardesk.launcher` |
 | 权限 / 车控底座 | 外部常驻 **C11Privilege**（`127.0.0.1:8092`），不重编替换车内底座（避免签名不一致与 AGP 版本冲突） |
 | 中控地图（三图通用） | **通用 VirtualDisplay 内嵌引擎**（自建虚拟屏 `TextureView` 承载 + 直连 ADB `am` 搬屏 + 无白名单三级触摸转发），目标限高德/百度/腾讯；悬浮 `FLOAT` 仅对支持 `floatapp` 的目标（如高德系）启用 |
-| 仪表导航地图 | 高德飞屏版 9.5（`InstrumentPannelLarge` 副屏插件）。**注意：飞屏地图本身是高德生态**，中控选百度/腾讯时仪表地图底策略见 `docs/04` |
+| 仪表导航地图 | 高德飞屏版 9.5（`InstrumentPannelLarge` 副屏插件）。**默认已锁定方案 ①**：中控内嵌百度/腾讯时，高德在后台只给副屏飞屏供图、不拉起中控高德悬浮，`13022` 能耗广播照常发；方案 ② 纯仪表主题仅作设置中手动可选项（详见 `docs/04`） |
 | 自定义仪表 UI | 自研兼容 **`.cpdash.json` v1.16** 渲染层（副屏 2038 Overlay，`mirror` 区域透明/可切不透明，全窗触摸穿透，配合 Kanzi 让位 `event=1004/1005` 与防黑屏看门狗） |
 
 ## 目录与文档索引
@@ -38,6 +38,15 @@
 - 参考资料（`reference/`）：飞屏默认 `MultipleScreen.json`、4 套内置 `.cpdash.json` 主题样例、原始 APK 哈希与只读路径索引。
 - 脚本（`scripts/`）：`check-env.ps1` 环境自检、`build-debug.ps1` 构建、`device-survey.ps1` 车机只读信息采集。
 - 上游原始 README 完整保留于 [`docs/upstream/README-CarDesk-v2.0.92.md`](./docs/upstream/README-CarDesk-v2.0.92.md)。
+
+## Git 提交与回滚约定（硬性规范）
+
+详见 [`AGENTS.md`](./AGENTS.md)。核心要求：
+
+- **每次大修改 / 一个可独立验证的小模块完成后立即 `git commit`**，禁止把多个不相关的大功能攒成一笔巨型提交，也不留未提交改动过夜。
+- 提交前必须跑对应的验证（能编译则编译 + 相关单测；暂缺本机编译环境时说明原因并保证纯逻辑代码与文档自洽）。
+- 提交信息用中文或中英结合写清「改了什么、为什么改、影响哪些模块」，前缀用 `feat:` / `fix:` / `refactor:` / `docs:` / `test:` / `chore:`。
+- 大重构/高风险改动前先打检查点 tag（如 `checkpoint-before-m2-embed`）或建分支；**回滚优先用 `git revert` 生成反向提交保留历史**，未经用户明确同意绝不执行 `git reset --hard` 或强推。
 
 ## 上游基线
 
