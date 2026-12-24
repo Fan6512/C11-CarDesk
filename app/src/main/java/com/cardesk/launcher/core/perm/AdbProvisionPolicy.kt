@@ -43,7 +43,6 @@ object AdbProvisionPolicy {
         failCount: Int,
     ): Boolean {
         if (running) return false
-        if (wifiAdbOn && port5555Open) return false
         // wifiadb 已是 1：属性载荷不会再重复 setprop，只等 adbd 监听即可，不重复打页缓存补丁。
         if (wifiAdbOn) return false
         if (!manual && failCount >= MAX_AUTO_FAILURES) return false
@@ -57,17 +56,28 @@ object AdbProvisionPolicy {
     /**
      * 自动模式下是否允许弹一次「允许 USB 调试」授权框。
      *
+     * 优先用内核 `boot_id`（每次开机唯一、不受 NTP 校时跳变影响）判断是否已在本轮开机弹过；
+     * 读不到 `boot_id` 时退回墙上时钟估算兜底。
+     *
+     * @param lastPromptBootId 上次自动弹框时的内核 boot_id（未弹过为空串）
+     * @param currentBootId 本次内核 boot_id（读不到为空串）
      * @param lastPromptWallMs 上次自动弹框时的 `System.currentTimeMillis()`（未弹过为 0）
      * @param bootWallMs 本次内核开机的估算墙上时间 `currentTimeMillis() - elapsedRealtime()`
      * @param promptedInSession 本进程会话内是否已自动弹过一次
      */
     fun shouldAutoPromptAdbDialog(
-        lastPromptWallMs: Long,
-        bootWallMs: Long,
-        promptedInSession: Boolean,
+        lastPromptBootId: String = "",
+        currentBootId: String = "",
+        lastPromptWallMs: Long = 0L,
+        bootWallMs: Long = 0L,
+        promptedInSession: Boolean = false,
     ): Boolean {
         if (promptedInSession) return false
-        // 上次自动弹框时间晚于本次开机时间（留 5s 容差）→ 本次开机已经弹过了，不再自动弹。
+        if (currentBootId.isNotEmpty()) {
+            // boot_id 每次内核启动都不同；同一 boot 内恒等，重启后必然变化。
+            return lastPromptBootId != currentBootId
+        }
+        // 兜底：上次自动弹框时间晚于本次开机时间（留 5s 容差）→ 本次开机已经弹过了，不再自动弹。
         return lastPromptWallMs < bootWallMs - PROMPT_BOOT_SKEW_MS
     }
 }

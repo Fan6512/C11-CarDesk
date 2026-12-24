@@ -16,6 +16,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -74,8 +75,11 @@ object WifiAdbEnabler {
         // 与原无感 APK 一致优先走 /system/bin/getprop：避免 targetSdk 29 下反射 SystemProperties 被 hidden API 拦截。
         runCatching {
             val p = ProcessBuilder("/system/bin/getprop", name).redirectErrorStream(true).start()
+            if (!p.waitFor(2, TimeUnit.SECONDS)) {
+                runCatching { p.destroy() }
+                return@runCatching
+            }
             val out = p.inputStream.bufferedReader().use { it.readLine() }.orEmpty().trim()
-            p.waitFor()
             if (out.isNotEmpty()) return out
         }
         return runCatching {
@@ -162,11 +166,15 @@ object WifiAdbEnabler {
     /**
      * 确保无线 ADB 开启并监听 5555（后台阻塞执行）。
      * 失败只更新计数并返回说明，绝不重启 adbd、不杀系统进程、不重复硬试。
+     *
+     * @param shouldContinue 取消信号（返回 false 时尽快退出；自动模式下绑定权限面板存活状态，
+     *        用户关闭面板后不再继续等待/执行原生补丁，避免干扰驾驶）
      */
     fun ensureWirelessAdbBlocking(
         context: Context,
         manual: Boolean,
         onProgress: (String) -> Unit = {},
+        shouldContinue: () -> Boolean = { true },
     ): Outcome {
         val app = context.applicationContext
         if (android.os.Build.VERSION.SDK_INT < 28) {
@@ -184,19 +192,21 @@ object WifiAdbEnabler {
         try {
             if (wifiAdbEnabled()) {
                 onProgress("无线 ADB 开关已开启，等待本机 5555 端口就绪…")
-                val portReady = waitPortOpen(ADB_PORT_WAIT_MS)
-                return finish(
-                    Outcome(
-                        ok = portReady,
-                        wifiAdbOn = true,
-                        portOpen = portReady,
-                        attemptedNative = false,
-                        message = if (portReady) "无线 ADB 已就绪（5555 监听中）" else "wifiadb 已为 1，但 5555 暂未监听",
-                    ),
+                val portReady = waitPortOpen(ADB_PORT_WAIT_MS, shouldContinue)
+                return Outcome(
+                    ok = portReady,
+                    wifiAdbOn = true,
+                    portOpen = portReady,
+                    attemptedNative = false,
+                    message = if (portReady) "无线 ADB 已就绪（5555 监听中）" else "wifiadb 已为 1，但 5555 暂未监听",
                 )
             }
 
             val portNow = isLocalPortOpen()
+            if (portNow) {
+                // 5555 已被其他方式（车友自行开启的 ADB / 原无感 APK）拉起，不需要也不应该再打页缓存补丁。
+                return Outcome(true, false, true, false, "5555 端口已在监听，无需开启无线 ADB")
+            }
             val fails = failCount(app)
             if (!AdbProvisionPolicy.shouldRunNativeEnabler(
                     wifiAdbOn = false,
@@ -206,24 +216,30 @@ object WifiAdbEnabler {
                     failCount = fails,
                 )
             ) {
-                val msg = if (portNow) {
-                    "5555 端口已在监听，可直接连接 ADB"
-                } else {
-                    "无线 ADB 自动开启已触发熔断（累计失败 $fails 次），请点击重试或手动开启"
-                }
-                return finish(Outcome(portNow, false, portNow, false, msg))
+                val msg = "无线 ADB 自动开启已触发熔断（累计失败 $fails 次），请点击重试或手动开启"
+                return Outcome(false, false, false, false, msg)
             }
 
             val delayMs = AdbProvisionPolicy.nativeRunDelayMs(SystemClock.elapsedRealtime(), manual)
             if (delayMs > 0L) {
                 val sec = (delayMs + 999) / 1000
                 onProgress("等待车机启动稳定（约 ${sec}s）后自动开启无线 ADB…")
-                runCatching { Thread.sleep(delayMs) }
+                val sleepDeadline = SystemClock.elapsedRealtime() + delayMs
+                while (SystemClock.elapsedRealtime() < sleepDeadline) {
+                    if (!safeContinue(shouldContinue)) {
+                        return Outcome(false, false, false, false, "已取消自动开启无线 ADB")
+                    }
+                    val remain = sleepDeadline - SystemClock.elapsedRealtime()
+                    runCatching { Thread.sleep(remain.coerceAtMost(500L)) }
+                }
+            }
+            if (!safeContinue(shouldContinue)) {
+                return Outcome(false, false, false, false, "已取消自动开启无线 ADB")
             }
             // 等待期间开关可能已被外部（例如原车无感 adb）开启
             if (wifiAdbEnabled()) {
-                val portReady = waitPortOpen(ADB_PORT_WAIT_MS)
-                return finish(Outcome(portReady, true, portReady, false, if (portReady) "无线 ADB 已就绪" else "等待 adbd 监听中"))
+                val portReady = waitPortOpen(ADB_PORT_WAIT_MS, shouldContinue)
+                return Outcome(portReady, true, portReady, false, if (portReady) "无线 ADB 已就绪" else "等待 adbd 监听中")
             }
 
             onProgress("正在释放并校验无线 ADB 开启组件…")
@@ -234,12 +250,19 @@ object WifiAdbEnabler {
                 recordResult(app, success = false)
                 lastDetail = msg
                 Logx.w(LogTags.SETTING, msg)
-                return finish(Outcome(false, false, false, false, msg))
+                return Outcome(false, false, false, false, msg)
+            }
+            if (!safeContinue(shouldContinue)) {
+                return Outcome(false, false, false, false, "已取消自动开启无线 ADB")
             }
 
             onProgress("正在开启本机无线 ADB（仅改内存，不写系统分区，不影响原车服务）…")
-            val runRes = runNativeOnce(app, binary, onProgress)
-            val portReady = if (runRes.wifiAdbOn) waitPortOpen(ADB_PORT_WAIT_MS) else isLocalPortOpen(ADB_PORT, 400)
+            val runRes = runNativeOnce(app, binary, onProgress, shouldContinue)
+            if (runRes.cancelled) {
+                lastDetail = runRes.message
+                return Outcome(false, wifiAdbEnabled(), isLocalPortOpen(), true, runRes.message)
+            }
+            val portReady = if (runRes.wifiAdbOn) waitPortOpen(ADB_PORT_WAIT_MS, shouldContinue) else isLocalPortOpen(ADB_PORT, 400)
             val ok = runRes.wifiAdbOn && portReady
             recordResult(app, success = ok)
             val msg = when {
@@ -248,18 +271,19 @@ object WifiAdbEnabler {
                 else -> runRes.message
             }
             lastDetail = msg
-            return finish(Outcome(ok, runRes.wifiAdbOn, portReady, true, msg))
+            return Outcome(ok, runRes.wifiAdbOn, portReady, true, msg)
         } catch (t: Throwable) {
             Logx.w(LogTags.SETTING, "无线 ADB 开启异常", t)
             val msg = "无线 ADB 开启异常：" + (t.message ?: t.javaClass.simpleName)
             lastDetail = msg
-            return finish(Outcome(false, wifiAdbEnabled(), isLocalPortOpen(), true, msg))
+            return Outcome(false, wifiAdbEnabled(), isLocalPortOpen(), true, msg)
         } finally {
             runningFlag.set(false)
         }
     }
 
-    private fun finish(out: Outcome): Outcome = out
+    private fun safeContinue(shouldContinue: () -> Boolean): Boolean =
+        runCatching { shouldContinue() }.getOrDefault(true)
 
     private fun recordResult(context: Context, success: Boolean) {
         runCatching {
@@ -268,22 +292,28 @@ object WifiAdbEnabler {
         }
     }
 
-    private fun waitPortOpen(maxWaitMs: Long): Boolean {
+    private fun waitPortOpen(maxWaitMs: Long, shouldContinue: () -> Boolean = { true }): Boolean {
         if (isLocalPortOpen()) return true
         val deadline = SystemClock.elapsedRealtime() + maxWaitMs
         while (SystemClock.elapsedRealtime() < deadline) {
+            if (!safeContinue(shouldContinue)) return isLocalPortOpen()
             runCatching { Thread.sleep(300L) }
             if (isLocalPortOpen()) return true
         }
         return false
     }
 
-    private data class NativeRunResult(val wifiAdbOn: Boolean, val message: String)
+    private data class NativeRunResult(
+        val wifiAdbOn: Boolean,
+        val message: String,
+        val cancelled: Boolean = false,
+    )
 
     private fun runNativeOnce(
         context: Context,
         binary: File,
         onProgress: (String) -> Unit,
+        shouldContinue: () -> Boolean = { true },
     ): NativeRunResult {
         var transform: IpSecTransform? = null
         var spi: IpSecManager.SecurityParameterIndex? = null
@@ -329,7 +359,9 @@ object WifiAdbEnabler {
                             val line = br.readLine() ?: break
                             Logx.d(LogTags.SETTING, "wifiadb-native: $line")
                             synchronized(outTail) {
-                                if (outTail.length < 800) outTail.append(line).append('\n')
+                                // 只保留末尾 800 字符（关键报错通常输出在最后）
+                                outTail.append(line).append('\n')
+                                if (outTail.length > 800) outTail.delete(0, outTail.length - 800)
                             }
                         }
                     }
@@ -341,6 +373,11 @@ object WifiAdbEnabler {
             val deadline = System.currentTimeMillis() + NATIVE_TIMEOUT_MS
             var exitCode: Int? = null
             while (System.currentTimeMillis() < deadline) {
+                if (!safeContinue(shouldContinue)) {
+                    runCatching { proc.destroy() }
+                    Logx.i(LogTags.SETTING, "用户取消，已结束原生开启程序")
+                    return NativeRunResult(wifiAdbEnabled(), "已取消自动开启无线 ADB", cancelled = true)
+                }
                 try {
                     exitCode = proc.exitValue()
                     break
@@ -359,6 +396,9 @@ object WifiAdbEnabler {
             val pollDeadline = SystemClock.elapsedRealtime() + WIFIADB_POLL_MS
             while (SystemClock.elapsedRealtime() < pollDeadline) {
                 if (wifiAdbEnabled()) return NativeRunResult(true, "wifiadb=1")
+                if (!safeContinue(shouldContinue)) {
+                    return NativeRunResult(wifiAdbEnabled(), "已取消等待无线 ADB 就绪", cancelled = true)
+                }
                 Thread.sleep(1000L)
             }
             val tail = synchronized(outTail) { outTail.toString().trim().takeLast(100) }

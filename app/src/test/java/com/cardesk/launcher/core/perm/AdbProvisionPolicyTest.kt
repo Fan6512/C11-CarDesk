@@ -119,4 +119,48 @@ class AdbProvisionPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun `boot id check is immune to wall clock jumps`() {
+        // 同一 boot_id：无论墙上时钟如何跳变都不再自动弹
+        assertFalse(
+            AdbProvisionPolicy.shouldAutoPromptAdbDialog(
+                lastPromptBootId = "boot-aaa",
+                currentBootId = "boot-aaa",
+                lastPromptWallMs = 1_000L,
+                bootWallMs = 1_700_000_000_000L,
+                promptedInSession = false,
+            ),
+        )
+        // 换了 boot_id（重启）→ 允许本次开机自动弹一次，即使墙上时钟几乎没变
+        assertTrue(
+            AdbProvisionPolicy.shouldAutoPromptAdbDialog(
+                lastPromptBootId = "boot-aaa",
+                currentBootId = "boot-bbb",
+                lastPromptWallMs = 1_700_000_000_000L,
+                bootWallMs = 1_700_000_000_000L,
+                promptedInSession = false,
+            ),
+        )
+        // 首次安装/升级（上次没有 boot_id）→ 允许弹
+        assertTrue(
+            AdbProvisionPolicy.shouldAutoPromptAdbDialog(
+                lastPromptBootId = "",
+                currentBootId = "boot-bbb",
+                lastPromptWallMs = 0L,
+                bootWallMs = 0L,
+                promptedInSession = false,
+            ),
+        )
+        // 即使 boot_id 不同，本会话已弹过仍禁止
+        assertFalse(
+            AdbProvisionPolicy.shouldAutoPromptAdbDialog(
+                lastPromptBootId = "boot-aaa",
+                currentBootId = "boot-bbb",
+                lastPromptWallMs = 0L,
+                bootWallMs = 0L,
+                promptedInSession = true,
+            ),
+        )
+    }
 }

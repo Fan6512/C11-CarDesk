@@ -61,6 +61,10 @@ class PermissionPanelView(
     private var autoProvisionAttempted = false
     private var notifiedAllReady = false
 
+    /** 后台采样、主线程只读的通道缓存（避免在 UI 线程起 getprop 进程或做底座 HTTP 探测）。 */
+    private var channelLabelCached = ""
+    private var wifiAdbOnCached = false
+
     /** 串行运行时权限队列，一次只弹一组系统授权框。 */
     private val runtimeQueue = ArrayDeque<RuntimeBatch>()
     private var activeRuntimeCode: Int? = null
@@ -78,13 +82,14 @@ class PermissionPanelView(
     init {
         build()
         if (initial == null) {
+            // refreshStatuses 完成后会自动触发 startAutoProvision（避免与检查线程并发 checkAll）
             refreshStatuses(silent = false)
         } else {
             renderList()
             updateHeader()
-        }
-        if (autoStartProvision) {
-            post { startAutoProvision() }
+            if (autoStartProvision) {
+                post { startAutoProvision() }
+            }
         }
     }
 
@@ -224,10 +229,9 @@ class PermissionPanelView(
 
     private fun updateHeader() {
         summaryTv.text = PermCatalog.summary(statuses)
-        val ch = PermissionCenter.shellChannelLabel()
-        val adbState = if (WifiAdbEnabler.wifiAdbEnabled()) "无线 ADB 开关已开" else "无线 ADB 未开启"
+        val adbState = if (wifiAdbOnCached) "无线 ADB 开关已开" else "无线 ADB 未开启"
         channelTv.text = when {
-            ch.isNotEmpty() -> "当前静默授权通道：$ch · $adbState（可直接后台授予，无需逐个跳设置）"
+            channelLabelCached.isNotEmpty() -> "当前静默授权通道：$channelLabelCached · $adbState（可直接后台授予，无需逐个跳设置）"
             else -> "当前通道：$adbState（缺少权限时将自动开通无线 ADB 并走一次性授权，也可点「去授权」用系统弹窗/设置页）"
         }
         updateAutoCheckBtn()
@@ -356,20 +360,29 @@ class PermissionPanelView(
         if (checking || closed || granting) return
         checking = true
         if (!silent) progressTv.text = "正在后台检查权限状态…"
+        val fallbackStatuses = statuses
         Thread({
+            val app = activity.applicationContext
             val res = runCatching {
-                PermissionCenter.checkAll(activity.applicationContext, freshProbe = true)
-            }.getOrElse { statuses }
+                PermissionCenter.checkAll(app, freshProbe = true)
+            }.getOrElse { fallbackStatuses }
+            val channel = runCatching { PermissionCenter.shellChannelLabel() }.getOrDefault("")
+            val adbOn = runCatching { WifiAdbEnabler.wifiAdbEnabled() }.getOrDefault(false)
             handler.post {
                 checking = false
                 if (closed) return@post
                 statuses = res
+                channelLabelCached = channel
+                wifiAdbOnCached = adbOn
                 if (!granting) progressTv.text = ""
                 renderList()
                 updateHeader()
                 if (missingIdsAll().isEmpty() && !notifiedAllReady) {
                     notifiedAllReady = true
                     Toast.makeText(context, "所有权限均已就绪", Toast.LENGTH_SHORT).show()
+                }
+                if (autoStartProvision && !autoProvisionAttempted && !granting) {
+                    startAutoProvision()
                 }
             }
         }, "perm-center-check").apply { isDaemon = true }.start()
@@ -386,17 +399,32 @@ class PermissionPanelView(
         setGrantButtonsEnabled(false)
         progressTv.text = "准备自动补齐缺失权限…"
         updateHeader()
+        val snapshotOnMain = statuses
         Thread({
             val app = activity.applicationContext
-            val baseSnapshot = if (statuses.isNotEmpty()) statuses else {
+            val baseSnapshot = if (snapshotOnMain.isNotEmpty()) snapshotOnMain else {
                 runCatching { PermissionCenter.checkAll(app, freshProbe = true) }.getOrDefault(emptyList())
+            }
+            if (baseSnapshot.isEmpty()) {
+                handler.post {
+                    granting = false
+                    if (closed) return@post
+                    progressTv.text = "权限检查失败，请点「重新检查」"
+                    setGrantButtonsEnabled(true)
+                    updateHeader()
+                }
+                return@Thread
             }
             val ids = PermCatalog.missingIds(baseSnapshot)
             if (ids.isEmpty()) {
+                val channel = runCatching { PermissionCenter.shellChannelLabel() }.getOrDefault("")
+                val adbOn = runCatching { WifiAdbEnabler.wifiAdbEnabled() }.getOrDefault(false)
                 handler.post {
                     granting = false
                     if (closed) return@post
                     statuses = baseSnapshot
+                    channelLabelCached = channel
+                    wifiAdbOnCached = adbOn
                     progressTv.text = "所有权限均已就绪"
                     setGrantButtonsEnabled(true)
                     renderList()
@@ -420,10 +448,14 @@ class PermissionPanelView(
                     message = "自动授权异常：" + (it.message ?: it.javaClass.simpleName),
                 )
             }
+            val channel = runCatching { PermissionCenter.shellChannelLabel() }.getOrDefault("")
+            val adbOn = runCatching { WifiAdbEnabler.wifiAdbEnabled() }.getOrDefault(false)
             val stillMissing = ids.filter { id -> outcome.statuses.any { st -> st.id == id && !st.granted } }
             handler.post {
                 granting = false
                 statuses = outcome.statuses
+                channelLabelCached = channel
+                wifiAdbOnCached = adbOn
                 if (closed) return@post
                 progressTv.text = if (stillMissing.isEmpty()) "所选权限已全部就绪" else outcome.message
                 setGrantButtonsEnabled(true)
@@ -471,23 +503,29 @@ class PermissionPanelView(
 
     /** 后台走自动 ADB 开通 + shell 批量授权；回主线程刷新，手动点击允许对剩余项接续运行时弹窗/设置页。 */
     private fun runShellThenFollowUp(ids: List<PermId>, single: Boolean = false) {
+        val snapshotOnMain = statuses
         Thread({
+            val app = activity.applicationContext
             val outcome = runCatching {
                 AutoAdbPermissioner.provisionBlocking(
-                    context = activity.applicationContext,
+                    context = app,
                     ids = ids,
                     manual = true,
                     onProgress = { msg -> handler.post { if (!closed) progressTv.text = msg } },
                 )
             }.getOrElse {
                 PermissionCenter.ShellGrantOutcome(
-                    statuses = statuses,
+                    statuses = snapshotOnMain,
                     shellTried = false,
                     message = "授权执行异常：" + (it.message ?: it.javaClass.simpleName),
                 )
             }
+            val channel = runCatching { PermissionCenter.shellChannelLabel() }.getOrDefault("")
+            val adbOn = runCatching { WifiAdbEnabler.wifiAdbEnabled() }.getOrDefault(false)
             handler.post {
                 statuses = outcome.statuses
+                channelLabelCached = channel
+                wifiAdbOnCached = adbOn
                 granting = false
                 if (closed) {
                     Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
@@ -572,7 +610,8 @@ class PermissionPanelView(
     }
 
     private fun setGrantButtonsEnabled(enabled: Boolean) {
-        isEnabled = enabled
+        grantAllBtn.isEnabled = enabled
+        grantRequiredBtn.isEnabled = enabled
         updateHeader()
         val alpha = if (enabled) 1f else 0.55f
         grantAllBtn.alpha = alpha
