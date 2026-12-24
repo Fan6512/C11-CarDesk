@@ -88,16 +88,21 @@ object VehicleSignalHub {
     fun sampleLocalOnce(context: Context) {
         val now = System.currentTimeMillis()
         val gateway = runCatching { VehicleController.gateway }.getOrNull()
+        var dataPathAlive = true
         val leapState: LeapState? = if (gateway is LeapmotorGateway) {
+            // 数据通路（车机日志/ADB）断开时不能把旧快照一直当新鲜值重打时间戳，否则本地信号永不过期。
+            dataPathAlive = runCatching { gateway.isServiceConnected() }.getOrDefault(true)
             gateway.state
         } else {
             // 网关不是零跑通道时，自己增量读日志文件兜底（不与网关抢同一偏移）
             val text = runCatching { LogFileChannel.readRecent(false) }.getOrNull()
-            if (!text.isNullOrEmpty()) {
+            val hasNew = !text.isNullOrEmpty()
+            if (hasNew) {
                 val lines = text.lineSequence().toList()
                 val (next, _) = LeapSignals.merge(fallbackState, lines, now)
                 fallbackState = next
             }
+            dataPathAlive = hasNew
             fallbackState.takeIf { it.updatedAt > 0L }
         }
         lastLeapState = leapState
@@ -105,16 +110,18 @@ object VehicleSignalHub {
         if (leapState != null) {
             // `updatedAt` 是「最后一次有字段变化」的时间（LeapSignals.merge 仅在 touched 时更新），
             // 不能当「最后观测时间」用：车停着 SOC/续航不变超过 15s 会被误判过期而回落到云端/--。
-            // 本循环每 3s 从 gateway 累积快照读到当前值，用本次观测时刻 now 作为新鲜度时间戳。
-            val ts = now
-            engine.offer(SignalKey.SOC_PERCENT, leapState.socPercent, SignalOrigin.LOCAL_LOG, ts)
-            engine.offer(SignalKey.RANGE_EV_KM, leapState.rangeKm, SignalOrigin.LOCAL_LOG, ts)
-            engine.offer(SignalKey.FUEL_PERCENT, leapState.fuelPercent, SignalOrigin.LOCAL_LOG, ts)
-            engine.offer(SignalKey.AVG_OIL_L100, leapState.avgOilL100, SignalOrigin.LOCAL_LOG, ts)
-            engine.offer(SignalKey.AVG_KWH, leapState.avgKwh, SignalOrigin.LOCAL_LOG, ts)
-            engine.offer(SignalKey.CHARGING, leapState.charging, SignalOrigin.LOCAL_LOG, ts)
-            engine.offer(SignalKey.GEAR, leapState.gear?.toString(), SignalOrigin.LOCAL_LOG, ts)
-            engine.offer(SignalKey.SPEED_KMH, leapState.speedKmh, SignalOrigin.LOCAL_LOG, ts)
+            // 数据通路在线时用本次观测时刻 now 作为新鲜度时间戳；通路断开时退回 updatedAt 让旧值自然过期。
+            val ts = if (dataPathAlive) now else leapState.updatedAt.takeIf { it > 0L } ?: 0L
+            if (ts > 0L) {
+                engine.offer(SignalKey.SOC_PERCENT, leapState.socPercent, SignalOrigin.LOCAL_LOG, ts)
+                engine.offer(SignalKey.RANGE_EV_KM, leapState.rangeKm, SignalOrigin.LOCAL_LOG, ts)
+                engine.offer(SignalKey.FUEL_PERCENT, leapState.fuelPercent, SignalOrigin.LOCAL_LOG, ts)
+                engine.offer(SignalKey.AVG_OIL_L100, leapState.avgOilL100, SignalOrigin.LOCAL_LOG, ts)
+                engine.offer(SignalKey.AVG_KWH, leapState.avgKwh, SignalOrigin.LOCAL_LOG, ts)
+                engine.offer(SignalKey.CHARGING, leapState.charging, SignalOrigin.LOCAL_LOG, ts)
+                engine.offer(SignalKey.GEAR, leapState.gear?.toString(), SignalOrigin.LOCAL_LOG, ts)
+                engine.offer(SignalKey.SPEED_KMH, leapState.speedKmh, SignalOrigin.LOCAL_LOG, ts)
+            }
             // UDS 单独来源与 logcat 分存：tierRank 低，只有 logcat 缺失/过期才生效
             engine.offer(SignalKey.SOC_PERCENT, leapState.socUds, SignalOrigin.UDS_BMS, now)
         }
@@ -191,6 +198,9 @@ object VehicleSignalHub {
         }
 
         val snapTs = cloud.ts.takeIf { it > 0L } ?: return
+        // `Snap.stale == true` 表示当前 soc/fuel/fuelKm 是失败回退的旧缓存（`EnergyCloud.applyCache` 未回拨 ts），
+        // 不能拿它当新鲜云端值写入融合引擎，否则陈旧云端值会冒充实时兜底。
+        if (cloud.stale) return
         if (!rawFresh) {
             engine.offer(SignalKey.SOC_PERCENT, cloud.soc.takeIf { it >= 0 }, SignalOrigin.CLOUD, snapTs)
             engine.offer(SignalKey.RANGE_EV_KM, cloud.rangeEv.takeIf { it >= 0 }, SignalOrigin.CLOUD, snapTs)
@@ -279,12 +289,16 @@ object VehicleSignalHub {
             engine.offer(SignalKey.SPEED_KMH, it.toFloat(), origin, now)
         }
         val gearRaw = obj.opt("gear") ?: obj.opt("gearPos")
-        gearRaw?.toString()?.let { g ->
-            val mapped = when (g) {
-                "0" -> "P"; "1" -> "R"; "2" -> "N"; "3" -> "D"
-                else -> g.firstOrNull()?.uppercaseChar()?.toString()
+        // JSONObject.opt 对 JSON null 返回 JSONObject.NULL（非 Java null），直接 toString 会变成 "null" 再被取首字母成 "N"。
+        if (gearRaw != null && gearRaw != JSONObject.NULL) {
+            val g = gearRaw.toString().trim()
+            if (g.isNotEmpty() && !g.equals("null", ignoreCase = true)) {
+                val mapped = when (g) {
+                    "0" -> "P"; "1" -> "R"; "2" -> "N"; "3" -> "D"
+                    else -> g.firstOrNull()?.uppercaseChar()?.toString()
+                }
+                if (mapped != null) engine.offer(SignalKey.GEAR, mapped, origin, now)
             }
-            engine.offer(SignalKey.GEAR, mapped, origin, now)
         }
     }
 }

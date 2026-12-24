@@ -433,13 +433,27 @@ internal class FileLogSink(context: Context) {
     /** 当前日志占用的总字节数。 */
     fun totalBytes(): Long = files().sumOf { it.length() }
 
-    /** 末尾 [lines] 行（给「导出前预览」用）。 */
+    /**
+     * 末尾 [lines] 行（给「导出前预览」与日志检测工具用）。
+     *
+     * 跨文件累计到 [lines] 行即停止，并按时间正序（旧 → 新）拼接：
+     * 旧实现会对**每个**文件各取 [lines] 行，8 份日志时实际返回最多 `8 × lines` 行且顺序倒置。
+     */
     fun tail(lines: Int): String {
-        val out = StringBuilder()
+        if (lines <= 0) return ""
+        val chunks = ArrayList<List<String>>()
+        var remaining = lines
         for (file in files().asReversed()) {
-            runCatching {
-                file.readLines().asReversed().take(lines).asReversed().forEach { out.append(it).append('\n') }
+            if (remaining <= 0) break
+            val taken = runCatching { file.readLines().takeLast(remaining) }.getOrDefault(emptyList())
+            if (taken.isNotEmpty()) {
+                chunks.add(taken)
+                remaining -= taken.size
             }
+        }
+        val out = StringBuilder()
+        for (chunk in chunks.asReversed()) {
+            for (line in chunk) out.append(line).append('\n')
         }
         return out.toString()
     }

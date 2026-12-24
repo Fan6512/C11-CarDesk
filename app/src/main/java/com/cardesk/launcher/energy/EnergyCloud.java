@@ -189,7 +189,6 @@ public final class EnergyCloud {
         if (t != null) t.interrupt();
     }
 
-    /** 手动刷新（已在轮询就打断，没在轮询就临时拉一次）。 */
     /** 最近一次成功拉取的原始 signalMap 快照（不可变副本）。 */
     public static java.util.Map<String, Object> rawSignalMap() {
         return new java.util.LinkedHashMap<>(lastRawMap);
@@ -214,6 +213,7 @@ public final class EnergyCloud {
                 LmApi api = new LmApi(appContext);
                 if (!api.session().isLoggedIn()) return null;
                 JSONObject map = api.querySignalMap();
+                if (map == null || map.length() == 0) return null;
                 noteRawMap(map);
                 return rawSignalMap();
             } catch (Throwable t) {
@@ -236,6 +236,7 @@ public final class EnergyCloud {
         lastRawMapAtMs = System.currentTimeMillis();
     }
 
+    /** 手动刷新（已在轮询就打断，没在轮询就临时拉一次）。 */
     public static void refreshNow() {
         if (running) {
             poke();
@@ -313,7 +314,6 @@ public final class EnergyCloud {
 
         try {
             JSONObject map = api.querySignalMap();
-            noteRawMap(map);
             parse(s, map);
             s.hasData = s.soc >= 0 || s.fuel >= 0 || s.fuelKm >= 0;
             if (!s.hasData) {
@@ -322,6 +322,8 @@ public final class EnergyCloud {
                 Logger.warn("EnergyCloud", s.note);
                 applyCache(s);
             } else {
+                // 只有解析出可用信号时才刷新原始 signalMap 快照，避免空/无效 map 被当成「新鲜云端值」。
+                noteRawMap(map);
                 save(s);
             }
         } catch (Exception e) {

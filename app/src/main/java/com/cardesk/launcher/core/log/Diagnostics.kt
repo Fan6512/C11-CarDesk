@@ -202,7 +202,7 @@ object Diagnostics {
                 }.onFailure { err ->
                     Logx.w(TAG, "生成诊断包自检附件失败", err)
                     runCatching {
-                        putZipText(zos, "health_report.txt", "自检附件生成异常: ${err.message}\n（不影响 summary.txt 与 logs/）\n")
+                        putZipText(zos, "health_report_error.txt", "自检附件生成异常: ${err.message}\n（不影响 summary.txt 与 logs/）\n")
                     }
                 }
                 for (item in picked) {
@@ -268,12 +268,6 @@ object Diagnostics {
      * 切点大概率落在某一行中间 ⇒ 写进包里的第一行是**半行**，
      * grep 时会很别扭。所以先丢掉被切断的那半行，从下一个换行开始写。
      */
-    private fun putZipText(zos: ZipOutputStream, name: String, content: String) {
-        zos.putNextEntry(ZipEntry(name))
-        zos.write(content.toByteArray(Charsets.UTF_8))
-        zos.closeEntry()
-    }
-
     private fun copyTail(out: OutputStream, file: File, maxBytes: Long) {
         val len = file.length()
         if (len <= maxBytes) {
@@ -314,6 +308,16 @@ object Diagnostics {
      */
     internal fun copyTailForTest(out: OutputStream, file: File, maxBytes: Long) =
         copyTail(out, file, maxBytes)
+
+    /** 往 zip 写一份 UTF-8 文本附件；写入异常时也保证 closeEntry，避免后续 entry 处于半开状态。 */
+    private fun putZipText(zos: ZipOutputStream, name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        try {
+            zos.write(content.toByteArray(Charsets.UTF_8))
+        } finally {
+            runCatching { zos.closeEntry() }
+        }
+    }
 
     /** 分享诊断包（需要先 [export] 拿到 Uri）。 */
     fun shareIntent(uri: Uri, subject: String = "CarDesk 诊断日志"): Intent =

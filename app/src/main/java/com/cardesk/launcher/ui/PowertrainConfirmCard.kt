@@ -19,7 +19,7 @@ import com.cardesk.launcher.vehicle.powertrain.PowertrainType
  * ## 为什么做成无遮罩的小卡片而不是模态弹窗
  *
  * 判型是后台 13 秒窗口，没判出来时**绝不能把用户锁死在首屏**：
- * 这张卡只占右上角一小块（x=1060..1870, y=120..540），外面不加半透明遮罩，
+ * 这张卡只占右上角一小块（x=1040..1860, y=120..570），外面不加半透明遮罩，
  * 桌面滑动、Dock、设置入口全部照常可点；点「稍后再说」立即收起本卡片。
  */
 class PowertrainConfirmCard(
@@ -43,6 +43,8 @@ class PowertrainConfirmCard(
     }
 
     init {
+        // 卡片本身消费触摸，避免点到卡片空白处穿透触发底下的桌面图标。
+        isClickable = true
         background = Ui.round(pal.surfaceStrong, 26f, 2f, pal.accent).apply {
             setAlpha(248)
         }

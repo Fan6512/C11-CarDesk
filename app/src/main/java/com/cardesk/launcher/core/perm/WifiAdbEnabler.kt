@@ -376,9 +376,10 @@ object WifiAdbEnabler {
             readerThread.start()
 
             // 不用 Process.waitFor(long, TimeUnit) 以兼容全部 API 级别：exitValue 轮询 + 硬超时上限。
-            val deadline = System.currentTimeMillis() + NATIVE_TIMEOUT_MS
+            // 用单调时钟 elapsedRealtime 计超时，避免 NTP 校时导致超时被无限拉长。
+            val deadline = SystemClock.elapsedRealtime() + NATIVE_TIMEOUT_MS
             var exitCode: Int? = null
-            while (System.currentTimeMillis() < deadline) {
+            while (SystemClock.elapsedRealtime() < deadline) {
                 if (!safeContinue(shouldContinue)) {
                     runCatching { proc.destroy() }
                     Logx.i(LogTags.SETTING, "用户取消，已结束原生开启程序")

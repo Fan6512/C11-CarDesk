@@ -8,7 +8,8 @@ import java.util.Locale
  * 日志检测工具核心（**纯 JVM、零 Android import**，可在本地与 GitHub Actions 直接跑单测）。
  *
  * 职责：
- * 1. 解析 `MM-dd HH:mm:ss.SSS L tag : message` 落盘格式（兼容 `INFO`/`WARN` 全称与 logcat 无日期格式），
+ * 1. 解析 `MM-dd HH:mm:ss(.SSS) L/LEVEL tag : message` 落盘格式（兼容 `D/I/E/W` 与
+ *    `DEBUG/INFO/WARN/ERROR` 全称；不支持 `adb logcat` 的 `PID TID` threadtime 格式），
  *    并把紧跟其后的堆栈行（`at ...` / `Caused by ...` / 无前导时间戳行）归入上一条记录；
  * 2. 提供车主友好的筛选模式（全部 / 仅错误 / 警告+ / 异常扫描 / 车控信号）；
  * 3. 按**异常规则库**聚合命中（崩溃、ANR、SecurityException 权限拒绝、ADB 断开、底座离线、

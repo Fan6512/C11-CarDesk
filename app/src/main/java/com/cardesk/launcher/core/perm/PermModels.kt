@@ -306,13 +306,15 @@ object PermCatalog {
                 PermId.ACCESSIBILITY -> {
                     val flat = a11yFlat.takeIf { it.matches(Regex("[A-Za-z0-9._]+/[A-Za-z0-9._$]+")) }
                     if (flat != null) {
+                        // 命令里 flat 被嵌在双引号 shell 串中；类名允许 $（内部类分隔符），必须转义成 \$ 防变量展开。
+                        val flatSh = flat.replace("$", "\\$")
                         // 先读当前白名单，再判断合并，绝不整体覆盖掉原车已有的无障碍服务
                         appendCmd("cur=\$(settings get secure enabled_accessibility_services)")
                         appendCmd(
                             "if [ -z \"\$cur\" ] || [ \"\$cur\" = \"null\" ]; then " +
-                                "settings put secure enabled_accessibility_services \"$flat\"; " +
-                                "elif echo \"\$cur\" | grep -q \"$flat\"; then :; " +
-                                "else settings put secure enabled_accessibility_services \"\$cur:$flat\"; fi",
+                                "settings put secure enabled_accessibility_services \"$flatSh\"; " +
+                                "elif echo \"\$cur\" | grep -q \"$flatSh\"; then :; " +
+                                "else settings put secure enabled_accessibility_services \"\$cur:$flatSh\"; fi",
                         )
                         appendCmd("settings put secure accessibility_enabled 1")
                     }

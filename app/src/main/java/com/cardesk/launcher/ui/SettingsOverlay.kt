@@ -7260,9 +7260,10 @@ class SettingsOverlay(
         val appCtx = context.applicationContext
         Thread({
             val report = runCatching {
-                com.cardesk.launcher.core.log.DiagnosticProbe.runHealthReport(appCtx, freshPermissions = false)
+                com.cardesk.launcher.core.log.DiagnosticProbe.runHealthReport(appCtx, freshPermissions = true)
             }.getOrNull()
             post {
+                if (!isAttachedToWindow) return@post
                 if (report == null) {
                     Toast.makeText(context, "自检读取失败，请重试或直接导出诊断包", Toast.LENGTH_LONG).show()
                     return@post
@@ -7475,7 +7476,12 @@ class SettingsOverlay(
         chipRow(
             "手动指定",
             listOf("纯电", "增程"),
-            if (ptState.type == com.cardesk.launcher.vehicle.powertrain.PowertrainType.REEV) 1 else 0,
+            when (ptState.type) {
+                com.cardesk.launcher.vehicle.powertrain.PowertrainType.REEV -> 1
+                com.cardesk.launcher.vehicle.powertrain.PowertrainType.BEV -> 0
+                // 未判定时不预先高亮「纯电」，避免误以为已判定为纯电
+                else -> -1
+            },
             subtitle = null,
             subtitleMarked = false,
         ) { idx ->

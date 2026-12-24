@@ -53,6 +53,7 @@ class PermissionPanelView(
     var onClose: (() -> Unit)? = null
 
     private val handler = Handler(Looper.getMainLooper())
+    @Volatile
     private var closed = false
 
     private var statuses: List<PermItemStatus> = initial ?: emptyList()
@@ -415,7 +416,8 @@ class PermissionPanelView(
                 }
                 return@Thread
             }
-            val ids = PermCatalog.missingIds(baseSnapshot)
+            // 自动模式只补「必需/推荐」项：可选项（如录音频谱）缺失不该阻止面板自动收起。
+            val ids = PermCatalog.missingIds(baseSnapshot).filter { PermCatalog.spec(it).tier != PermTier.OPTIONAL }
             if (ids.isEmpty()) {
                 val channel = runCatching { PermissionCenter.shellChannelLabel() }.getOrDefault("")
                 val adbOn = runCatching { WifiAdbEnabler.wifiAdbEnabled() }.getOrDefault(false)
@@ -477,7 +479,7 @@ class PermissionPanelView(
     }
 
     private fun grantAll(requiredOnly: Boolean) {
-        if (granting || closed) return
+        if (granting || closed || activeRuntimeCode != null || runtimeQueue.isNotEmpty()) return
         val ids = if (requiredOnly) {
             PermCatalog.missingIds(statuses, PermTier.REQUIRED)
         } else {
@@ -494,7 +496,7 @@ class PermissionPanelView(
     }
 
     private fun grantSingle(id: PermId) {
-        if (granting || closed) return
+        if (granting || closed || activeRuntimeCode != null || runtimeQueue.isNotEmpty()) return
         granting = true
         setGrantButtonsEnabled(false)
         progressTv.text = "正在为「${PermCatalog.spec(id).title}」申请权限…"

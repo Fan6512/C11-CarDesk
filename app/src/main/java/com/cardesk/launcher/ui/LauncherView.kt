@@ -8864,15 +8864,16 @@ fun toggleCam360() {
 
     /** 车辆状态变了就把面板上的车控点亮与信息数值刷一遍。 */
     private fun paintQuickPanel() {
-        // 续航 / 电量 / 油量只认**零跑官方云端**（EnergyCloud），
-        // 本地网关在这台车上读不到这些（尤其油量百分比本地根本没有）。
-        // 云端没登录 / 这一轮没取到 → 对应字段回落 null / -1，面板画 `--`。
-        val cloud = com.cardesk.launcher.energy.EnergyCloud.last()
-        val cloudOn = cloud.loggedIn
+        // M1b/M1c：与状态栏统一走「本地为主、云端为辅」的融合信号，并按动力类型门控油量，
+        // 不再直接拿 EnergyCloud 旧缓存覆盖本地读数。
+        val ptCaps = com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(context)
+        val hubSoc = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.socPercent() }.getOrNull()
+        val hubRange = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.rangeEvKm() }.getOrNull()
+        val hubFuel = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.fuelPercent() }.getOrNull()
         val infoForPanel = lastVehicleInfo?.copy(
-            rangeKm = if (cloudOn && cloud.rangeEv >= 0) cloud.rangeEv else -1,
-            socPercent = if (cloudOn && cloud.soc >= 0) cloud.soc else lastVehicleInfo?.socPercent,
-            fuelPercent = if (cloudOn && cloud.fuel >= 0) cloud.fuel else null,
+            rangeKm = hubRange ?: -1,
+            socPercent = hubSoc ?: lastVehicleInfo?.socPercent,
+            fuelPercent = if (ptCaps.showFuelPercent) hubFuel else null,
         )
         quickPanel?.refresh(infoForPanel)
     }

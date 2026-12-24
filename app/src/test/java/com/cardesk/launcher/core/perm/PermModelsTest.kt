@@ -104,6 +104,20 @@ class PermModelsTest {
         assertTrue(script.contains("settings put secure accessibility_enabled 1"))
     }
 
+    @Test
+    fun `无障碍组件类名含美元符时在 shell 双引号中正确转义`() {
+        val flatWithDollar = "com.cardesk.launcher/com.cardesk.launcher.core.a11y.LeapA11yService\$Inner"
+        val script = PermCatalog.buildShellScript(
+            pkg = "com.cardesk.launcher",
+            ids = setOf(PermId.ACCESSIBILITY),
+            nlComponents = emptyList(),
+            a11yFlat = flatWithDollar,
+        )
+        // 类名中的 $ 必须转义成 \$，否则 shell 会把它当变量展开导致写入的组件名损坏
+        assertTrue(script.contains("LeapA11yService\\\$Inner"))
+        assertFalse(script.contains("LeapA11yService\$Inner"))
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun `非法包名直接拒绝`() {
         PermCatalog.buildShellScript("bad; pkg", setOf(PermId.OVERLAY), emptyList(), "")
