@@ -1,0 +1,851 @@
+{
+  "schemaVersion": 1,
+  "minEngineVersion": "1.10",
+  "meta": {
+    "id": "builtin_style_2",
+    "name": "全屏 2.5D HUD",
+    "author": "车迹官方",
+    "version": "2.0",
+    "description": "全屏 2.5D 地图铺底，左右信息区弹性滑入滑出，便于演示与样式三之间的过渡切换"
+  },
+  "params": [
+    {
+      "key": "tireMode",
+      "label": "胎压显示",
+      "type": "select",
+      "default": "min",
+      "options": [
+        {
+          "value": "min",
+          "label": "最低胎压"
+        },
+        {
+          "value": "rotate",
+          "label": "四轮轮显"
+        },
+        {
+          "value": "all",
+          "label": "四轮同显"
+        },
+        {
+          "value": "off",
+          "label": "隐藏"
+        }
+      ]
+    },
+    {
+      "key": "tireIntervalSec",
+      "label": "胎压轮显间隔",
+      "type": "select",
+      "default": "3",
+      "options": [
+        {
+          "value": "2",
+          "label": "2 秒"
+        },
+        {
+          "value": "3",
+          "label": "3 秒"
+        },
+        {
+          "value": "5",
+          "label": "5 秒"
+        },
+        {
+          "value": "10",
+          "label": "10 秒"
+        }
+      ]
+    },
+    {
+      "key": "tireDecimals",
+      "label": "胎压小数位",
+      "type": "select",
+      "default": "1",
+      "options": [
+        {
+          "value": "1",
+          "label": "一位小数"
+        },
+        {
+          "value": "2",
+          "label": "两位小数"
+        }
+      ]
+    }
+  ],
+  "mirror": {
+    "x": 0,
+    "y": 0,
+    "w": 1920,
+    "h": 720,
+    "cropX": 0,
+    "cropY": 80,
+    "cropW": 1920,
+    "cropH": 720,
+    "cropAuto": false,
+    "fade": {
+      "leftBand": 0,
+      "leftEdge": 100,
+      "topBand": 0,
+      "topEdge": 100
+    }
+  },
+  "tokens": {
+    "dark": {
+      "edge": "#BD08111A",
+      "mid": "#6608111A",
+      "zero": "#0008111A",
+      "primary": "#FFEAEAEA",
+      "secondary": "#FFAEBFD0",
+      "shadow": "#F0000000",
+      "divider": "#4DFFFFFF",
+      "powerTrack": "#26FFFFFF",
+      "gearActive": "#FF1376C5",
+      "readyOn": "#FF0E8F4F",
+      "socLow": "#FFD93829",
+      "green": "#FF30D158"
+    },
+    "light": {
+      "edge": "#CCF0F8FF",
+      "mid": "#73F0F8FF",
+      "zero": "#00F0F8FF",
+      "primary": "#FF28425F",
+      "secondary": "#FF4C6782",
+      "shadow": "#E6FFFFFF",
+      "divider": "#4D28425F",
+      "powerTrack": "#1F000000",
+      "gearActive": "#FF0C66A6",
+      "readyOn": "#FF0E8F4F",
+      "socLow": "#FFD93829",
+      "green": "#FF30D158"
+    }
+  },
+  "layers": [
+    {
+      "id": "hud_left_group",
+      "type": "group",
+      "transition": {
+        "pivotX": 200,
+        "pivotY": 420,
+        "enter": {
+          "durationMs": 600,
+          "delayMs": 30,
+          "easing": "spring",
+          "damping": 0.64,
+          "fromX": -220,
+          "fromScale": 0.88,
+          "fromAlpha": 0
+        },
+        "exit": {
+          "durationMs": 320,
+          "delayMs": 0,
+          "easing": "anticipate",
+          "overshoot": 1.3,
+          "toX": -220,
+          "toScale": 0.88,
+          "toAlpha": 0
+        }
+      },
+      "layers": [
+        {
+          "id": "left_scrim",
+          "type": "linear_gradient",
+          "x": 0,
+          "y": 0,
+          "w": 540,
+          "h": 768,
+          "x2": 540,
+          "y2": 0,
+          "colors": [
+            "@edge",
+            "@mid",
+            "@zero"
+          ],
+          "stops": [
+            0,
+            0.55,
+            1
+          ]
+        },
+        {
+          "id": "top_left_temp_time",
+          "type": "text",
+          "x": 54,
+          "y": 74,
+          "align": "left",
+          "shadow": {
+            "radius": 14,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          },
+          "spans": [
+            {
+              "text": "{{vehicle.inOutTempText}}",
+              "size": 42,
+              "weight": "medium",
+              "color": "@primary"
+            },
+            {
+              "text": "{{sys.timeHHmm}}",
+              "size": 42,
+              "weight": "medium",
+              "color": "@primary",
+              "gap": 40
+            }
+          ]
+        },
+        {
+          "id": "lights",
+          "type": "widget_light_bar",
+          "variant": "gb",
+          "x": 54,
+          "y": 182,
+          "h": 32,
+          "mutedColor": "@secondary",
+          "shadow": {
+            "radius": 10,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          }
+        },
+        {
+          "id": "ready_mode_row",
+          "type": "text",
+          "x": 54,
+          "y": 272,
+          "align": "left",
+          "shadow": {
+            "radius": 14,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          },
+          "spans": [
+            {
+              "text": "READY",
+              "size": 34,
+              "weight": "bold",
+              "color": "{{vehicle.isReady ? '@readyOn' : '@secondary'}}"
+            },
+            {
+              "text": "{{vehicle.driveModeText}}",
+              "size": 32,
+              "weight": "medium",
+              "color": "@primary",
+              "visible": "vehicle.hasDriveMode",
+              "pipeBefore": true,
+              "pipeColor": "@divider",
+              "pipeGap": 20,
+              "pipeHeight": 28
+            }
+          ]
+        },
+        {
+          "id": "cruise_status",
+          "type": "widget_cruise_status",
+          "cx": 240,
+          "cy": 336,
+          "w": 164,
+          "h": 60,
+          "accentColor": "@green",
+          "mutedColor": "@secondary"
+        },
+        {
+          "id": "autohold_indicator_group",
+          "type": "group",
+          "layers": [
+            {
+              "id": "autohold_ring",
+              "type": "circle",
+              "cx": 90,
+              "cy": 336,
+              "radius": 21,
+              "stroke": "{{vehicle.autoHoldKnown && vehicle.autoHoldActive ? '@green' : '@secondary'}}",
+              "strokeWidth": 3.9
+            },
+            {
+              "id": "autohold_brackets",
+              "type": "svg_path",
+              "x": 54,
+              "y": 306,
+              "w": 72,
+              "h": 60,
+              "viewBoxW": 48,
+              "viewBoxH": 40,
+              "path": "M 10.56 33.44 C 3.14 26.02 3.14 13.98 10.56 6.56 M 37.44 6.56 C 44.86 13.98 44.86 26.02 37.44 33.44",
+              "stroke": "{{vehicle.autoHoldKnown && vehicle.autoHoldActive ? '@green' : '@secondary'}}",
+              "strokeWidth": 3.9,
+              "strokeCap": "round"
+            },
+            {
+              "id": "autohold_letter",
+              "type": "text",
+              "x": 90,
+              "y": 346,
+              "align": "center",
+              "size": 30,
+              "weight": "bold",
+              "color": "{{vehicle.autoHoldKnown && vehicle.autoHoldActive ? '@green' : '@secondary'}}",
+              "text": "H"
+            }
+          ]
+        },
+        {
+          "id": "pa_alert_group",
+          "type": "group",
+          "visible": "vehicle.pedestrianAlertOff",
+          "layers": [
+            {
+              "id": "pa_alert_icon",
+              "type": "svg_path",
+              "x": 72,
+              "y": 380,
+              "w": 36,
+              "h": 36,
+              "viewBoxW": 24,
+              "viewBoxH": 24,
+              "path": "M 13 4.5 L 8.4 8.5 L 4.8 8.5 L 4.8 15.5 L 8.4 15.5 L 13 19.5 Z M 15.2 7.4 L 21 16.6",
+              "stroke": "#FFFF9F0A",
+              "strokeWidth": 2,
+              "strokeCap": "round"
+            }
+          ]
+        },
+        {
+          "id": "speed_row",
+          "type": "text",
+          "x": 50,
+          "y": 594,
+          "align": "left",
+          "shadow": {
+            "radius": 14,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          },
+          "spans": [
+            {
+              "text": "{{vehicle.speedText}}",
+              "size": 206,
+              "weight": "bold",
+              "color": "@primary"
+            },
+            {
+              "text": "km/h",
+              "size": 42,
+              "weight": "medium",
+              "color": "@primary",
+              "gap": 12,
+              "dy": -8
+            }
+          ]
+        },
+        {
+          "id": "left_divider",
+          "type": "line",
+          "x": 54,
+          "y": 626,
+          "x2": 360,
+          "y2": 626,
+          "stroke": "@divider",
+          "strokeWidth": 2,
+          "shadow": {
+            "radius": 10,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          }
+        },
+        {
+          "id": "gear_strip",
+          "type": "widget_gear_strip",
+          "variant": "bar",
+          "x": 56,
+          "y": 672,
+          "mutedColor": "@secondary",
+          "activeBgColor": "@gearActive",
+          "shadow": {
+            "radius": 10,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          }
+        },
+        {
+          "id": "power_bar",
+          "type": "progress_bar",
+          "visible": "vehicle.hasPower",
+          "mode": "bidirectional",
+          "x": 56,
+          "y": 722,
+          "w": 290,
+          "h": 10,
+          "cornerRadius": 5,
+          "value": "vehicle.powerValue",
+          "minNeg": 60,
+          "maxPos": 160,
+          "trackColor": "@powerTrack",
+          "posColor": "#FF0579FD",
+          "negColor": "#FF149E57",
+          "anim": {
+            "type": "spring",
+            "durationMs": 160
+          }
+        },
+        {
+          "id": "power_label",
+          "type": "text",
+          "visible": "vehicle.hasPower",
+          "x": 56,
+          "y": 758,
+          "size": 24,
+          "weight": "medium",
+          "color": "@secondary",
+          "shadow": {
+            "radius": 14,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          },
+          "text": "{{vehicle.powerBarLabel}}"
+        }
+      ]
+    },
+    {
+      "id": "hud_right_group",
+      "type": "group",
+      "transition": {
+        "pivotX": 1848,
+        "pivotY": 420,
+        "enter": {
+          "durationMs": 600,
+          "delayMs": 50,
+          "easing": "spring",
+          "damping": 0.64,
+          "fromX": 220,
+          "fromScale": 0.88,
+          "fromAlpha": 0
+        },
+        "exit": {
+          "durationMs": 320,
+          "delayMs": 0,
+          "easing": "anticipate",
+          "overshoot": 1.3,
+          "toX": 220,
+          "toScale": 0.88,
+          "toAlpha": 0
+        }
+      },
+      "layers": [
+        {
+          "id": "right_scrim",
+          "type": "linear_gradient",
+          "x": 1488,
+          "y": 0,
+          "w": 560,
+          "h": 768,
+          "x2": 2048,
+          "y2": 0,
+          "colors": [
+            "@zero",
+            "@mid",
+            "@edge"
+          ],
+          "stops": [
+            0,
+            0.45,
+            1
+          ]
+        },
+        {
+          "id": "navi_top_right",
+          "type": "widget_navi_card",
+          "variant": "top_right",
+          "x": 1994,
+          "primaryColor": "@primary",
+          "secondaryColor": "@secondary",
+          "shadow": {
+            "radius": 14,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          }
+        },
+        {
+          "id": "oil_consume_row",
+          "type": "text",
+          "visible": "vehicle.hasAvgOilConsume",
+          "x": 1994,
+          "y": 496,
+          "align": "right",
+          "shadow": {
+            "radius": 14,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          },
+          "spans": [
+            {
+              "text": "平均油耗",
+              "size": 26,
+              "weight": "medium",
+              "color": "@secondary"
+            },
+            {
+              "text": "{{vehicle.avgOilConsumeText}}",
+              "size": 26,
+              "weight": "bold",
+              "color": "@primary",
+              "gap": 10
+            }
+          ]
+        },
+        {
+          "id": "erev_range_row",
+          "type": "text",
+          "visible": "vehicle.hasExtendedRange",
+          "x": 1994,
+          "y": 540,
+          "align": "right",
+          "shadow": {
+            "radius": 14,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          },
+          "spans": [
+            {
+              "text": "纯电",
+              "size": 26,
+              "weight": "medium",
+              "color": "@secondary",
+              "visible": "vehicle.hasEvRange"
+            },
+            {
+              "text": "{{vehicle.evRangeText}} km",
+              "size": 26,
+              "weight": "bold",
+              "color": "#FF19A95B",
+              "gap": 8,
+              "visible": "vehicle.hasEvRange"
+            },
+            {
+              "text": "燃油",
+              "size": 26,
+              "weight": "medium",
+              "color": "@secondary",
+              "gap": 22,
+              "visible": "vehicle.hasFuelRange"
+            },
+            {
+              "text": "{{vehicle.fuelRangeText}} km",
+              "size": 26,
+              "weight": "bold",
+              "color": "#FFFF9F0A",
+              "gap": 8,
+              "visible": "vehicle.hasFuelRange"
+            }
+          ]
+        },
+        {
+          "id": "battery_icon",
+          "type": "widget_battery_icon",
+          "x": 1522,
+          "y": 594,
+          "w": 78,
+          "h": 38,
+          "primaryColor": "@primary",
+          "accentColor": "#FF19A95B",
+          "lowColor": "@socLow",
+          "shadow": {
+            "radius": 10,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          }
+        },
+        {
+          "id": "range_row",
+          "type": "text",
+          "x": 1994,
+          "y": 634,
+          "align": "right",
+          "shadow": {
+            "radius": 14,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          },
+          "spans": [
+            {
+              "text": "{{vehicle.rangeText}}",
+              "size": 54,
+              "weight": "bold",
+              "color": "@primary"
+            },
+            {
+              "text": "km",
+              "size": 34,
+              "weight": "medium",
+              "color": "@primary",
+              "gap": 6
+            },
+            {
+              "text": "{{vehicle.socSubLabel}}",
+              "size": 32,
+              "weight": "medium",
+              "color": "@secondary",
+              "pipeBefore": true,
+              "pipeColor": "@divider",
+              "pipeGap": 18,
+              "pipeHeight": 26
+            }
+          ]
+        },
+        {
+          "id": "odo_row",
+          "type": "text",
+          "x": 1994,
+          "y": 706,
+          "align": "right",
+          "shadow": {
+            "radius": 14,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          },
+          "spans": [
+            {
+              "text": "{{vehicle.odoText}}",
+              "size": 52,
+              "weight": "bold",
+              "color": "@primary"
+            },
+            {
+              "text": "km",
+              "size": 34,
+              "weight": "medium",
+              "color": "@primary",
+              "gap": 8
+            }
+          ]
+        },
+        {
+          "id": "tire_row",
+          "type": "text",
+          "x": 1994,
+          "y": 754,
+          "align": "right",
+          "shadow": {
+            "radius": 14,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          },
+          "spans": [
+            {
+              "text": "{{vehicle.hasTireAlert ? vehicle.tireAlertSummary : vehicle.tireMinSummary}}",
+              "size": 26,
+              "weight": "bold",
+              "color": "{{vehicle.hasTireAlert ? '#FFFF3B30' : '#FF19A95B'}}",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'min'"
+            },
+            {
+              "text": "{{vehicle.hasTireAnyPos ? if(cycle(param.tireIntervalSec, 4) == 0, '左前 ' + vehicle.tireFlBarText, if(cycle(param.tireIntervalSec, 4) == 1, '右前 ' + vehicle.tireFrBarText, if(cycle(param.tireIntervalSec, 4) == 2, '左后 ' + vehicle.tireRlBarText, '右后 ' + vehicle.tireRrBarText))) : vehicle.tirePressureBarText}}",
+              "size": 26,
+              "weight": "bold",
+              "color": "#FF19A95B",
+              "visible": "vehicle.hasTirePressure && param.tireMode == 'rotate' && !vehicle.hasTireAlert"
+            },
+            {
+              "text": "⚠ ",
+              "size": 26,
+              "weight": "bold",
+              "color": "#FFFF3B30",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'rotate' && vehicle.hasTireAlert"
+            },
+            {
+              "text": "{{vehicle.hasTireAnyPos ? if(cycle(param.tireIntervalSec, 4) == 0, '左前 ' + vehicle.tireFlBarText, if(cycle(param.tireIntervalSec, 4) == 1, '右前 ' + vehicle.tireFrBarText, if(cycle(param.tireIntervalSec, 4) == 2, '左后 ' + vehicle.tireRlBarText, '右后 ' + vehicle.tireRrBarText))) : vehicle.tirePressureBarText}}",
+              "size": 26,
+              "weight": "bold",
+              "color": "{{(vehicle.hasTireAnyPos ? (if(cycle(param.tireIntervalSec, 4) == 0, vehicle.tireFlAlert, if(cycle(param.tireIntervalSec, 4) == 1, vehicle.tireFrAlert, if(cycle(param.tireIntervalSec, 4) == 2, vehicle.tireRlAlert, vehicle.tireRrAlert))) || !vehicle.hasTireAnyWheelAlert) : true) ? '#FFFF3B30' : '#FF19A95B'}",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'rotate' && vehicle.hasTireAlert"
+            },
+            {
+              "text": "⚠ ",
+              "size": 24,
+              "weight": "bold",
+              "color": "#FFFF3B30",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'all' && vehicle.hasTireAnyPos && vehicle.hasTireAlert"
+            },
+            {
+              "text": "{{vehicle.tireFlBarNum}}",
+              "size": 24,
+              "weight": "bold",
+              "color": "#FF19A95B",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'all' && vehicle.hasTireAnyPos && !vehicle.hasTireAlert"
+            },
+            {
+              "text": "{{vehicle.tireFlBarNum}}",
+              "size": 24,
+              "weight": "bold",
+              "color": "{{(vehicle.tireFlAlert || !vehicle.hasTireAnyWheelAlert) ? '#FFFF3B30' : '#FF19A95B'}}",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'all' && vehicle.hasTireAnyPos && vehicle.hasTireAlert"
+            },
+            {
+              "text": "/",
+              "size": 24,
+              "weight": "bold",
+              "color": "#FF19A95B",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'all' && vehicle.hasTireAnyPos"
+            },
+            {
+              "text": "{{vehicle.tireFrBarNum}}",
+              "size": 24,
+              "weight": "bold",
+              "color": "{{(vehicle.tireFrAlert || (vehicle.hasTireAlert && !vehicle.hasTireAnyWheelAlert)) ? '#FFFF3B30' : '#FF19A95B'}}",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'all' && vehicle.hasTireAnyPos"
+            },
+            {
+              "text": "/",
+              "size": 24,
+              "weight": "bold",
+              "color": "#FF19A95B",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'all' && vehicle.hasTireAnyPos"
+            },
+            {
+              "text": "{{vehicle.tireRlBarNum}}",
+              "size": 24,
+              "weight": "bold",
+              "color": "{{(vehicle.tireRlAlert || (vehicle.hasTireAlert && !vehicle.hasTireAnyWheelAlert)) ? '#FFFF3B30' : '#FF19A95B'}}",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'all' && vehicle.hasTireAnyPos"
+            },
+            {
+              "text": "/",
+              "size": 24,
+              "weight": "bold",
+              "color": "#FF19A95B",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'all' && vehicle.hasTireAnyPos"
+            },
+            {
+              "text": "{{vehicle.tireRrBarNum}}",
+              "size": 24,
+              "weight": "bold",
+              "color": "{{(vehicle.tireRrAlert || (vehicle.hasTireAlert && !vehicle.hasTireAnyWheelAlert)) ? '#FFFF3B30' : '#FF19A95B'}}",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'all' && vehicle.hasTireAnyPos"
+            },
+            {
+              "text": "{{vehicle.hasTireAlert ? ('⚠ ' + vehicle.tirePressureBarText) : vehicle.tirePressureBarText}}",
+              "size": 24,
+              "weight": "bold",
+              "color": "{{vehicle.hasTireAlert ? '#FFFF3B30' : '#FF19A95B'}}",
+              "visible": "(vehicle.hasTirePressure || vehicle.hasTireAlert) && param.tireMode == 'all' && !vehicle.hasTireAnyPos"
+            }
+          ]
+        },
+        {
+          "id": "bottom_seatbelt_group",
+          "type": "group",
+          "visible": "vehicle.beltUnknownCount == 0 && vehicle.beltUnfastenedCount > 0",
+          "layers": [
+            {
+              "id": "bottom_seatbelt_head",
+              "type": "circle",
+              "cx": 778,
+              "cy": 712.5,
+              "radius": 4.2,
+              "fill": "#FFFF3B30"
+            },
+            {
+              "id": "bottom_seatbelt_body",
+              "type": "svg_path",
+              "x": 760,
+              "y": 706,
+              "w": 36,
+              "h": 36,
+              "viewBoxW": 36,
+              "viewBoxH": 36,
+              "path": "M 9.5 25.5 L 9.5 17 Q 9.5 13 13.5 13 L 22 13 Z M 26.5 18.5 L 26.5 29 Q 26.5 32 23.5 32 L 13 32 Z",
+              "fill": "#FFFF3B30"
+            },
+            {
+              "id": "bottom_seatbelt_strap",
+              "type": "svg_path",
+              "x": 760,
+              "y": 706,
+              "w": 36,
+              "h": 36,
+              "viewBoxW": 36,
+              "viewBoxH": 36,
+              "path": "M 28.5 11.5 L 7.5 32.5",
+              "stroke": "#FFFF3B30",
+              "strokeWidth": 3.2,
+              "strokeCap": "round"
+            }
+          ]
+        },
+        {
+          "id": "faults",
+          "type": "widget_fault_badges",
+          "x": 812,
+          "y": 733,
+          "align": "left",
+          "maxCount": 4
+        }
+      ]
+    },
+    {
+      "id": "turn_signals_group",
+      "type": "group",
+      "layers": [
+        {
+          "id": "turn_left",
+          "type": "text",
+          "visible": "vehicle.leftTurnOn",
+          "x": 560,
+          "y": 70,
+          "align": "left",
+          "size": 96,
+          "weight": "bold",
+          "color": "@green",
+          "shadow": {
+            "radius": 14,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          },
+          "text": "◀",
+          "anim": {
+            "type": "blink",
+            "periodMs": 700
+          }
+        },
+        {
+          "id": "turn_right",
+          "type": "text",
+          "visible": "vehicle.rightTurnOn",
+          "x": 1488,
+          "y": 70,
+          "align": "right",
+          "size": 96,
+          "weight": "bold",
+          "color": "@green",
+          "shadow": {
+            "radius": 14,
+            "dx": 0,
+            "dy": 2,
+            "color": "@shadow"
+          },
+          "text": "▶",
+          "anim": {
+            "type": "blink",
+            "periodMs": 700
+          }
+        }
+      ]
+    }
+  ]
+}
