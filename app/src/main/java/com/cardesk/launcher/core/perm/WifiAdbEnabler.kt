@@ -263,6 +263,12 @@ object WifiAdbEnabler {
                 return Outcome(false, wifiAdbEnabled(), isLocalPortOpen(), true, runRes.message)
             }
             val portReady = if (runRes.wifiAdbOn) waitPortOpen(ADB_PORT_WAIT_MS, shouldContinue) else isLocalPortOpen(ADB_PORT, 400)
+            if (!safeContinue(shouldContinue)) {
+                // 用户取消不算失败：尤其原生已把 wifiadb 置 1 时，不能因取消等待端口而计入熔断。
+                val msg = "已取消自动开启无线 ADB"
+                lastDetail = msg
+                return Outcome(false, wifiAdbEnabled(), isLocalPortOpen(), true, msg)
+            }
             val ok = runRes.wifiAdbOn && portReady
             recordResult(app, success = ok)
             val msg = when {
