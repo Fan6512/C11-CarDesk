@@ -95,8 +95,8 @@ object VehicleSignalHub {
             gateway.state
         } else {
             // 网关不是零跑通道时，自己增量读日志文件兜底（不与网关抢同一偏移）
-            val text = runCatching { LogFileChannel.readRecent(false) }.getOrNull()
-            val hasNew = !text.isNullOrEmpty()
+            val text = runCatching { LogFileChannel.readRecent(false) }.getOrNull().orEmpty()
+            val hasNew = text.isNotEmpty()
             if (hasNew) {
                 val lines = text.lineSequence().toList()
                 val (next, _) = LeapSignals.merge(fallbackState, lines, now)
