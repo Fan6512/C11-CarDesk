@@ -180,7 +180,7 @@ object Diagnostics {
                     }
                     val lines = allText.split('\n').takeLast(30_000)
                     val records = LogAnalyzer.parseLines(lines)
-                    val sections = runCatching { DiagnosticProbe.runtimeSections(app, freshPermissions = false) }
+                    val sections = runCatching { DiagnosticProbe.runtimeSections(app, freshPermissions = true) }
                         .getOrDefault(emptyList())
                     val report = LogAnalyzer.analyze(records, runtimeSections = sections)
                     putZipText(zos, "health_report.txt", report.toText())
@@ -194,10 +194,13 @@ object Diagnostics {
                         }
                     }
                     putZipText(zos, "filtered_issues.log", issuesBody)
+                    val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA)
+                        .format(java.util.Date(report.generatedAtMs))
                     putZipText(
                         zos,
                         "signal_powertrain_snapshot.txt",
-                        sections.joinToString("\n\n") { (title, body) -> "[$title]\n$body" },
+                        "CarDesk 动力/信号/权限运行快照\n生成时间：$stamp\n\n" +
+                            sections.joinToString("\n\n") { (title, body) -> "[$title]\n$body" },
                     )
                 }.onFailure { err ->
                     Logx.w(TAG, "生成诊断包自检附件失败", err)

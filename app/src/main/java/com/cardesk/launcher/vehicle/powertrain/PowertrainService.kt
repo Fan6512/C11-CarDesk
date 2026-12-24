@@ -207,7 +207,11 @@ object PowertrainService {
                 }
                 val raw = EnergyCloud.queryRawSignalMapForDetect()
                 val d = PowertrainDetector.decideFromCloudRaw(raw, System.currentTimeMillis())
-                lastCloudDecisionReason = d.reason
+                lastCloudDecisionReason = if (d.evidenceSummary.isNotEmpty()) {
+                    d.reason + "（" + d.evidenceSummary + "）"
+                } else {
+                    d.reason
+                }
                 val applied = st.applyAuto(d, userInitiated = true)
                 val effective = if (applied != current(app)) publish(applied) else applied
                 Logx.i(LogTags.VEHICLE, "云端辅助动力类型判型", "type" to d.type.name, "reason" to d.reason, "summary" to d.evidenceSummary)
@@ -230,6 +234,28 @@ object PowertrainService {
         val next = store?.setManual(type, System.currentTimeMillis(), "用户手动选择${type.label}") ?: current(app)
         publish(next)
         Logx.event(LogTags.SETTING, "手动指定动力类型", "type" to next.type.name)
+        return next
+    }
+
+    /**
+     * 清除判型结果并重置为未判定（设置页调试 / 实车验证首启流程用）。
+     * 同时清空最近判型说明并恢复首启确认卡弹出资格；不改动其它设置。
+     */
+    fun resetToUnknown(context: Context): PowertrainState {
+        val app = context.applicationContext
+        attach(app)
+        val st = store
+        val next = if (st != null) {
+            st.resetToUnknown(System.currentTimeMillis())
+            st.current()
+        } else {
+            current(app)
+        }
+        lastLocalDecisionReason = ""
+        lastCloudDecisionReason = ""
+        cardDismissedThisProcess = false
+        publish(next)
+        Logx.event(LogTags.SETTING, "动力类型已重置为未判定")
         return next
     }
 

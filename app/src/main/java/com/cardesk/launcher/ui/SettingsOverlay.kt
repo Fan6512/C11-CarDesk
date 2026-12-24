@@ -7517,6 +7517,15 @@ class SettingsOverlay(
                 Toast.makeText(context, "正在请求云端判型…", Toast.LENGTH_SHORT).show()
             },
         )
+        actionButton("清除判型（重置为未判定）", primary = false, danger = false, full = true) {
+            val next = ptSvc.resetToUnknown(context)
+            Toast.makeText(
+                context,
+                "已重置为${next.type.label}；重启桌面后可重新验证首启 13 秒判型与确认卡",
+                Toast.LENGTH_LONG,
+            ).show()
+            rebuildKeepScroll()
+        }
 
         section("车控快捷键")
 

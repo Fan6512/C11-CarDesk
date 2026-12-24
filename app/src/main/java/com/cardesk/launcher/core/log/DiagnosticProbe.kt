@@ -5,6 +5,7 @@ import com.cardesk.launcher.core.AdbBridge
 import com.cardesk.launcher.core.perm.PermCatalog
 import com.cardesk.launcher.core.perm.PermissionCenter
 import com.cardesk.launcher.core.perm.WifiAdbEnabler
+import com.cardesk.launcher.energy.EnergyCloud
 import com.cardesk.launcher.vehicle.leap.LeapIo
 import com.cardesk.launcher.vehicle.leap.LeapLink
 import com.cardesk.launcher.vehicle.leap.PrivilegeBridge
@@ -45,6 +46,7 @@ object DiagnosticProbe {
         PowertrainService.attach(app)
         val pt = PowertrainService.current(app)
         val cap = PowertrainService.capabilities(app)
+        val now = System.currentTimeMillis()
         val timeStr = if (pt.decidedAtMs > 0L) {
             SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(Date(pt.decidedAtMs))
         } else {
@@ -55,11 +57,58 @@ object DiagnosticProbe {
                 .append("，时间=").append(timeStr).append("）\n")
             append("证据摘要：").append(pt.evidenceSummary.ifEmpty { "-" }).append('\n')
             append("最近判型说明：").append(PowertrainService.lastReasonSummary()).append('\n')
+            append("本地采集：采样中=").append(PowertrainService.isLocalSampling())
+                .append(" 剩余=").append(PowertrainService.localSamplingRemainingSec(now)).append("s")
+                .append(" 云端请求中=").append(PowertrainService.isCloudSampling())
+                .append(" 确认卡本进程已忽略=").append(PowertrainService.cardDismissedThisProcess).append('\n')
             append("门控：油量显隐=").append(cap.showFuelPercent)
-                .append("，能量模式=").append(cap.showEnergyMode)
-                .append("，保电可写=").append(cap.allowForceChargeWrite)
-                .append("，ISS后台允许=").append(cap.issBackgroundAllowed).append('\n')
-            append(VehicleSignalHub.describe())
+                .append(" 燃油续航=").append(cap.showFuelRange)
+                .append(" 综合续航=").append(cap.showCombinedRange)
+                .append(" 平均油耗=").append(cap.showAvgOil)
+                .append(" 能量模式显示=").append(cap.showEnergyMode)
+                .append(" 强制保电显示=").append(cap.showForceCharge)
+                .append(" 能量模式可写=").append(cap.allowEnergyModeWrite)
+                .append(" 保电可写=").append(cap.allowForceChargeWrite)
+                .append(" ISS显示=").append(cap.showIss)
+                .append(" ISS后台允许=").append(cap.issBackgroundAllowed)
+                .append(" 驾驶模式可写=").append(cap.allowDriveModeWrite)
+                .append(" 强制保电可开(需燃油优先)=")
+                .append(cap.canEnableForceCharge(VehicleSignalHub.powerModeSettingRaw())).append('\n')
+            append(VehicleSignalHub.describe(now)).append('\n')
+
+            // 云端判型证据：原始 key 与 Snap 状态直接写进快照，实车验证无需再 grep 日志。
+            val raw = runCatching { EnergyCloud.rawSignalMap() }.getOrDefault(emptyMap())
+            val rawAt = runCatching { EnergyCloud.rawSignalMapAtMs() }.getOrDefault(0L)
+            append("云端原始 signalMap：")
+            if (raw.isEmpty()) {
+                append("无（尚未成功拉取或已退出登录）")
+            } else {
+                append("age=").append(if (rawAt > 0L) "${now - rawAt}ms" else "unknown")
+                    .append(" 项数=").append(raw.size)
+                    .append(" keys=").append(raw.keys.sorted().joinToString(","))
+            }
+            append('\n')
+            append("云端判型关键 key：")
+            for (k in listOf("3235", "3256", "3259", "3257", "3260", "1204", "100003", "3261", "3258")) {
+                val v = raw[k]?.toString()?.takeIf { it.length <= 32 } ?: "无"
+                append(k).append('=').append(v).append(' ')
+            }
+            append('\n')
+            val snap = runCatching { EnergyCloud.last() }.getOrNull()
+            if (snap != null) {
+                append("云端 Snap：loggedIn=").append(snap.loggedIn)
+                    .append(" stale=").append(snap.stale)
+                    .append(" hasData=").append(snap.hasData)
+                    .append(" age=").append(if (snap.ts > 0L) "${now - snap.ts}ms" else "无")
+                    .append(" soc=").append(snap.soc)
+                    .append(" socPrecise=").append(snap.socPrecise)
+                    .append(" fuel=").append(snap.fuel)
+                    .append(" fuelKm=").append(snap.fuelKm)
+                    .append(" rangeEv=").append(snap.rangeEv)
+                    .append(" rangeTotal=").append(snap.rangeTotal)
+                    .append(" charging=").append(snap.charging)
+                    .append(" note=").append(snap.note.ifEmpty { "-" }).append('\n')
+            }
         }
     }
 
