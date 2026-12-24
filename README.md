@@ -1,4 +1,4 @@
-# C11EVDesk · 纯电零跑 C11 车机桌面
+# C11EVDesk · 零跑 C11 车机桌面（增程 / 纯电通用）
 
 > **来源与许可声明（按 CarDesk 附加署名要求保留）**
 >
@@ -7,42 +7,38 @@
 > 本项目及衍生作品遵循仓库根目录 [`LICENSE`](./LICENSE)：**PolyForm Noncommercial License 1.0.0 + 附加署名要求**。
 > 个人学习、研究与改装自己的车机可免费使用；**未经作者书面授权禁止商业用途**。分发衍生作品时不得删除或隐藏版权声明、`Required Notice:` 与本 LICENSE 文件。
 
-## 项目目标
+## 核心设计原则（2026-12-24 确认）
 
-面向 **纯电版零跑 C11** 的定制车机桌面，基于 CarDesk v2.0.92 本体演进：
+1. **内嵌地图不限白名单、但只识别地图应用**：内嵌承载与触摸转发采用通用机制，**不依赖高德 `leapbridge` 私有触摸桥及其宿主包名白名单**；可识别与承载的目标限定为三家地图品牌——**高德地图、百度地图、腾讯地图**（各自兼容常见车机版/手机版包名，支持自动发现与手动指定已安装的对应品牌地图包名）。
+2. **信号以基座本地采集为主，云端信号为辅**：以 **C11Privilege 底座**本地接口（`/api/state` 实时快照、`source=settings`、ActiveLink 推送、底座 `/api/someip`）为主要车辆数据来源，桌面本地日志/Settings/UDS 通道作本地补充；云端 `EnergyCloud`（零跑官方云接口）**只做辅助兜底、交叉校验与辅助判型**，不覆盖新鲜本地数据。
+3. **一套代码兼容增程与纯电，首启识别动力类型**：不在编译期删死增程或纯电功能。首次启动时**采集基座/本地信号自动识别增程（REEV）或纯电（BEV）**；若无法可靠识别，**让用户手动选择**，或**根据云端信号辅助区分**（结果持久化，设置中可随时改/重检）。UI 卡片与后台任务按识别出的 `PowertrainType` **运行时动态门控**。
+
+## 子系统方案总览
 
 | 子系统 | 方案选型 |
 | --- | --- |
 | 桌面本体 | CarDesk v2.0.92（Kotlin 自绘 View，纯 framework API），包名默认 `com.cardesk.launcher` |
-| 权限 / 车控底座 | 外部常驻 **C11Privilege**（`127.0.0.1:8092` HTTP + `/api/someip?native=1` + 按需 ActiveLink SSE），不重编替换车内底座 |
-| 中控地图 | 一期沿用 CarDesk **悬浮**（`FloatMap` + `showmap`/`closemap` + `FloatCornerMask`）；二期按需评估 **VirtualDisplay 内嵌**（`MapShell` / `ActivityEmbed`） |
-| 仪表导航地图 | 高德飞屏版 9.5（`InstrumentPannelLarge` 副屏插件 + 外部后台冷启动广播） |
-| 自定义仪表 UI | 自研兼容 **`.cpdash.json` v1.16** 的渲染层（display context 2038 Overlay，`mirror` 区域透明并穿透触摸，配合 Kanzi 让位 `event=1004/1005`） |
+| 权限 / 车控底座 | 外部常驻 **C11Privilege**（`127.0.0.1:8092`），不重编替换车内底座（避免签名不一致与 AGP 版本冲突） |
+| 中控地图（三图通用） | **通用 VirtualDisplay 内嵌引擎**（自建虚拟屏 `TextureView` 承载 + 直连 ADB `am` 搬屏 + 无白名单三级触摸转发），目标限高德/百度/腾讯；悬浮 `FLOAT` 仅对支持 `floatapp` 的目标（如高德系）启用 |
+| 仪表导航地图 | 高德飞屏版 9.5（`InstrumentPannelLarge` 副屏插件）。**注意：飞屏地图本身是高德生态**，中控选百度/腾讯时仪表地图底策略见 `docs/04` |
+| 自定义仪表 UI | 自研兼容 **`.cpdash.json` v1.16** 渲染层（副屏 2038 Overlay，`mirror` 区域透明/可切不透明，全窗触摸穿透，配合 Kanzi 让位 `event=1004/1005` 与防黑屏看门狗） |
 
-## 目录结构
+## 目录与文档索引
 
-- `app/`、`embedtest/`、`gradlew*`、`build.gradle.kts`：CarDesk Android 工程本体（保持上游目录结构，便于后续合并官方更新）。
-- `app/src/main/java/com/cardesk/launcher/vehicle/leap/`：零跑车控通道（日志、Settings、UDS BMS、SOME/IP、静默 ADB、`PrivilegeBridge` 底座客户端）。
-- `app/src/main/java/com/cardesk/launcher/energy/`：零跑官方云接口客户端（`LmApi` / `EnergyCloud`，纯电续航 `3257/3260` 与高精电量 `100003` 补充源）。
-- `app/src/main/java/com/cardesk/launcher/ui/map/`：中控高德悬浮地图（`FloatMap`、`MapShell`、`FloatCornerMask`）。
-- `app/src/main/java/com/cardesk/launcher/cluster/`：现有副屏歌词投射与仪表遮罩；后续 `.cpdash` 渲染器规划放在其下的 `dash/` 子包。
-- `docs/`：本项目架构决策、纯电裁剪清单、环境搭建指南与逆向分析报告（上游原始 README 存于 `docs/upstream/`）。
-- `reference/`：开发参考用只读样例（飞屏默认 `MultipleScreen.json`、4 套内置 `.cpdash.json` 主题样例），不参与编译。
-- `scripts/`：本机环境自检、构建与车机只读信息采集脚本。
+- 工程源码：`app/`、`embedtest/`（CarDesk 目录原样保留，便于合并上游更新）。
+  - `vehicle/leap/`：零跑车控与通道（`PrivilegeBridge`、`LeapSignals`、`LeapLink`、`AdbLink` 等；`MapShell` 在 `ui/map/`）。
+  - `energy/`：零跑官方云接口（`LmApi` / `EnergyCloud`，仅作辅助信号源）。
+  - `ui/pip/`：已有画中画/虚拟屏承载资产（`PipMirrorHost` 自建 VirtualDisplay + `createInputForwarder` 触摸转发、`PipSurface`、`ActivityEmbed`）。
+  - `cluster/`：现有副屏歌词投射与仪表遮罩；后续 `.cpdash` 渲染器放在其下 `dash/` 子包。
+- 开发文档（`docs/`）：
+  - [`01-架构与开发路线图.md`](./docs/01-架构与开发路线图.md)：总体拓扑、架构决策与 M0~M4 里程碑。
+  - [`02-动力类型识别与信号源融合门控.md`](./docs/02-动力类型识别与信号源融合门控.md)：首启增程/纯电识别算法、本地主云端辅优先级、UI/任务运行时门控矩阵。
+  - [`03-环境搭建与构建指南.md`](./docs/03-环境搭建与构建指南.md)：本机环境缺口（JDK 17、SDK Platform 30）、构建命令、签名与许可红线。
+  - [`04-通用多地图内嵌与触摸方案.md`](./docs/04-通用多地图内嵌与触摸方案.md)：高德/百度/腾讯识别规则、VirtualDisplay 通用承载、无白名单三级触摸转发与焦点保护。
+- 参考资料（`reference/`）：飞屏默认 `MultipleScreen.json`、4 套内置 `.cpdash.json` 主题样例、原始 APK 哈希与只读路径索引。
+- 脚本（`scripts/`）：`check-env.ps1` 环境自检、`build-debug.ps1` 构建、`device-survey.ps1` 车机只读信息采集。
+- 上游原始 README 完整保留于 [`docs/upstream/README-CarDesk-v2.0.92.md`](./docs/upstream/README-CarDesk-v2.0.92.md)。
 
-## 快速开始
+## 上游基线
 
-1. 阅读 [`docs/03-环境搭建与构建指南.md`](./docs/03-环境搭建与构建指南.md)（需 **JDK 17** 与 **Android SDK Platform 30**）。
-2. 运行环境自检：`powershell -ExecutionPolicy Bypass -File scripts/check-env.ps1`
-3. 编译 Debug 包：`powershell -ExecutionPolicy Bypass -File scripts/build-debug.ps1`
-4. 连车机信息采集（只读）：`powershell -ExecutionPolicy Bypass -File scripts/device-survey.ps1`
-
-## 上游基线与合并策略
-
-- 提交 `upstream-v2.0.92`（tag）是 **未改一行的 CarDesk v2.0.92 原始导入基线**。
-- 后续业务改动全部在后续提交中进行；需要跟进官方 CarDesk 新版本时，用 `git diff upstream-v2.0.92` 对比我们的改动面，或将官方新版导入为新的 `upstream-vX.Y.Z` tag 后做三方合并。
-- 原始参考资料（`E:/零跑桌面/CarDesk-源码-v2.0.92`、`C11CarTool-main`、两个原始 APK 等）一律保持**只读**，不直接修改。
-
-## 上游文档
-
-原版 CarDesk README 完整保留于 [`docs/upstream/README-CarDesk-v2.0.92.md`](./docs/upstream/README-CarDesk-v2.0.92.md)。
+- Tag `upstream-v2.0.92` 对应提交 `5773de9` 是未改一行的 CarDesk v2.0.92 原始导入基线；后续所有修改通过 `git diff upstream-v2.0.92` 可清晰审计。

@@ -26,6 +26,12 @@ Run-Shell "cmd package resolve-activity --brief -a android.intent.action.MAIN -c
 Write-Host "`n=== Relevant packages (installed path & version) ==="
 Run-Shell "pm path com.cardesk.launcher; pm path com.cardesk.leapmotor; pm path com.c11.privilege; pm path com.autonavi.amapauto; dumpsys package com.autonavi.amapauto | grep -E 'versionName|versionCode' | head -4"
 
+Write-Host "`n=== Map apps installed (AMAP / Baidu / Tencent candidates) ==="
+Run-Shell "pm list packages | grep -E 'autonavi|baidu|tencent'"
+
+Write-Host "`n=== Powertrain clues (REEV-only global keys; read-only) ==="
+Run-Shell "settings get global strCar1609; settings get global strCar1621"
+
 Write-Host "`n=== Display list (identify instrument physical display) ==="
 Run-Shell "dumpsys display | grep -E 'DisplayDeviceInfo|uniqueId|density|state=' | head -40"
 
@@ -35,4 +41,4 @@ Run-Shell "settings get global policy_control"
 Write-Host "`n=== C11Privilege /info (via local loopback curl if present) ==="
 Run-Shell "curl -s --max-time 2 http://127.0.0.1:8092/api/info || toybox nc -w 2 127.0.0.1 8092 </dev/null"
 
-Write-Host "`nDone. Save this output to calibrate displayId, HOME package and pure-EV signals before coding."
+Write-Host "`nDone. Save this output to calibrate displayId, HOME package, installed map brands and powertrain signals before coding."

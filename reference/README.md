@@ -41,5 +41,5 @@
 ## 重要外部接口速查
 
 - **C11Privilege**：`http://127.0.0.1:8092`，每日 token = `"c11" + hex(FNV1a64(seed) XOR LE64(SHA256(seed)[0:8])).substring(2,14)`，其中 `seed = "c11suite|" + yyyyMMdd`。实现参考 `vehicle/leap/PrivilegeBridge.kt`。
-- **高德内嵌触摸桥 `leapbridge`**：包名白名单 `com.paoda.launcher`、`com.cardesk.leapmotor`、`com.cardesk.launcher`（**只校验包名，不校验签名证书**）。本项目默认 `applicationId=com.cardesk.launcher` 天然在白名单内；注意**不要**传 `-PcardeskPackage=com.ecarx.qq.tool`（不在白名单）。
-- **高德标准广播**：接收 `AUTONAVI_STANDARD_BROADCAST_SEND`；发送 `AUTONAVI_STANDARD_BROADCAST_RECV`：日夜 `KEY_TYPE=10048`（`EXTRA_DAY_NIGHT_MODE`），纯电能耗 `KEY_TYPE=13022`。
+- **高德内嵌触摸桥 `leapbridge`**：包名白名单 `com.paoda.launcher`、`com.cardesk.leapmotor`、`com.cardesk.launcher`（**只校验包名，不校验签名证书**）。**本项目主内嵌方案使用自建 VirtualDisplay + 通用触摸转发，不依赖该白名单**；只有选用 `leapbridge` 作可选加速通道时才涉及它。
+- **高德标准广播**：接收 `AUTONAVI_STANDARD_BROADCAST_SEND`；发送 `AUTONAVI_STANDARD_BROADCAST_RECV`：日夜 `KEY_TYPE=10048`（`EXTRA_DAY_NIGHT_MODE`），能耗 `KEY_TYPE=13022`（我们主动发给高德包，与中控内嵌选哪家地图无关）。
