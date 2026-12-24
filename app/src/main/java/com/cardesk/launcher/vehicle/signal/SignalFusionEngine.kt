@@ -1,0 +1,161 @@
+package com.cardesk.launcher.vehicle.signal
+
+/**
+ * 信号来源标识与梯级优先级。
+ *
+ * `tierRank` 只在**同为本地新鲜信号**时比较（P0-a 底座 > P0-b 本地补充）；
+ * 只要本地候选过期/缺失，才轮到云端候选（P2）。
+ */
+enum class SignalOrigin(val label: String, val isLocal: Boolean, val tierRank: Int) {
+    PRIVILEGE_LIVE("底座实时", true, 4),
+    PRIVILEGE_SETTINGS("底座设置", true, 3),
+    LOCAL_LOG("本地日志", true, 2),
+    SETTINGS_GLOBAL("系统设置", true, 2),
+    UDS_BMS("BMS诊断", true, 1),
+    CLOUD("云端辅助", false, 0),
+}
+
+/** 带三元组（value, source, timestampMs）的信号值。 */
+data class SignalValue<T>(
+    val value: T,
+    val source: SignalOrigin,
+    val timestampMs: Long,
+) {
+    fun ageMs(nowMs: Long): Long = (nowMs - timestampMs).coerceAtLeast(0L)
+}
+
+/** 融合层维护的信号字段与各自新鲜度阈值（毫秒）。 */
+enum class SignalKey(val staleMs: Long) {
+    SOC_PERCENT(15_000L),
+    SOC_PRECISE(15_000L),
+    RANGE_EV_KM(60_000L),
+    FUEL_PERCENT(60_000L),
+    FUEL_RANGE_KM(60_000L),
+    COMBINED_RANGE_KM(60_000L),
+    AVG_OIL_L100(60_000L),
+    AVG_KWH(60_000L),
+    CHARGING(30_000L),
+    GEAR(15_000L),
+    SPEED_KMH(15_000L),
+}
+
+/**
+ * 信号融合仲裁引擎（纯 JVM，零 Android 依赖，可单测）。
+ *
+ * 铁律（`docs/02` §1.3）：
+ * 1. 本地新鲜值永不降级给云端旧值（哪怕云端值更「新」或刚刷新回来，只要本地未过期，本地优先）；
+ * 2. 只有本地为 null / 过期超过 [SignalKey.staleMs] 时，才采用未过期云端兜底值；
+ * 3. 无效值（越界 / 负数哨兵 / null）在写入时直接拒绝，绝不回填；
+ * 4. 同一来源只接受时间戳不回退的写入（防异步乱序覆盖新值）。
+ */
+class SignalFusionEngine(
+    /** 云端兜底值自身的最大允许年龄（超过则视为陈旧缓存，不用于实时显示）。 */
+    private val cloudMaxAgeMs: Long = DEFAULT_CLOUD_MAX_AGE_MS,
+) {
+    private val entries = HashMap<SignalKey, MutableMap<SignalOrigin, SignalValue<Any>>>()
+
+    /** 写入一条观测值。返回是否被接受（非法值或同来源更旧的值返回 false）。 */
+    @Synchronized
+    fun <T> offer(key: SignalKey, value: T?, source: SignalOrigin, timestampMs: Long): Boolean {
+        if (value == null || !isValid(key, value) || timestampMs <= 0L) return false
+        val map = entries.getOrPut(key) { HashMap() }
+        @Suppress("UNCHECKED_CAST")
+        val v = value as Any
+        val prev = map[source]
+        if (prev != null && timestampMs < prev.timestampMs) return false
+        map[source] = SignalValue(v, source, timestampMs)
+        return true
+    }
+
+    /** 仲裁某字段在 [nowMs] 时刻应输出的值。 */
+    @Synchronized
+    fun resolve(key: SignalKey, nowMs: Long): SignalValue<Any>? {
+        val map = entries[key] ?: return null
+        val freshLocal = map.values.filter {
+            it.source.isLocal && nowMs - it.timestampMs <= key.staleMs
+        }
+        if (freshLocal.isNotEmpty()) {
+            return freshLocal.maxWithOrNull(
+                compareBy<SignalValue<Any>> { it.source.tierRank }.thenBy { it.timestampMs },
+            )
+        }
+        val freshCloud = map.values.filter {
+            !it.source.isLocal && nowMs - it.timestampMs <= cloudMaxAgeMs && it.timestampMs <= nowMs + CLOCK_SKEW_TOLERANCE_MS
+        }
+        return freshCloud.maxByOrNull { it.timestampMs }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun resolveTyped(key: SignalKey, nowMs: Long): SignalValue<Any>? = resolve(key, nowMs)
+
+    fun resolveInt(key: SignalKey, nowMs: Long): SignalValue<Int>? {
+        val v = resolve(key, nowMs) ?: return null
+        val num = v.value as? Number ?: return null
+        return SignalValue(num.toInt(), v.source, v.timestampMs)
+    }
+
+    fun resolveFloat(key: SignalKey, nowMs: Long): SignalValue<Float>? {
+        val v = resolve(key, nowMs) ?: return null
+        val num = v.value as? Number ?: return null
+        return SignalValue(num.toFloat(), v.source, v.timestampMs)
+    }
+
+    fun resolveBool(key: SignalKey, nowMs: Long): SignalValue<Boolean>? {
+        val v = resolve(key, nowMs) ?: return null
+        val b = v.value as? Boolean ?: return null
+        return SignalValue(b, v.source, v.timestampMs)
+    }
+
+    @Synchronized
+    fun clearSource(source: SignalOrigin) {
+        for (m in entries.values) m.remove(source)
+    }
+
+    @Synchronized
+    fun resetAll() = entries.clear()
+
+    /** 诊断摘要：列出每个字段当前仲裁结果、来源与数据年龄。 */
+    @Synchronized
+    fun describe(nowMs: Long): String {
+        val sb = StringBuilder()
+        for (key in SignalKey.values()) {
+            val resolved = resolve(key, nowMs)
+            if (resolved == null) {
+                sb.append(key.name).append(": --\n")
+            } else {
+                sb.append(key.name).append(": ").append(formatValue(resolved.value))
+                    .append("  source=").append(resolved.source.label)
+                    .append("  age=").append(resolved.ageMs(nowMs)).append("ms")
+                    .append("  staleMs=").append(key.staleMs).append('\n')
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun formatValue(v: Any): String = when (v) {
+        is Float -> String.format(java.util.Locale.US, "%.2f", v)
+        else -> v.toString()
+    }
+
+    companion object {
+        const val DEFAULT_CLOUD_MAX_AGE_MS = 5L * 60_000L
+        private const val CLOCK_SKEW_TOLERANCE_MS = 10_000L
+
+        fun isValid(key: SignalKey, value: Any): Boolean {
+            return when (key) {
+                SignalKey.SOC_PERCENT, SignalKey.FUEL_PERCENT ->
+                    (value as? Number)?.let { it.toDouble() in 0.0..100.0 } == true
+                SignalKey.AVG_OIL_L100 ->
+                    (value as? Number)?.let { it.toDouble() in 0.0..40.0 } == true
+                SignalKey.SOC_PRECISE, SignalKey.AVG_KWH ->
+                    (value as? Number)?.let { it.toDouble() in 0.0..100.0 } == true
+                SignalKey.RANGE_EV_KM, SignalKey.FUEL_RANGE_KM, SignalKey.COMBINED_RANGE_KM ->
+                    (value as? Number)?.let { it.toInt() in 0..1500 && it.toDouble() >= 0.0 } == true
+                SignalKey.SPEED_KMH ->
+                    (value as? Number)?.let { it.toDouble() in 0.0..260.0 } == true
+                SignalKey.CHARGING -> value is Boolean
+                SignalKey.GEAR -> (value as? String)?.length == 1 && value[0].uppercaseChar() in "PRND"
+            }
+        }
+    }
+}

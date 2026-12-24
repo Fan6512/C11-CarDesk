@@ -191,6 +191,12 @@ object PrivilegeBridge {
         return request("/api/state", linkedMapOf("source" to "settings"), timeoutMs)
     }
 
+    /** 底座 vsomeip `leap_link` 实时快照（`/api/state?source=live`，须在后台线程调用）。 */
+    fun stateLive(timeoutMs: Int = 2_000): JSONObject? {
+        if (!online()) return null
+        return request("/api/state", linkedMapOf("source" to "live"), timeoutMs)
+    }
+
     /** 实时状态（`what=turn|speed|gear|steering`，来自底座 `VehicleState`）。 */
     fun stateWhat(what: String, timeoutMs: Int = 2_000): JSONObject? {
         if (!online()) return null

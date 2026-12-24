@@ -53,8 +53,13 @@ public final class EnergyCloud {
 
     private static final Handler UI = new Handler(Looper.getMainLooper());
     private static final Object LOCK = new Object();
+    /** 串行化云端 HTTP 拉取，避免 30s 轮询与用户点「云端辅助识别」并发打网关触发风控。 */
+    private static final Object FETCH_LOCK = new Object();
 
     private static volatile Snap last = new Snap();
+    /** 最近一次成功拉取的原始 signalMap（键是信号 ID 字符串，未做任何反推加工）。 */
+    private static volatile java.util.Map<String, Object> lastRawMap = new java.util.LinkedHashMap<>();
+    private static volatile long lastRawMapAtMs = 0L;
     private static volatile boolean running = false;
     private static volatile boolean foreground = false;
     private static Thread worker;
@@ -185,6 +190,52 @@ public final class EnergyCloud {
     }
 
     /** 手动刷新（已在轮询就打断，没在轮询就临时拉一次）。 */
+    /** 最近一次成功拉取的原始 signalMap 快照（不可变副本）。 */
+    public static java.util.Map<String, Object> rawSignalMap() {
+        return new java.util.LinkedHashMap<>(lastRawMap);
+    }
+
+    /** 原始 signalMap 最近一次成功拉取的时间戳（0 表示还没拉到过）。 */
+    public static long rawSignalMapAtMs() {
+        return lastRawMapAtMs;
+    }
+
+    /**
+     * 供「云端辅助识别动力类型」主动拉取一次原始 signalMap。
+     *
+     * - 与 30s 轮询共享同一把 [FETCH_LOCK]，不会并发打云端网关；
+     * - 不改动 [last] 轮询缓存（也不把失败回退缓存当成实时结果返回）；
+     * - 返回 null 表示未初始化 / 未登录 / 网络或服务端失败，调用方必须按「未知」处理，绝不能当纯电。
+     */
+    public static java.util.Map<String, Object> queryRawSignalMapForDetect() {
+        synchronized (FETCH_LOCK) {
+            if (appContext == null) return null;
+            try {
+                LmApi api = new LmApi(appContext);
+                if (!api.session().isLoggedIn()) return null;
+                JSONObject map = api.querySignalMap();
+                noteRawMap(map);
+                return rawSignalMap();
+            } catch (Throwable t) {
+                Logger.warn("EnergyCloud", "云端辅助判型拉取失败: " + t.getMessage());
+                return null;
+            }
+        }
+    }
+
+    private static void noteRawMap(JSONObject map) {
+        if (map == null) return;
+        java.util.Map<String, Object> copy = new java.util.LinkedHashMap<>();
+        java.util.Iterator<String> it = map.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            Object v = map.opt(k);
+            if (v != null && v != JSONObject.NULL) copy.put(k, v);
+        }
+        lastRawMap = copy;
+        lastRawMapAtMs = System.currentTimeMillis();
+    }
+
     public static void refreshNow() {
         if (running) {
             poke();
@@ -230,6 +281,12 @@ public final class EnergyCloud {
     }
 
     private static Snap fetch() {
+        synchronized (FETCH_LOCK) {
+            return fetchLocked();
+        }
+    }
+
+    private static Snap fetchLocked() {
         Snap s = new Snap();
         s.ts = System.currentTimeMillis();
         if (appContext == null) {
@@ -256,6 +313,7 @@ public final class EnergyCloud {
 
         try {
             JSONObject map = api.querySignalMap();
+            noteRawMap(map);
             parse(s, map);
             s.hasData = s.soc >= 0 || s.fuel >= 0 || s.fuelKm >= 0;
             if (!s.hasData) {
