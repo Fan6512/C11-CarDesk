@@ -1,5 +1,10 @@
 package com.cardesk.launcher.vehicle.leap
 
+import com.cardesk.launcher.vehicle.signal.SignalKey
+import com.cardesk.launcher.vehicle.signal.SignalOrigin
+import com.cardesk.launcher.vehicle.signal.SignalValue
+import com.cardesk.launcher.vehicle.signal.SignalFusionEngine
+
 /**
  * 零跑 C11 的一帧车辆快照。字段全部可空：**只填日志里真的出现过的信号**，
  * 没读到就保持 null —— 桌面据此显示 `--`，绝不回填假数据。
@@ -102,7 +107,20 @@ data class LeapState(
     /** 副驾座椅加热档位 0..3（日志 `FrontSeat02`）。 */
     val seatHeatPassenger: Int? = null,
     val updatedAt: Long = 0L,
+    // Evidence belongs to each observed value, never to an entire snapshot.
+    val observations: Map<SignalKey, SignalValue<Any>> = emptyMap(),
+    val udsObservedAt: Long = 0L,
+    val observationRanks: Map<SignalKey, Int> = emptyMap(),
 ) {
+    /** A cached raw field is not evidence of a currently sampled value. */
+    fun freshObservation(key: SignalKey, now: Long): SignalValue<Any>? =
+        observations[key]?.takeIf { it.timestampMs in 1L..now && now - it.timestampMs <= key.staleMsFor(it.source) }
+
+    /** 仅真实成功取样的 UDS 值有效；重新读取状态不改变采样时间。 */
+    fun freshUdsSoc(now: Long): Int? =
+        socUds?.takeIf { it in 0..100 && udsObservedAt in 1L..now &&
+            now - udsObservedAt <= SignalKey.SOC_PERCENT.staleMsFor(SignalOrigin.UDS_BMS) }
+
     /** 有没有真的读到过东西。 */
     val known: Boolean
         get() = gear != null || speedKmh != null || !doorsOpen.isNullOrEmpty() || acOn != null ||
@@ -188,7 +206,7 @@ object LeapSignals {
      * 就是紧挨着的），所以每段之间统一用 `\s*`。
      */
     private val ENERGY_EV = Regex(
-        """updateEnergyData:\s*EV_MILE:\s*(-?[\d.]+)\s*EV_TIME:\s*(\d+)\s*EV_AVERAGE_CONSUME:\s*(-?[\d.]+)""",
+        """updateEnergyData:\s*EV_MILE:\s*(-?[\d.]+)\s*EV_TIME:\s*(\d+)\s*EV_AVERAGE_CONSUME:\s*(-?[\d.]+)(?![A-Za-z0-9_.+-])""",
     )
 
     /**
@@ -197,17 +215,17 @@ object LeapSignals {
      * ⚠️ `RE_ELEC_MILE` 同样是**本程纯电行驶里程**，2.0.36 起不再当作剩余续航。
      */
     private val ENERGY_RE = Regex(
-        """updateEnergyData:\s*RE_ELEC_MILE:\s*(-?[\d.]+)\s*RE_AVERAGE_OIL_CONSUME:\s*(-?[\d.]+)\s*EV_AVERAGE_CONSUME:\s*(-?[\d.]+)""",
+        """updateEnergyData:\s*RE_ELEC_MILE:\s*(-?[\d.]+)\s*RE_AVERAGE_OIL_CONSUME:\s*(-?[\d.]+)\s*EV_AVERAGE_CONSUME:\s*(-?[\d.]+)(?![A-Za-z0-9_.+-])""",
     )
 
     /** 剩余续航：`CHARGE_REMAIN_DISTANCE ### 386`。 */
     private val CHARGE_REMAIN = Regex(
-        """CHARGE_REMAIN_DISTANCE\s*#{3}\s*(-?\d+(?:\.\d+)?)""",
+        """CHARGE_REMAIN_DISTANCE\s*#{3}\s*(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_.+-])""",
     )
 
     /** 电池电流 / 充电状态（`mCurElectricity = 12` / `mChargingState = 1`）。 */
     private val CUR_ELEC = Regex("""mCurElectricity\s*=\s*(-?\d+(?:\.\d+)?)""")
-    private val CHARGE_STATE = Regex("""mChargingState\s*=\s*(\d+)""")
+    private val CHARGE_STATE = Regex("""mChargingState\s*=\s*(\d+)(?![A-Za-z0-9_.+-])""")
 
     /**
      * 整车 XML 报文里的 **标签**：`<figure type="int">68</figure>`。
@@ -221,6 +239,80 @@ object LeapSignals {
 
     /** 一次解析：返回新快照与「这次变了吗」。 */
     fun merge(into: LeapState, lines: List<String>, now: Long): Pair<LeapState, Boolean> {
+        val (legacy, changed) = mergeValues(into, lines, now)
+        val samples = into.observations.toMutableMap()
+        val ranks = into.observationRanks.toMutableMap()
+        for (line in lines) {
+            val timestamp = observedAt(line, now) ?: continue
+            // Parse each actual event independently, including repeated equal values. A cached
+            // sibling field never gets a timestamp just because this line was read.
+            val (sample, _) = mergeValues(LeapState(), listOf(line), timestamp)
+            val eventId = (EVENT.find(line) ?: EVENT_MSG.find(line))?.groupValues?.get(1)?.toIntOrNull()
+            fun observe(key: SignalKey, value: Any?) {
+                if (value == null || !SignalFusionEngine.isValid(key, value)) return
+                val previous = samples[key]
+                if (timestamp <= (previous?.timestampMs ?: 0L)) return
+                val rank = when {
+                    key == SignalKey.SOC_PERCENT && eventId == 3160 -> 2
+                    key == SignalKey.SPEED_KMH && eventId == 10104 -> 2
+                    else -> 1
+                }
+                if (previous != null && timestamp - previous.timestampMs <= key.staleMs && rank < (ranks[key] ?: 0)) return
+                samples[key] = SignalValue(value, SignalOrigin.LOCAL_LOG, timestamp)
+                ranks[key] = rank
+            }
+            observe(SignalKey.SOC_PERCENT, sample.socPercent)
+            observe(SignalKey.RANGE_EV_KM, sample.rangeKm)
+            observe(SignalKey.FUEL_PERCENT, sample.fuelPercent)
+            observe(SignalKey.AVG_OIL_L100, sample.avgOilL100)
+            observe(SignalKey.AVG_KWH, sample.avgKwh)
+            observe(SignalKey.CHARGING, sample.charging)
+            observe(SignalKey.GEAR, sample.gear?.toString())
+            observe(SignalKey.SPEED_KMH, sample.speedKmh)
+        }
+        return legacy.copy(observations = samples.toMap(), observationRanks = ranks.toMap()) to (changed || samples != into.observations)
+    }
+
+    private val EPOCH = Regex("""^\s*(\d{10})\.(\d{3,6})\s""")
+    private val ISO_TIME = Regex("""^\s*(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\.\d{3}(?:Z|[+-]\d{2}:\d{2}))\s""")
+    internal fun hasFreshSignal(text: String, now: Long): Boolean =
+        text.lineSequence().any { line ->
+            val stamp = observedAt(line, now) ?: return@any false
+            now - stamp <= 60_000L && merge(LeapState(), listOf(line), now).first.let { state ->
+                state.observations.keys.any { state.freshObservation(it, now) != null }
+            }
+        }
+
+    private val THREAD_TIME = Regex("""^\s*(\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s""")
+    private val LOCAL_FORMAT = java.time.format.DateTimeFormatter
+        .ofPattern("uuuu-MM-dd HH:mm:ss.SSS", java.util.Locale.ROOT)
+        .withResolverStyle(java.time.format.ResolverStyle.STRICT)
+
+    internal fun observedAt(line: String, now: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): Long? {
+        val local = THREAD_TIME.find(line)?.groupValues?.get(1)
+        if (local != null) {
+            val year = java.time.Instant.ofEpochMilli(now).atZone(zone).year
+            for (candidate in year downTo year - 1) {
+                val date = runCatching { java.time.LocalDateTime.parse("$candidate-$local", LOCAL_FORMAT) }
+                    .getOrNull() ?: continue
+                val offset = zone.rules.getValidOffsets(date).singleOrNull() ?: continue
+                val stamp = date.toInstant(offset).toEpochMilli()
+                if (stamp > 0 && now - stamp in 0L..300_000L) return stamp
+            }
+            return null
+        }
+        val explicit = ISO_TIME.find(line)?.groupValues?.get(1)
+        if (explicit != null) {
+            return runCatching { java.time.OffsetDateTime.parse(explicit.replace(' ', 'T')).toInstant().toEpochMilli() }
+                .getOrNull()?.takeIf { it in 1L..now }
+        }
+        val match = EPOCH.find(line) ?: return null
+        val seconds = match.groupValues[1].toLongOrNull() ?: return null
+        val ms = match.groupValues[2].take(3).toLongOrNull() ?: return null
+        return (seconds * 1000L + ms).takeIf { it > 0L && it <= now }
+    }
+
+    private fun mergeValues(into: LeapState, lines: List<String>, now: Long): Pair<LeapState, Boolean> {
         var s = into
         var touched = false
         for (raw in lines) {
@@ -247,7 +339,7 @@ object LeapSignals {
             if (byValue != null) {
                 val id = byValue.groupValues[1].toIntOrNull()
                 val v = byValue.groupValues[2].toDoubleOrNull()
-                if (id != null && v != null) {
+                if (id != null && v != null && (id !in observedEvents || wholeNumericToken(raw, byValue))) {
                     apply(s, id, v)?.let {
                         s = it
                         touched = true
@@ -285,7 +377,7 @@ object LeapSignals {
             }
             CHARGE_REMAIN.find(raw)?.let { m ->
                 val km = m.groupValues[1].toDoubleOrNull()
-                if (km != null && km >= 0 && km < 2000) {
+                if (km != null && validNumeric(SignalKey.RANGE_EV_KM, km)) {
                     s = s.copy(rangeKm = km.toInt())
                     touched = true
                 }
@@ -301,7 +393,7 @@ object LeapSignals {
             }
             CHARGE_STATE.find(raw)?.let { m ->
                 val st = m.groupValues[1].toIntOrNull()
-                if (st != null) {
+                if (st == 0 || st == 1) {
                     s = s.copy(charging = st == 1)
                     touched = true
                 }
@@ -330,7 +422,7 @@ object LeapSignals {
             if (byMsg != null) {
                 val id = byMsg.groupValues[1].toIntOrNull()
                 val v = byMsg.groupValues[2].toDoubleOrNull()
-                if (id != null && v != null) {
+                if (id != null && v != null && (id !in observedEvents || wholeNumericToken(raw, byMsg))) {
                     apply(s, id, v)?.let {
                         s = it
                         touched = true
@@ -342,7 +434,7 @@ object LeapSignals {
             val node = XML_NODE.find(raw)
             if (node != null) {
                 val v = node.groupValues[2].toDoubleOrNull()
-                if (v != null) {
+                if (v != null && (node.groupValues[1] !in observedXml || wholeNumericToken(raw, node))) {
                     applyXml(s, node.groupValues[1], v)?.let {
                         s = it
                         touched = true
@@ -354,7 +446,10 @@ object LeapSignals {
             // 整车 XML 报文（`xmlStr:`）：一条里可能有多个标签，全取。
             for (tag in XML_TAG.findAll(raw)) {
                 val name = tag.groupValues[1]
-                val num = NUM.find(tag.groupValues[2])?.value?.toDoubleOrNull() ?: continue
+                val text = tag.groupValues[2].trim()
+                // Values used as timestamped data must be entire numeric fields, not extracted prefixes.
+                val num = (if (name in observedXml) text.toDoubleOrNull()
+                    else NUM.find(text)?.value?.toDoubleOrNull()) ?: continue
                 applyXml(s, name, num)?.let {
                     s = it
                     touched = true
@@ -375,23 +470,54 @@ object LeapSignals {
     /** 从 `0%` / `0min` / `21h12min` 这类值里抠出数字。 */
     private val NUM = Regex("""-?\d+(?:\.\d+)?""")
 
+    /** Fusion-bound scalar fields are validated as supplied, before integer rounding/conversion. */
+    private fun validNumeric(key: SignalKey, v: Double): Boolean =
+        v.isFinite() && SignalFusionEngine.isValid(key, v)
+
+    private val observedEvents = setOf(1110, 10104, 11166, 3160, 3162, 3165, 3161, 301)
+    private val observedXml = setOf("speed", "figure", "rangeStandard", "rangeDynamic", "gear", "KWHA",
+        "ChargingInformation", "ChargingTextState")
+
+    private fun wholeNumericToken(raw: String, match: MatchResult): Boolean {
+        val index = match.range.last + 1
+        val next = raw.getOrNull(index) ?: return true
+        return next.isWhitespace() || next in ",;])}>%" || raw.startsWith("--", index)
+    }
+
+    /** Only recent, explicit 0/1 turn events from an already isolated single-source batch.
+     *  A repeated log tail cannot be reinterpreted as a new edge.
+     */
+    internal fun freshTurnLines(lines: List<String>, now: Long, after: Long): List<Pair<Long, String>> {
+        return lines.mapNotNull { line ->
+            val stamp = observedAt(line, now) ?: return@mapNotNull null
+            if (stamp <= after || now - stamp !in 0L..5_000L) return@mapNotNull null
+            val match = EVENT.find(line) ?: EVENT_MSG.find(line) ?: return@mapNotNull null
+            val id = match.groupValues[1].toIntOrNull()
+            val value = match.groupValues[2].toDoubleOrNull()
+            if (id !in setOf(9106, 9107) || (value != 0.0 && value != 1.0) || !wholeNumericToken(line, match)) {
+                return@mapNotNull null
+            }
+            stamp to line
+        }.sortedBy { it.first }
+    }
+
+    private fun gearOf(v: Double): Char? = when (v) {
+        0.0 -> 'P'
+        1.0 -> 'R'
+        2.0 -> 'N'
+        3.0 -> 'D'
+        else -> null
+    }
+
     /** 单个 eventId → 新快照；未收录或取值越界返回 null。 */
     fun apply(s: LeapState, id: Int, v: Double): LeapState? = when (id) {
         // 挡位：0=P 1=R 2=N 3=D
-        1110 -> s.copy(
-            gear = when (v.toInt()) {
-                0 -> 'P'
-                1 -> 'R'
-                2 -> 'N'
-                3 -> 'D'
-                else -> s.gear
-            },
-        )
+        1110 -> gearOf(v)?.let { s.copy(gear = it) }
 
         // 车速有两条：10104 是**仪表车速**（ICU），11166 是 ESC 轮速。
         // 仪表口径更接近车机屏上显示的数，所以 10104 优先覆盖，11166 只在还没有值时兜底。
-        10104 -> s.copy(speedKmh = v.toFloat().coerceIn(0f, 260f))
-        11166 -> if (s.speedKmh == null) s.copy(speedKmh = v.toFloat().coerceIn(0f, 260f)) else null
+        10104 -> v.takeIf { validNumeric(SignalKey.SPEED_KMH, it) }?.let { s.copy(speedKmh = it.toFloat()) }
+        11166 -> if (s.speedKmh == null && validNumeric(SignalKey.SPEED_KMH, v)) s.copy(speedKmh = v.toFloat()) else null
 
         // 总里程（ICU_ICU_TOTALODOMETERKM）：仪表口径，比能量页的 KMA 更可信
         10103 -> v.takeIf { it in 0.0..2_000_000.0 }?.let { s.copy(odometerKm = it.toInt()) }
@@ -415,7 +541,7 @@ object LeapSignals {
 
         // 剩余续航：SomeIP `301`（车友 `C11CarTool` 的 `num(301, "续航", "km")`）。
         // 注意与上面的 `EV_MILE` / `RE_ELEC_MILE` 区分：那两个是**本程已行驶**里程。
-        301 -> s.copy(rangeKm = v.toInt().coerceIn(0, 1500))
+        301 -> v.takeIf { validNumeric(SignalKey.RANGE_EV_KM, it) }?.let { s.copy(rangeKm = it.toInt()) }
 
         // 车外温度：28110 HVAC_OUTSIDETEMP / 16106 GW_OUTSIDETEMP 是环境温度；
         // 33110 是 PTC 出口温度（**不是**环境温度），只在没有其它来源时兜底。
@@ -485,30 +611,21 @@ object LeapSignals {
      * 这些节点值都是直接的工程量（没有 0.5℃ 编码问题）。
      */
     fun applyXml(s: LeapState, name: String, v: Double): LeapState? = when (name) {
-        "speed" -> s.copy(speedKmh = v.toFloat().coerceIn(0f, 260f))
-        "figure" -> s.copy(socPercent = v.toInt().coerceIn(0, 100))
-        "rangeStandard", "rangeDynamic" -> {
-            val km = v.toInt()
-            if (km in 0..1500) s.copy(rangeKm = km) else null
-        }
-        // 挡位：与 eventId 1110 同一套编码（0=P 1=R 2=N 3=D），实测行驶中给 3
-        "gear" -> s.copy(
-            gear = when (v.toInt()) {
-                0 -> 'P'
-                1 -> 'R'
-                2 -> 'N'
-                3 -> 'D'
-                else -> s.gear
-            },
-        )
+        "speed" -> v.takeIf { validNumeric(SignalKey.SPEED_KMH, it) }?.let { s.copy(speedKmh = it.toFloat()) }
+        "figure" -> v.takeIf { validNumeric(SignalKey.SOC_PERCENT, it) }?.let { s.copy(socPercent = it.toInt()) }
+        "rangeStandard", "rangeDynamic" ->
+            v.takeIf { validNumeric(SignalKey.RANGE_EV_KM, it) }?.let { s.copy(rangeKm = it.toInt()) }
+        // 挡位：与 eventId 1110 同一套编码（0=P 1=R 2=N 3=D），不截断非法枚举。
+        "gear" -> gearOf(v)?.let { s.copy(gear = it) }
         // 动力电池：高压包电压 / 电流（345.2V、0.5A 这种量级，明显不是 12V 电瓶）
         "TCVolt" -> s.copy(packVoltV = v.toFloat().takeIf { it in 1f..900f })
         "TCCurrent" -> s.copy(packAmpA = v.toFloat().takeIf { it > -1000f && it < 1000f })
-        "ChargingInformation", "ChargingTextState" -> s.copy(charging = v > 0.5)
+        // These XML fields have no verified enum contract; use the explicit mChargingState 0/1 path.
+        "ChargingInformation", "ChargingTextState" -> null
         // 行程：KMA 是车机能量页那份里程（实测随行驶单调增长）
         "KMA" -> s.copy(tripKm = v.toFloat().takeIf { it in 0f..2_000_000f })
         // 平均电耗 kWh/100km
-        "KWHA" -> s.copy(avgKwh = v.toFloat().takeIf { it in 0f..100f })
+        "KWHA" -> v.takeIf { validNumeric(SignalKey.AVG_KWH, it) }?.let { s.copy(avgKwh = it.toFloat()) }
         "carLock" -> s.copy(locked = v > 0.5)
         "AirValue" -> s.copy(fanLevel = v.toInt().coerceIn(0, 7))
         "LeftTempValue" -> s.copy(tempDriverC = v.toFloat().coerceIn(16f, 32f))

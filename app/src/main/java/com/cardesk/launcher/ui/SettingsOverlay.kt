@@ -5777,15 +5777,17 @@ class SettingsOverlay(
         // 2.0.33：用户实车反馈「续航与电量百分比一直是 --」。这两项是低频事件
         // （只在变化时推一次），400 行的常规窗口根本等不到；改法是深挖大窗口。
         // 但「到底是没有字段还是没解析到」必须能一眼看出来，所以这里把
-        // 当前快照和「深挖一次」的结果摆出来 —— 走 [kvRow] / [noteRaw]，
-        // 它们是**原始数据**不是说明文案（不打 NOTE_MARK）。
+        // 实时展示走带时间证据的融合值；原始日志深挖仅作为独立诊断，不充当实时值。
         section("车辆数据（实时）")
-        val carState = com.cardesk.launcher.vehicle.leap.LeapmotorGateway.lastState
-        val socShown = carState.socPercent ?: carState.socUds
-        kvRow("续航", carState.rangeKm?.let { "$it km" } ?: "未读到", carState.rangeKm != null)
+        val signalHub = com.cardesk.launcher.vehicle.signal.VehicleSignalHub
+        val socShown = signalHub.socPercent()
+        val rangeShown = signalHub.rangeEvKm()
+        val fuelShown = signalHub.fuelPercent()
+        val speedShown = signalHub.speedKmh()
+        kvRow("续航", rangeShown?.let { "$it km" } ?: "未读到", rangeShown != null)
         kvRow("电量", socShown?.let { "$it%" } ?: "未读到", socShown != null)
-        kvRow("油量（增程）", carState.fuelPercent?.let { "$it%" } ?: "未读到", carState.fuelPercent != null)
-        kvRow("车速", carState.speedKmh?.let { "${it.toInt()} km/h" } ?: "未读到", carState.speedKmh != null)
+        kvRow("油量（增程）", fuelShown?.let { "$it%" } ?: "未读到", fuelShown != null)
+        kvRow("车速", speedShown?.let { "$it km/h" } ?: "未读到", speedShown != null)
         val deepShown = com.cardesk.launcher.vehicle.leap.LeapIo.lastDeepScan
         if (deepShown.isNotEmpty()) noteRaw(deepShown)
         actionButton("深挖一次车辆信号", full = true) {

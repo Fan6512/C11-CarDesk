@@ -88,10 +88,7 @@ object VehicleSignalHub {
     fun sampleLocalOnce(context: Context) {
         val now = System.currentTimeMillis()
         val gateway = runCatching { VehicleController.gateway }.getOrNull()
-        var dataPathAlive = true
         val leapState: LeapState? = if (gateway is LeapmotorGateway) {
-            // 数据通路（车机日志/ADB）断开时不能把旧快照一直当新鲜值重打时间戳，否则本地信号永不过期。
-            dataPathAlive = runCatching { gateway.isServiceConnected() }.getOrDefault(true)
             gateway.state
         } else {
             // 网关不是零跑通道时，自己增量读日志文件兜底（不与网关抢同一偏移）
@@ -102,28 +99,15 @@ object VehicleSignalHub {
                 val (next, _) = LeapSignals.merge(fallbackState, lines, now)
                 fallbackState = next
             }
-            dataPathAlive = hasNew
             fallbackState.takeIf { it.updatedAt > 0L }
         }
         lastLeapState = leapState
 
         if (leapState != null) {
-            // `updatedAt` 是「最后一次有字段变化」的时间（LeapSignals.merge 仅在 touched 时更新），
-            // 不能当「最后观测时间」用：车停着 SOC/续航不变超过 15s 会被误判过期而回落到云端/--。
-            // 数据通路在线时用本次观测时刻 now 作为新鲜度时间戳；通路断开时退回 updatedAt 让旧值自然过期。
-            val ts = if (dataPathAlive) now else leapState.updatedAt.takeIf { it > 0L } ?: 0L
-            if (ts > 0L) {
-                engine.offer(SignalKey.SOC_PERCENT, leapState.socPercent, SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.RANGE_EV_KM, leapState.rangeKm, SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.FUEL_PERCENT, leapState.fuelPercent, SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.AVG_OIL_L100, leapState.avgOilL100, SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.AVG_KWH, leapState.avgKwh, SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.CHARGING, leapState.charging, SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.GEAR, leapState.gear?.toString(), SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.SPEED_KMH, leapState.speedKmh, SignalOrigin.LOCAL_LOG, ts)
+            for ((key, observation) in leapState.observations) {
+                engine.offer(key, observation.value, observation.source, observation.timestampMs)
             }
-            // UDS 单独来源与 logcat 分存：tierRank 低，只有 logcat 缺失/过期才生效
-            engine.offer(SignalKey.SOC_PERCENT, leapState.socUds, SignalOrigin.UDS_BMS, now)
+            engine.offer(SignalKey.SOC_PERCENT, leapState.socUds, SignalOrigin.UDS_BMS, leapState.udsObservedAt)
         }
 
         // Settings.Global 直读（无需权限）
@@ -158,11 +142,20 @@ object VehicleSignalHub {
     }
 
     /** 把 `EnergyCloud` 最新结果按「本地优先」写入融合引擎（纯内存操作，主线程也可调）。 */
-    @Synchronized
     fun sampleCloudOnce() {
-        val now = System.currentTimeMillis()
+        synchronized(com.cardesk.launcher.energy.LmSession::class.java) {
+            sampleCurrentCloud()
+        }
+    }
+
+    private fun sampleCurrentCloud() {
         val cloud = runCatching { EnergyCloud.last() }.getOrNull() ?: return
-        if (!cloud.loggedIn) return
+        if (!cloud.loggedIn || !EnergyCloud.isLoggedIn()) {
+            engine.clearSource(SignalOrigin.CLOUD)
+            return
+        }
+        // Batch C 的 Snap 自身是无锁 epoch lease；引擎持锁时不再反向取会话锁。
+        if (!engine.bindCloud(cloud)) return
 
         val raw = runCatching { EnergyCloud.rawSignalMap() }.getOrDefault(emptyMap())
         val rawTs = EnergyCloud.rawSignalMapAtMs()
@@ -184,33 +177,21 @@ object VehicleSignalHub {
             numOf(raw["3235"])?.takeIf { it in 0.0..100.0 }?.let {
                 engine.offer(SignalKey.FUEL_PERCENT, it.toInt(), SignalOrigin.CLOUD, rawTs)
             }
-            val fDyn = numOf(raw["3259"])
-            val fStd = numOf(raw["3256"])
-            val fKm = fDyn?.takeIf { it >= 0 } ?: fStd?.takeIf { it >= 0 }
-            engine.offer(SignalKey.FUEL_RANGE_KM, fKm?.toInt(), SignalOrigin.CLOUD, rawTs)
-
-            val eDyn = numOf(raw["3260"])
-            val eStd = numOf(raw["3257"])
-            val eKm = eDyn?.takeIf { it >= 0 } ?: eStd?.takeIf { it >= 0 }
-            engine.offer(SignalKey.RANGE_EV_KM, eKm?.toInt(), SignalOrigin.CLOUD, rawTs)
-
-            engine.offer(SignalKey.COMBINED_RANGE_KM, numOf(raw["3261"])?.takeIf { it >= 0 }?.toInt(), SignalOrigin.CLOUD, rawTs)
-        }
-
-        val snapTs = cloud.ts.takeIf { it > 0L } ?: return
-        // `Snap.stale == true` 表示当前 soc/fuel/fuelKm 是失败回退的旧缓存（`EnergyCloud.applyCache` 未回拨 ts），
-        // 不能拿它当新鲜云端值写入融合引擎，否则陈旧云端值会冒充实时兜底。
-        if (cloud.stale) return
-        if (!rawFresh) {
-            engine.offer(SignalKey.SOC_PERCENT, cloud.soc.takeIf { it >= 0 }, SignalOrigin.CLOUD, snapTs)
-            engine.offer(SignalKey.RANGE_EV_KM, cloud.rangeEv.takeIf { it >= 0 }, SignalOrigin.CLOUD, snapTs)
-            engine.offer(SignalKey.FUEL_RANGE_KM, cloud.fuelKm.takeIf { it >= 0 }, SignalOrigin.CLOUD, snapTs)
-            engine.offer(SignalKey.COMBINED_RANGE_KM, cloud.rangeTotal.takeIf { it >= 0 }, SignalOrigin.CLOUD, snapTs)
-            if (cloud.fuel in 0..100) {
-                engine.offer(SignalKey.FUEL_PERCENT, cloud.fuel, SignalOrigin.CLOUD, snapTs)
+            fun range(key: SignalKey, vararg names: String): Int? = names.firstNotNullOfOrNull { name ->
+                numOf(raw[name])?.takeIf { SignalFusionEngine.isValid(key, it) }?.toInt()
             }
+            engine.offer(SignalKey.FUEL_RANGE_KM, range(SignalKey.FUEL_RANGE_KM, "3259", "3256"), SignalOrigin.CLOUD, rawTs)
+            engine.offer(SignalKey.RANGE_EV_KM, range(SignalKey.RANGE_EV_KM, "3260", "3257"), SignalOrigin.CLOUD, rawTs)
+            engine.offer(SignalKey.COMBINED_RANGE_KM, range(SignalKey.COMBINED_RANGE_KM, "3261"), SignalOrigin.CLOUD, rawTs)
         }
-        engine.offer(SignalKey.CHARGING, cloud.charging, SignalOrigin.CLOUD, snapTs)
+
+        // Snap fields may be inferred/rounded or restored from cache. Only the explicit raw map
+        // carries the original value and sample time needed by the fusion boundary.
+        // Snap.charging 默认 false，缺字段不能当作「未充电」。用原始明确采样和原时间戳。
+        val charging = numOf(raw["1149"])
+        if (rawFresh && (charging == 0.0 || charging == 1.0)) {
+            engine.offer(SignalKey.CHARGING, charging == 1.0, SignalOrigin.CLOUD, rawTs)
+        }
     }
 
     // ------------------------------------------------------------------ 查询接口（纯内存，主线程可用）
@@ -239,6 +220,18 @@ object VehicleSignalHub {
     fun charging(nowMs: Long = System.currentTimeMillis()): Boolean? =
         engine.resolveBool(SignalKey.CHARGING, nowMs)?.value
 
+    fun gear(nowMs: Long = System.currentTimeMillis()): String? =
+        engine.resolve(SignalKey.GEAR, nowMs)?.value as? String
+
+    fun speedKmh(nowMs: Long = System.currentTimeMillis()): Int? =
+        engine.resolveFloat(SignalKey.SPEED_KMH, nowMs)?.value?.toInt()
+
+    fun avgOilL100(nowMs: Long = System.currentTimeMillis()): Float? =
+        engine.resolveFloat(SignalKey.AVG_OIL_L100, nowMs)?.value
+
+    fun avgKwh(nowMs: Long = System.currentTimeMillis()): Float? =
+        engine.resolveFloat(SignalKey.AVG_KWH, nowMs)?.value
+
     fun describe(nowMs: Long = System.currentTimeMillis()): String = buildString {
         append("循环最近运行: ").append(if (lastLoopAtMs > 0) "${nowMs - lastLoopAtMs}ms 前" else "未运行").append('\n')
         append("底座 live: ").append(lastLiveSummary).append('\n')
@@ -251,10 +244,10 @@ object VehicleSignalHub {
 
     private fun numOf(v: Any?): Double? {
         if (v == null) return null
-        if (v is Number) return v.toDouble()
+        if (v is Number) return v.toDouble().takeIf { it.isFinite() }
         val s = v.toString().trim()
         if (s.isEmpty() || s.startsWith("{")) return null
-        return s.toDoubleOrNull()
+        return s.toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 
     private fun unwrapBody(obj: JSONObject): JSONObject {
@@ -273,19 +266,19 @@ object VehicleSignalHub {
             }
             return null
         }
-        firstNum(listOf("socPercent", "soc", "batterySoc", "batteryPercent"))?.let {
+        firstNum(listOf("socPercent", "soc", "batterySoc", "batteryPercent"))?.takeIf { SignalFusionEngine.isValid(SignalKey.SOC_PERCENT, it) }?.let {
             engine.offer(SignalKey.SOC_PERCENT, Math.round(it).toInt(), origin, now)
         }
-        firstNum(listOf("rangeEvKm", "rangeEv", "evRangeKm", "pureRangeKm", "rangeKm"))?.let {
+        firstNum(listOf("rangeEvKm", "rangeEv", "evRangeKm", "pureRangeKm", "rangeKm"))?.takeIf { SignalFusionEngine.isValid(SignalKey.RANGE_EV_KM, it) }?.let {
             engine.offer(SignalKey.RANGE_EV_KM, it.toInt(), origin, now)
         }
-        firstNum(listOf("fuelPercent", "fuelPct", "oilPercent"))?.let {
+        firstNum(listOf("fuelPercent", "fuelPct", "oilPercent"))?.takeIf { SignalFusionEngine.isValid(SignalKey.FUEL_PERCENT, it) }?.let {
             engine.offer(SignalKey.FUEL_PERCENT, it.toInt(), origin, now)
         }
-        firstNum(listOf("fuelRangeKm", "rangeFuelKm", "fuelRange"))?.let {
+        firstNum(listOf("fuelRangeKm", "rangeFuelKm", "fuelRange"))?.takeIf { SignalFusionEngine.isValid(SignalKey.FUEL_RANGE_KM, it) }?.let {
             engine.offer(SignalKey.FUEL_RANGE_KM, it.toInt(), origin, now)
         }
-        firstNum(listOf("speedKmh", "speed", "vehicleSpeed"))?.let {
+        firstNum(listOf("speedKmh", "speed", "vehicleSpeed"))?.takeIf { SignalFusionEngine.isValid(SignalKey.SPEED_KMH, it) }?.let {
             engine.offer(SignalKey.SPEED_KMH, it.toFloat(), origin, now)
         }
         val gearRaw = obj.opt("gear") ?: obj.opt("gearPos")
@@ -295,7 +288,7 @@ object VehicleSignalHub {
             if (g.isNotEmpty() && !g.equals("null", ignoreCase = true)) {
                 val mapped = when (g) {
                     "0" -> "P"; "1" -> "R"; "2" -> "N"; "3" -> "D"
-                    else -> g.firstOrNull()?.uppercaseChar()?.toString()
+                    else -> g.uppercase(java.util.Locale.ROOT).takeIf { it in setOf("P", "R", "N", "D") }
                 }
                 if (mapped != null) engine.offer(SignalKey.GEAR, mapped, origin, now)
             }

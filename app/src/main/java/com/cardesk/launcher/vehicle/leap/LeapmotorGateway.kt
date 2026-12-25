@@ -112,6 +112,7 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
         var lastUdsAt = 0L
         var turnLogPath = LeapIo.Path.NONE
         var turnBaseline = false
+        var turnSeenAt = 0L
         var turnLeft: Boolean? = null
         var turnRight: Boolean? = null
         while (alive) {
@@ -152,23 +153,28 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
                 }
 
                 // ── UDS 兜底（2.0.33）：logcat 读不到电量时直接问 BMS ──────
-                if (state.socPercent == null && System.currentTimeMillis() - lastUdsAt >= UDS_INTERVAL_MS) {
+                // Only the existing read-only UDS fallback, with its original 60s throttle.
+                // A historical raw SOC must not permanently suppress it.
+                if (state.freshObservation(com.cardesk.launcher.vehicle.signal.SignalKey.SOC_PERCENT, nowMs) == null &&
+                    nowMs - lastUdsAt >= UDS_INTERVAL_MS) {
                     lastUdsAt = System.currentTimeMillis()
                     val soc = UdsBms.soc()
-                    if (soc != null) {
-                        val v = soc.toInt().coerceIn(0, 100)
+                    if (soc != null && soc.toDouble() in 0.0..100.0) {
+                        val v = soc.toInt()
                         // 存进独立的 socUds：不占 logcat 那一格，避免把 SOC 冻在 UDS 的旧值上
-                        state = state.copy(socUds = v)
+                        state = state.copy(socUds = v, udsObservedAt = System.currentTimeMillis())
                         pushChanges(state)
                         Logx.i(LogTags.VEHICLE, "电量取自 UDS（BMS 0x722 / DID 0x01F0）", "soc" to v)
                     }
                 }
 
-                val out = LeapIo.logDump()
+                val dump = LeapIo.logDump()
+                val out = dump.text
                 val path = LeapIo.logPath
-                if (path != turnLogPath) {
-                    turnLogPath = path
+                if (dump.actionPath != turnLogPath) {
+                    turnLogPath = dump.actionPath
                     turnBaseline = false
+                    turnSeenAt = 0L
                     turnLeft = null
                     turnRight = null
                     Camera360Link.onTurnLogSourceChanged(this)
@@ -196,12 +202,13 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
                         state = next
                         pushChanges(next)
                     }
-                    // Deep scans can contain old edges. Only the regular input
-                    // advances the separate lamp state used for camera control.
-                    val turnLines = lines.filter { it.contains("9106") || it.contains("9107") }
-                    if (turnLines.isNotEmpty()) {
+                    // Deep, historical, cold-file and mixed batches never advance the camera edge state.
+                    val turnEvidence = if (dump.actionPath != LeapIo.Path.NONE)
+                        LeapSignals.freshTurnLines(lines, sampledAt, turnSeenAt) else emptyList()
+                    if (turnEvidence.isNotEmpty()) {
+                        turnSeenAt = turnEvidence.last().first
                         val (lamps, _) = LeapSignals.merge(
-                            LeapState(turnLeft = turnLeft, turnRight = turnRight), turnLines, sampledAt,
+                            LeapState(turnLeft = turnLeft, turnRight = turnRight), turnEvidence.map { it.second }, sampledAt,
                         )
                         val previous = Camera360Policy.turnActive(turnLeft, turnRight)
                         val current = Camera360Policy.turnActive(lamps.turnLeft, lamps.turnRight)
@@ -210,9 +217,9 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
                         if (turnBaseline && previous != current && current != null) {
                             Camera360Link.onTurnLogChanged(this, current)
                         }
+                        // First eligible edge batch establishes the baseline; it cannot dispatch.
+                        turnBaseline = true
                     }
-                    // The first nonempty batch may include pre-start history.
-                    turnBaseline = true
                 }
                 ticks++
                 // 2.0.58：`Settings.Global` 的空调/座椅状态**每 5 拍回读一次**。

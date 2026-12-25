@@ -8197,7 +8197,7 @@ fun toggleCam360() {
         val hubSoc = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.socPercent() }.getOrNull()
         val hubRangeEv = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.rangeEvKm() }.getOrNull()
         statusBar.socPercent =
-            hubSoc ?: (info.socPercent?.takeIf { it in 0..100 } ?: -1)
+            hubSoc ?: -1
         statusBar.rangeKm = hubRangeEv ?: ShellStatusBar.RANGE_UNKNOWN_VALUE
         statusBar.fuelPercent =
             if (ptCaps.showFuelPercent) {
@@ -8206,7 +8206,7 @@ fun toggleCam360() {
             } else {
                 ShellStatusBar.FUEL_UNKNOWN_VALUE
             }
-        statusBar.gear = info.gear
+        statusBar.gear = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.gear() ?: "--"
         statusBar.powerKw = info.powerKw
         // 燃油百分比没有车端数据源，交给状态栏自己显示默认值 `--%`
 
@@ -8256,7 +8256,6 @@ fun toggleCam360() {
         )
         // 燃油：增程版（REEV）才显示油量与燃油续航；BEV / UNKNOWN 整组隐藏，避免把纯电 SOC 误当油。
         val fusedFuel = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.fuelPercent() }.getOrNull()
-            ?: info.fuelPercent
         val fusedFuelKm = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.fuelRangeKm() }.getOrNull()
         scenePage.fuelPercent = if (ptCaps.showFuelPercent) fusedFuel else null
         statusBar.fuelPercent =
@@ -8716,7 +8715,7 @@ fun toggleCam360() {
         val index = if (::statusBar.isInitialized) content.indexOfChild(statusBar) else content.childCount
         content.addView(panel, index, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         quickPanel = panel
-        panel.refresh(lastVehicleInfo)
+        paintQuickPanel()
         panel.playOpen()
     }
 
@@ -8780,7 +8779,12 @@ fun toggleCam360() {
         val hubFuel = runCatching { com.cardesk.launcher.vehicle.signal.VehicleSignalHub.fuelPercent() }.getOrNull()
         val infoForPanel = lastVehicleInfo?.copy(
             rangeKm = hubRange ?: -1,
-            socPercent = hubSoc ?: lastVehicleInfo?.socPercent,
+            socPercent = hubSoc,
+            gear = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.gear() ?: "--",
+            speedKmh = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.speedKmh() ?: -1,
+            avgFuelConsumption = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.avgOilL100()?.toDouble(),
+            // 已计算的升数只在其对应的油量仍被融合确认时展示。
+            fuelLiters = lastVehicleInfo?.fuelLiters?.takeIf { ptCaps.showFuelPercent && hubFuel != null && hubFuel == lastVehicleInfo?.fuelPercent },
             fuelPercent = if (ptCaps.showFuelPercent) hubFuel else null,
         )
         quickPanel?.refresh(infoForPanel)

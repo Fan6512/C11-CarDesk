@@ -323,7 +323,20 @@ object LeapIo {
      * 先自己 fork `logcat`（车机若放行就完全不需要 ADB），
      * 读到的是"只有本进程的日志"就判定不可用，转 shell。
      */
-    fun logDump(): String {
+    internal data class LogDump(val text: String, val actionPath: Path) {
+        companion object {
+            fun file(batch: LogFileChannel.ReadBatch): LogDump =
+                LogDump(batch.text, if (batch.liveContinuation) Path.FILE else Path.NONE)
+
+            fun fileAndAdb(batch: LogFileChannel.ReadBatch, adb: String): LogDump = when {
+                adb.isBlank() -> file(batch)
+                batch.text.isBlank() -> LogDump(adb, Path.ADB)
+                else -> LogDump(batch.text + "\n" + adb, Path.NONE)
+            }
+        }
+    }
+
+    internal fun logDump(): LogDump {
         // 权限到位后这条直读是**真能看见系统日志**的（READ_LOGS 已授予），
         // 于是完全不用 ADB —— 也就不会再触发 USB 授权弹窗。
         refreshChannelLocks()
@@ -332,7 +345,7 @@ object LeapIo {
             if (direct != null) {
                 logcatBlocked = false
                 logPath = Path.DIRECT
-                return direct
+                return LogDump(direct, Path.DIRECT)
             }
             if (!logcatBlocked) {
                 logcatBlocked = true
@@ -342,10 +355,11 @@ object LeapIo {
         }
         // ② /sdcard/leap_logcat：车机日志服务落的文件，**不需要 READ_LOGS**，
         //    只要存储权限 —— 车友那份 App 就是靠它读车辆信息的。
-        val fromFile = LogFileChannel.readRecent(logcatBlocked)
-        if (fromFile != null) {
+        val fromFile = LogFileChannel.readBatch(logcatBlocked)
+        if (fromFile != null && (!LeapLink.connected() ||
+                LeapSignals.hasFreshSignal(fromFile.text, System.currentTimeMillis()))) {
             logPath = Path.FILE
-            return fromFile
+            return LogDump.file(fromFile)
         }
         // 只要 ADB 已连上就直接用 shell 读（不要求先拿到 READ_LOGS：
         // 车机不一定允许 pm grant，而 shell 的 logcat 本身就能读；
@@ -354,14 +368,19 @@ object LeapIo {
             // 掉线时踢一次静默重连（后台）；本轮先用直读 / 文件兜底。
             LeapLink.revive()
             logPath = Path.NONE
-            return ""
+            return LogDump("", Path.NONE)
         }
         val out = LeapLink.shell(
-            "logcat -d -b all -v brief -t ${LeapSpec.LOG_TAIL} -s ${LeapSpec.LOG_TAGS}",
+            "logcat -d -b all -v epoch -t ${LeapSpec.LOG_TAIL} -s ${LeapSpec.LOG_TAGS}",
             8_000,
         )
+        if (fromFile != null) {
+            logPath = if (out.isBlank()) Path.FILE else Path.ADB
+            // A mixed observation batch is never input to the turn edge controller.
+            return LogDump.fileAndAdb(fromFile, out)
+        }
         logPath = if (out.isBlank()) Path.NONE else Path.ADB
-        return out
+        return LogDump(out, logPath)
     }
 
     /**
@@ -388,7 +407,7 @@ object LeapIo {
         }
         if (!LeapLink.connected()) return ""
         val out = LeapLink.shell(
-            "logcat -d -b all -v brief -t ${LeapSpec.LOG_TAIL_DEEP} -s ${LeapSpec.LOG_TAGS_DEEP}",
+            "logcat -d -b all -v epoch -t ${LeapSpec.LOG_TAIL_DEEP} -s ${LeapSpec.LOG_TAGS_DEEP}",
             15_000,
         )
         return out
@@ -445,7 +464,7 @@ object LeapIo {
             cmd.add("-b")
             cmd.add("all")
             cmd.add("-v")
-            cmd.add("brief")
+            cmd.add("epoch")
             cmd.add("-t")
             cmd.add(tail.toString())
             tags.split(' ').filter { it.isNotBlank() }.forEach {

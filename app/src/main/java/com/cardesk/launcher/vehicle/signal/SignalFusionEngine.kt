@@ -37,6 +37,11 @@ enum class SignalKey(val staleMs: Long) {
     CHARGING(30_000L),
     GEAR(15_000L),
     SPEED_KMH(15_000L),
+    ;
+
+    /** UDS SOC 60s 低频采样单独给 90s 窗口；其它本地信号仍遵守字段 TTL。 */
+    fun staleMsFor(source: SignalOrigin): Long =
+        if (this == SOC_PERCENT && source == SignalOrigin.UDS_BMS) 90_000L else staleMs
 }
 
 /**
@@ -54,6 +59,30 @@ class SignalFusionEngine(
 ) {
     private val entries = HashMap<SignalKey, MutableMap<SignalOrigin, SignalValue<Any>>>()
 
+    // Only lock-free predicates here: never enter the session monitor from the engine.
+    private var cloudLease: java.util.function.BooleanSupplier? = null
+
+    @Synchronized
+    internal fun bindCloud(lease: java.util.function.BooleanSupplier): Boolean {
+        if (!lease.asBoolean) return false
+        expireCloud()
+        cloudLease = lease
+        return true
+    }
+
+    private fun expireCloud() {
+        if (cloudLease?.asBoolean == false) clearSource(SignalOrigin.CLOUD)
+    }
+
+    /** Display only. Never used by resolve(), automation or powertrain detection. */
+    @Synchronized
+    internal fun lastLocalDisplay(key: SignalKey, now: Long): Any? {
+        if (key !in setOf(SignalKey.GEAR, SignalKey.SOC_PERCENT, SignalKey.AVG_OIL_L100)) return null
+        return entries[key]?.values?.filter { it.source.isLocal &&
+            now - it.timestampMs in (key.staleMsFor(it.source) + 1)..300_000L
+        }?.maxByOrNull { it.timestampMs }?.value
+    }
+
     /** 写入一条观测值。返回是否被接受（非法值或同来源更旧的值返回 false）。 */
     @Synchronized
     fun <T> offer(key: SignalKey, value: T?, source: SignalOrigin, timestampMs: Long): Boolean {
@@ -70,11 +99,13 @@ class SignalFusionEngine(
     /** 仲裁某字段在 [nowMs] 时刻应输出的值。 */
     @Synchronized
     fun resolve(key: SignalKey, nowMs: Long): SignalValue<Any>? {
+        expireCloud()
         val map = entries[key] ?: return null
         val freshLocal = map.values.filter {
             it.source.isLocal &&
-                it.timestampMs <= nowMs + CLOCK_SKEW_TOLERANCE_MS &&
-                nowMs - it.timestampMs <= key.staleMs
+                // UDS is timestamped on this device, not an external clock.
+                it.timestampMs <= nowMs + (if (it.source == SignalOrigin.UDS_BMS) 0L else CLOCK_SKEW_TOLERANCE_MS) &&
+                nowMs - it.timestampMs <= key.staleMsFor(it.source)
         }
         if (freshLocal.isNotEmpty()) {
             return freshLocal.maxWithOrNull(
@@ -110,11 +141,15 @@ class SignalFusionEngine(
 
     @Synchronized
     fun clearSource(source: SignalOrigin) {
+        if (source == SignalOrigin.CLOUD) cloudLease = null
         for (m in entries.values) m.remove(source)
     }
 
     @Synchronized
-    fun resetAll() = entries.clear()
+    fun resetAll() {
+        entries.clear()
+        cloudLease = null
+    }
 
     /** 诊断摘要：列出每个字段当前仲裁结果、来源与数据年龄。 */
     @Synchronized
@@ -128,7 +163,7 @@ class SignalFusionEngine(
                 sb.append(key.name).append(": ").append(formatValue(resolved.value))
                     .append("  source=").append(resolved.source.label)
                     .append("  age=").append(resolved.ageMs(nowMs)).append("ms")
-                    .append("  staleMs=").append(key.staleMs).append('\n')
+                    .append("  staleMs=").append(if (resolved.source.isLocal) key.staleMsFor(resolved.source) else cloudMaxAgeMs).append('\n')
             }
         }
         return sb.toString()
@@ -152,7 +187,7 @@ class SignalFusionEngine(
                 SignalKey.SOC_PRECISE, SignalKey.AVG_KWH ->
                     (value as? Number)?.let { it.toDouble() in 0.0..100.0 } == true
                 SignalKey.RANGE_EV_KM, SignalKey.FUEL_RANGE_KM, SignalKey.COMBINED_RANGE_KM ->
-                    (value as? Number)?.let { it.toInt() in 0..1500 && it.toDouble() >= 0.0 } == true
+                    (value as? Number)?.let { it.toDouble() in 0.0..1500.0 } == true
                 SignalKey.SPEED_KMH ->
                     (value as? Number)?.let { it.toDouble() in 0.0..260.0 } == true
                 SignalKey.CHARGING -> value is Boolean

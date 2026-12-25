@@ -508,7 +508,7 @@ class QuickPanelView(
             QuickPanelStore.InfoSpec.TEMP_OUT -> String.format("%.0f", v.ambientTemp) to unit
             QuickPanelStore.InfoSpec.AQI -> (v.aqiIndoor?.toString() ?: "--") to unit
             QuickPanelStore.InfoSpec.GEAR -> v.gear to unit
-            QuickPanelStore.InfoSpec.SPEED -> v.speedKmh.toString() to unit
+            QuickPanelStore.InfoSpec.SPEED -> (v.speedKmh.takeIf { it >= 0 }?.toString() ?: "--") to unit
             QuickPanelStore.InfoSpec.VOLT -> (v.batteryVoltage?.let { String.format("%.1f", it) } ?: "--") to unit
             QuickPanelStore.InfoSpec.MAINT -> (v.maintenanceKm?.let { String.format("%,d", it) } ?: "--") to unit
         }

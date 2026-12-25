@@ -241,20 +241,29 @@ public final class EnergyCloud {
      * - 返回 null 表示未初始化 / 未登录 / 网络或服务端失败，调用方必须按「未知」处理，绝不能当纯电。
      */
     public static java.util.Map<String, Object> queryRawSignalMapForDetect() {
+        return queryRawSignalMapForDetect(last());
+    }
+
+    /** Bind the explicit request to the original session before reserving network work. */
+    public static java.util.Map<String, Object> queryRawSignalMapForDetect(Snap expected) {
         final long ticket;
-        synchronized (LOCK) { syncSession(); ticket = generation; }
+        synchronized (LOCK) {
+            syncSession();
+            if (expected == null || !expected.getAsBoolean()) return null;
+            ticket = generation;
+        }
         synchronized (FETCH_LOCK) {
             try {
                 final LmApi api;
                 synchronized (LOCK) {
-                    if (!valid(ticket) || appContext == null) return null;
+                    if (!valid(ticket) || !expected.getAsBoolean() || appContext == null) return null;
                     api = new LmApi(appContext);
                 }
                 if (!api.session().isLoggedIn()) return null;
                 JSONObject map = api.querySignalMap();
                 if (map == null || map.length() == 0) return null;
                 synchronized (LOCK) {
-                    if (!valid(ticket) || !api.session().isCurrent()) return null;
+                    if (!valid(ticket) || !expected.getAsBoolean() || !api.session().isCurrent()) return null;
                     noteRawMap(map);
                     return new java.util.LinkedHashMap<>(lastRawMap);
                 }
