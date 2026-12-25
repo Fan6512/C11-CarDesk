@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        保留系统根证书，并额外内置 DigiCert Global Root G2 / DigiCert Global Root CA。
+        车机系统常被裁剪 CA 列表，导致 *.leapmotor.cn 证书链（
+        Encryption Everywhere DV TLS CA - G2 -> DigiCert Global Root G2 -> DigiCert Global Root CA）
+        校验失败；内置这两张根证书作为额外信任锚，不改动系统证书库。
+        cleartextTrafficPermitted 与清单里的 usesCleartextTraffic 保持一致。
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/digicert_global_root_g2" />
+            <certificates src="@raw/digicert_global_root_ca" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
