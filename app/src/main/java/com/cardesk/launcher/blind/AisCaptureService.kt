@@ -16,6 +16,11 @@ import java.util.concurrent.TimeUnit
 /** Bound only by the private parked build. No ADB, permission acquisition or vehicle commands. */
 class AisCaptureService : Service() {
     private val main = Handler(Looper.getMainLooper())
+    // Android can recreate the Service in the same process before an old worker exits.
+    // Main-looper confinement makes registration and watchdog identity checks atomic.
+    private companion object {
+        var owner: Capture? = null
+    }
     private var current: Capture? = null
     private val endpoint = Messenger(Handler(Looper.getMainLooper()) { m ->
         if (m.sendingUid == Process.myUid() && m.replyTo != null) receive(m)
@@ -39,7 +44,7 @@ class AisCaptureService : Service() {
         if (m.what == START) {
             val memory = m.data.getParcelable<SharedMemory>("buffer") ?: return
             val until = m.data.getLong("deadline")
-            if (current != null || memory.size != AisFrames.BYTES ||
+            if (owner != null || memory.size != AisFrames.BYTES ||
                 m.data.getLong("visibility") != AisWire.BOTH ||
                 until - SystemClock.elapsedRealtime() !in 1L..AisWire.LIMIT ||
                 !File(noBackupFilesDir, "ais.pending").isFile) {
@@ -47,6 +52,7 @@ class AisCaptureService : Service() {
                 return
             }
             val capture = Capture(peer, memory, until)
+            owner = capture
             current = capture
             try {
                 peer.binder.linkToDeath(capture, 0)
@@ -54,6 +60,7 @@ class AisCaptureService : Service() {
                 Thread(capture, "ais839-read").start()
             } catch (_: Exception) {
                 memory.close()
+                owner = null
                 current = null
             }
             return
@@ -77,7 +84,7 @@ class AisCaptureService : Service() {
             stopped = true
             acks.offer(-1 to -1L)
             main.postDelayed({
-                if (current === this && Application.getProcessName() == "$packageName:ais839") {
+                if (owner === this && Application.getProcessName() == "$packageName:ais839") {
                     Process.killProcess(Process.myPid())
                 }
             }, AisWire.STOP_LIMIT)
@@ -134,13 +141,15 @@ class AisCaptureService : Service() {
                 if (handle != 0L) result = runCatching { LegacyAisNative.nativeClose(handle) }.getOrDefault(-1)
                 memory.close()
                 val clean = safe && result == 0
-                runCatching {
-                    send(AisWire.RELEASE, result)
-                    send(AisWire.FINISHED, if (clean) 1 else 0)
-                }
                 main.post {
+                    if (owner !== this) return@post
                     runCatching { peer.binder.unlinkToDeath(this, 0) }
-                    if (current === this) current = null
+                    current = null
+                    owner = null
+                    runCatching {
+                        send(AisWire.RELEASE, result)
+                        send(AisWire.FINISHED, if (clean) 1 else 0)
+                    }
                 }
             }
         }

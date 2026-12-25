@@ -1,6 +1,7 @@
 package com.cardesk.launcher.ui
 
 import android.content.Context
+import com.cardesk.launcher.blind.AisParkedPanel
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -37,7 +38,9 @@ internal class BlindSettingsPage(
     private val slider: (LinearLayout, String, Int, Int, Int, String, Int, () -> Unit, (Int) -> Unit) -> Unit,
     private val bottomReserve: Int,
     private val permissionCenter: () -> Unit,
+    private val parkedAccess: AisParkedPanel.Access? = null,
 ) {
+    private var parked: AisParkedPanel? = null
     private var modal: FrameLayout? = null
     private var edit: BlindPreviewEdit? = null
     private var activeDemo: BlindDemoTexture? = null
@@ -51,6 +54,7 @@ internal class BlindSettingsPage(
     private fun edit() = BlindPreviewEdit(read()) { prefs.setStringValue(Config.PREF_KEY, Config.encode(it)) }
 
     fun dispose() {
+        parked?.cancel()
         stopDemo()
         edit?.cancel()
         edit = null
@@ -115,7 +119,18 @@ internal class BlindSettingsPage(
         half(head, permission, 16, weight = 1.45f)
         add(state, head)
         val quick = row()
-        half(quick, action("启用补盲（未接通）"), height = scale(52))
+        val access = parkedAccess
+        val preview = if (access == null) action("启用补盲（未接通）") else action("驻车预览 15 秒") {
+            dispose()
+            val panel = AisParkedPanel(context, access) {
+                val old = parked
+                parked = null
+                if (old != null) root.removeView(old)
+            }
+            parked = panel
+            root.addView(panel, FrameLayout.LayoutParams(-1, -1))
+        }
+        half(quick, preview, height = scale(52))
         half(quick, action("雨夜配置") { showWindows(Config.Mode.RAIN, "雨夜窗口设置") }, 8, scale(52))
         half(quick, action("左右常显（未接通）"), 8, scale(52))
         half(quick, action("待机节能配置") { showVideo() }, 8, scale(52))

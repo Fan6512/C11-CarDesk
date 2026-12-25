@@ -15,7 +15,7 @@ import com.cardesk.launcher.vehicle.leap.LeapLink
 internal object AisParkedPreview {
     private const val VENDOR = "ca7816aa80efdf252baf8bbcddb0411d7297f03878afe6559acced8162b1738c"
     fun run(context: Context, confirmedC11: Boolean, lease: AisSession.Lease,
-            left: Surface, right: Surface, foreground: () -> Boolean): AisSession.End {
+            left: Surface, right: Surface, foreground: () -> Boolean, withdraw: () -> Unit): AisSession.End {
         val fp = Build.FINGERPRINT
         if (!confirmedC11 || !foreground() || left === right ||
             BlindSourcePlan.observeFirmware(Build.VERSION.SDK_INT, fp, Build.VERSION.INCREMENTAL,
@@ -34,7 +34,7 @@ internal object AisParkedPreview {
         if (!active()) return AisSession.End.BLOCKED
         val bitmap = Bitmap.createBitmap(AisFrames.WIDTH, AisFrames.HEIGHT, Bitmap.Config.ARGB_8888)
         try {
-            return AisRemote(context.applicationContext, lease).run(deadline, ::active) { camera, pixels ->
+            return AisRemote(context.applicationContext, lease).run(deadline, ::active, withdraw) { camera, pixels ->
                 bitmap.setPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
                 val target = if (camera == BlindSourcePlan.CAMERA_LEFT) left else right
                 val canvas = target.lockCanvas(null)

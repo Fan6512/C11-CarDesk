@@ -28,7 +28,7 @@ internal class AisRemote(private val context: Context, private val lease: AisSes
     }
 
     /** active and parkedAndClear must be thread-safe, bounded, and fail closed. */
-    fun run(deadline: Long, active: () -> Boolean, display: (Int, IntArray) -> Unit): AisSession.End {
+    fun run(deadline: Long, active: () -> Boolean, withdraw: () -> Unit, display: (Int, IntArray) -> Unit): AisSession.End {
         check(Looper.myLooper() != Looper.getMainLooper())
         val marker = File(context.noBackupFilesDir, "ais.pending")
         if (!active() || !marker.createNewFile()) return AisSession.End.BLOCKED
@@ -66,8 +66,10 @@ internal class AisRemote(private val context: Context, private val lease: AisSes
                 fun valid() = !stopped.get() && !disconnected.get() &&
                     SystemClock.elapsedRealtime() < deadline && active() && lease.parkedAndClear()
                 fun stop() {
-                    if (stopped.compareAndSet(false, true))
+                    if (stopped.compareAndSet(false, true)) {
+                        runCatching { withdraw() }
                         runCatching { send(AisWire.STOP) }.onFailure { disconnected.set(true) }
+                    }
                 }
                 sendStop = ::stop
                 val buffer = SharedMemory.create("C11-AIS", AisFrames.BYTES)
