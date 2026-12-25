@@ -63,6 +63,7 @@
   - [`03-环境搭建与构建指南.md`](./docs/03-环境搭建与构建指南.md)：本机环境缺口（JDK 17、SDK Platform 30）、构建命令、签名与许可红线。
   - [`04-通用多地图内嵌与触摸方案.md`](./docs/04-通用多地图内嵌与触摸方案.md)：高德/百度/腾讯识别规则、VirtualDisplay 通用承载、无白名单三级触摸转发与焦点保护。
   - [`05-权限自查与授予设计.md`](./docs/05-权限自查与授予设计.md)：启动权限双层自查（grant + AppOps）、单 APK 无线 ADB 自动开通与有界一次 USB 授权框、shell 批量授权与系统弹窗/设置页兜底。
+  - [`06-乐盯补盲助手解析与车机桌面集成方案.md`](./docs/06-乐盯补盲助手解析与车机桌面集成方案.md)：第三方「乐盯补盲助手 0.84-MOD92」反编译解析（环影缓冲只读 / 原厂推流旁路 / 鱼眼去畸变模型 / 打灯补盲联动）与桌面分阶段集成方案；M1 纯逻辑层已落地在 `blind/` 包（`BlindProtocol`、`BlindSourcePlan`、`BlindSpotPolicy`、`FisheyeProjection`）。
 - 参考资料（`reference/`）：飞屏默认 `MultipleScreen.json`、4 套内置 `.cpdash.json` 主题样例、原始 APK 哈希与只读路径索引。
 - 脚本（`scripts/`）：`check-env.ps1` 环境自检、`build-debug.ps1` 构建、`device-survey.ps1` 车机只读信息采集。
 - 上游原始 README 完整保留于 [`docs/upstream/README-CarDesk-v2.0.92.md`](./docs/upstream/README-CarDesk-v2.0.92.md)。

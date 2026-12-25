@@ -53,6 +53,7 @@ jobs:
             --tests "com.cardesk.launcher.vehicle.powertrain.*" \
             --tests "com.cardesk.launcher.vehicle.signal.*" \
             --tests "com.cardesk.launcher.core.perm.*" \
+            --tests "com.cardesk.launcher.blind.*" \
             --tests "com.cardesk.launcher.core.log.LogAnalyzerTest"
 
       - name: Run broad unit tests
