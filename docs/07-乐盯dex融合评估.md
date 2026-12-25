@@ -131,3 +131,34 @@ smali/baksmali 及依赖 jar 自动下载到 `tools/smali-lib/`（已 gitignore�
    建议卸载独立版。
 7. **`assets/blind/leding.apk` 仍随包**（3.5 MB）：既作融合输入也保留旧路线回滚能力；
    确认融合稳定后可在后续提交里从打包排除。
+
+## 7. 验证记录
+
+### 7.1 本地冒烟（无 JDK17 / 平台 30，用合成 APK 代替 CarDesk）
+- 用 build-tools 的 `aapt2` 合成一个 `com.cardesk.launcher` 最小 APK（含图标/样式/xml 资源，
+  并故意加占位资源让 `blind_assistant_icon` 的 ID 偏移到 `0x7f010001`），再用
+  `scripts/fuse-blind-dex.py` 走完整链路：
+  - 补丁统计：字符串替换 29 处、R 字段 3 个、改动文件 16 个、两个方法置空；
+  - 输出 APK `apksigner verify` 通过；baksmali 复查：R 字段已改为 `0x7f010001`，
+    `BuildConfig.APPLICATION_ID = com.cardesk.launcher`，`required()` 为恒 false，
+    `AssistantUpdate.start()` 为空实现，authority/组件名替换正确，旧身份串无残留。
+
+### 7.2 GitHub Actions（run 51718523313，commit `5785af3`，PR #4）
+- `Run pure JVM unit tests` ✅（含新增 `BlindAssistantPolicyTest` 融合授权用例）
+- `Assemble debug APK` ✅（新增清单/资源通过 manifest merger 与 aapt2 链接）
+- `Fuse Leding blind-assistant dex into debug APK` ✅
+- 产物 artifact：
+  - `C11EVDesk-debug-apk`：8.05 MB（普通包，未变）
+  - `C11EVDesk-debug-blindfused-apk`：9.71 MB（融合包）
+- 下载融合包复核：
+  - 包名 `com.cardesk.launcher`（versionCode 4478 / 2.0.92），唯一 `launchable-activity`
+    仍是 `com.cardesk.launcher.MainActivity`（乐盯 MainActivity 不再出现在桌面图标）；
+  - CarDesk 原有 16 个 dex（`classes.dex` ~ `classes16.dex`），乐盯补丁 dex 注入为
+    `classes17.dex`（2,035,436 字节）；
+  - 资源 ID：`drawable/blind_assistant_icon = 0x7f010002`、`style/AssistantDark = 0x7f050001`、
+    `style/AssistantLight = 0x7f050002`，与 `classes17.dex` 里 `R$drawable` / `R$style`
+    字段值逐一吻合；
+  - 合并清单里 provider authority 为 `com.cardesk.launcher.blind.hd-control-surface` /
+    `.blind.camera-lease` / `.blind.c23-diagnostics`，`<queries>` 与 `uses-library android.car` 已合入；
+  - `apksigner verify`：v2/v3 签名校验通过。
+- 仍需实车确认项见第 6 节。
