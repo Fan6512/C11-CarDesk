@@ -31,7 +31,14 @@ public final class EnergyCloud {
     private static final long INTERVAL_MS = 30_000L;
 
     /** 一次采集的结果。数值为 -1 表示没取到（不是 0）。 */
-    public static final class Snap {
+    public static final class Snap implements java.util.function.BooleanSupplier {
+        // A retained snapshot doubles as a lock-free session lease for consumers.
+        // For atomic publication, check under LmSession.class after network I/O.
+        private final Object owner = LmSession.epoch();
+        @Override public boolean getAsBoolean() {
+            return loggedIn && owner == LmSession.epoch();
+        }
+
         public int soc = -1;          // 电量 %（1204）
         public float socPrecise = -1; // 高精电量（100003）
         public int fuel = -1;         // 油量 %（3235）
@@ -52,16 +59,21 @@ public final class EnergyCloud {
     }
 
     private static final Handler UI = new Handler(Looper.getMainLooper());
-    private static final Object LOCK = new Object();
+    // Single state monitor, shared with LmSession. Network lock order is FETCH_LOCK -> LOCK;
+    // no caller may acquire FETCH_LOCK while holding LOCK.
+    private static final Object LOCK = LmSession.class;
+    private static long generation;
+    private static String sessionIdentity = "";
+    private static Thread once;
     /** 串行化云端 HTTP 拉取，避免 30s 轮询与用户点「云端辅助识别」并发打网关触发风控。 */
-    private static final Object FETCH_LOCK = new Object();
+    static final Object FETCH_LOCK = new Object();
 
     private static volatile Snap last = new Snap();
     /** 最近一次成功拉取的原始 signalMap（键是信号 ID 字符串，未做任何反推加工）。 */
     private static volatile java.util.Map<String, Object> lastRawMap = new java.util.LinkedHashMap<>();
     private static volatile long lastRawMapAtMs = 0L;
     private static volatile boolean running = false;
-    private static volatile boolean foreground = false;
+
     private static Thread worker;
     private static Listener listener;
     private static Context appContext;
@@ -78,6 +90,7 @@ public final class EnergyCloud {
     private static volatile boolean wantBall = false;
 
     private static final String PREF = "vehicle-cache";
+    private static final String K_SESSION = "sessionId";
     private static final String K_SOC = "soc";
     private static final String K_FUEL = "fuel";
     private static final String K_FUEL_KM = "fuelKm";
@@ -88,31 +101,54 @@ public final class EnergyCloud {
      */
     public static void attach(Context c) {
         if (c == null) return;
-        appContext = c.getApplicationContext();
-        if (cache != null) return;
-        try {
-            cache = appContext.getSharedPreferences(PREF, Context.MODE_PRIVATE);
-        } catch (Exception e) {
-            return;
+        synchronized (LOCK) {
+            appContext = c.getApplicationContext();
+            if (cache != null) return;
+            try {
+                cache = appContext.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+            } catch (Exception e) {
+                return;
+            }
+            syncSession();
         }
+    }
+
+    /** LOCK protects both credential identity and every persisted/readable cache publication. */
+    private static void syncSession() {
+        if (appContext == null) return;
+        LmSession session = LmSession.load(appContext);
+        if (session.identity().equals(sessionIdentity)) return;
+        sessionIdentity = session.identity();
+        generation++;
+        if (once != null) { once.interrupt(); once = null; }
+        lastRawMap = new java.util.LinkedHashMap<>();
+        lastRawMapAtMs = 0L;
         Snap s = new Snap();
-        s.soc = cache.getInt(K_SOC, -1);
-        s.fuel = cache.getInt(K_FUEL, -1);
-        s.fuelKm = cache.getInt(K_FUEL_KM, -1);
-        s.ts = cache.getLong(K_TS, 0);
-        s.loggedIn = LmSession.load(appContext).isLoggedIn();
-        s.hasData = s.soc >= 0 || s.fuel >= 0;
-        s.stale = true;
+        s.loggedIn = session.isLoggedIn();
+        s.vin = session.vin;
+        if (cache != null && s.loggedIn && sessionIdentity.equals(cache.getString(K_SESSION, ""))) {
+            applyCache(s);
+            s.ts = cache.getLong(K_TS, 0L);
+        } else if (cache != null) {
+            cache.edit().clear().apply();
+        }
         s.note = s.hasData ? "上次读数" : (s.loggedIn ? "等待首次同步" : "未登录零跑账号");
         last = s;
+        // Invalidate rather than joining a network thread on the UI thread.
+        if (worker != null) { worker.interrupt(); worker = null; }
+        running = false;
+        apply(false);
     }
 
     public static Snap last() {
-        return last;
+        synchronized (LOCK) {
+            syncSession();
+            return last;
+        }
     }
 
     public static void setListener(Listener l) {
-        listener = l;
+        synchronized (LOCK) { listener = l; }
     }
 
     public static boolean isLoggedIn() {
@@ -124,8 +160,7 @@ public final class EnergyCloud {
      * 重复调用是安全的（已在跑就只补一次立即刷新）。
      */
     public static void start() {
-        wantActivity = true;
-        apply(true);
+        synchronized (LOCK) { syncSession(); wantActivity = true; apply(true); }
     }
 
     /**
@@ -133,8 +168,7 @@ public final class EnergyCloud {
      * {@link #apply} 统一裁决，不是由调用方一句话决定。
      */
     public static void stop() {
-        wantActivity = false;
-        apply(false);
+        synchronized (LOCK) { syncSession(); wantActivity = false; apply(false); }
     }
 
     /**
@@ -144,14 +178,12 @@ public final class EnergyCloud {
      * 幂等，可以随便重复调；不会补拉，避免球每次重绘都打一次接口。
      */
     public static void pin() {
-        wantBall = true;
-        apply(false);
+        synchronized (LOCK) { syncSession(); wantBall = true; apply(false); }
     }
 
     /** 悬浮球不再是「车辆电量」时调用。没人要就真停。 */
     public static void unpin() {
-        wantBall = false;
-        apply(false);
+        synchronized (LOCK) { syncSession(); wantBall = false; apply(false); }
     }
 
     /**
@@ -163,17 +195,20 @@ public final class EnergyCloud {
         boolean want = wantActivity || wantBall;
         synchronized (LOCK) {
             if (want) {
-                foreground = true;
                 if (running) {
                     if (pokeNow) poke();
                     return;
                 }
                 running = true;
-                worker = new Thread(EnergyCloud::loop, "vehicle-cloud");
+                generation++;
+                if (once != null) { once.interrupt(); once = null; }
+                final long ticket = generation;
+                worker = new Thread(() -> loop(ticket), "vehicle-cloud");
                 worker.setDaemon(true);
                 worker.start();
             } else {
-                foreground = false;
+                if (running || once != null) generation++;
+                if (once != null) { once.interrupt(); once = null; }
                 running = false;
                 if (worker != null) {
                     worker.interrupt();
@@ -185,18 +220,17 @@ public final class EnergyCloud {
 
     /** 打断休眠，立刻进入下一轮（登录成功后、点「立即刷新」时用）。 */
     public static void poke() {
-        Thread t = worker;
-        if (t != null) t.interrupt();
+        synchronized (LOCK) { if (worker != null) worker.interrupt(); }
     }
 
     /** 最近一次成功拉取的原始 signalMap 快照（不可变副本）。 */
     public static java.util.Map<String, Object> rawSignalMap() {
-        return new java.util.LinkedHashMap<>(lastRawMap);
+        synchronized (LOCK) { syncSession(); return new java.util.LinkedHashMap<>(lastRawMap); }
     }
 
     /** 原始 signalMap 最近一次成功拉取的时间戳（0 表示还没拉到过）。 */
     public static long rawSignalMapAtMs() {
-        return lastRawMapAtMs;
+        synchronized (LOCK) { syncSession(); return lastRawMapAtMs; }
     }
 
     /**
@@ -207,15 +241,23 @@ public final class EnergyCloud {
      * - 返回 null 表示未初始化 / 未登录 / 网络或服务端失败，调用方必须按「未知」处理，绝不能当纯电。
      */
     public static java.util.Map<String, Object> queryRawSignalMapForDetect() {
+        final long ticket;
+        synchronized (LOCK) { syncSession(); ticket = generation; }
         synchronized (FETCH_LOCK) {
-            if (appContext == null) return null;
             try {
-                LmApi api = new LmApi(appContext);
+                final LmApi api;
+                synchronized (LOCK) {
+                    if (!valid(ticket) || appContext == null) return null;
+                    api = new LmApi(appContext);
+                }
                 if (!api.session().isLoggedIn()) return null;
                 JSONObject map = api.querySignalMap();
                 if (map == null || map.length() == 0) return null;
-                noteRawMap(map);
-                return rawSignalMap();
+                synchronized (LOCK) {
+                    if (!valid(ticket) || !api.session().isCurrent()) return null;
+                    noteRawMap(map);
+                    return new java.util.LinkedHashMap<>(lastRawMap);
+                }
             } catch (Throwable t) {
                 Logger.warn("EnergyCloud", "云端辅助判型拉取失败: " + t.getMessage());
                 return null;
@@ -238,42 +280,54 @@ public final class EnergyCloud {
 
     /** 手动刷新（已在轮询就打断，没在轮询就临时拉一次）。 */
     public static void refreshNow() {
-        if (running) {
-            poke();
-        } else {
-            new Thread(new Runnable() {
-                @Override public void run() {
-                    Snap s = fetch();
-                    last = s;
-                    deliver(s);
-                }
-            }, "vehicle-once").start();
+        refreshForSession(null);
+    }
+
+    /** UI delivery of explicit login: reject a superseded session before scheduling work. */
+    static boolean refreshForSession(LmSession expected) {
+        synchronized (LOCK) {
+            if (expected != null && !expected.isCurrentIdentity()) return false;
+            syncSession();
+            if (running) {
+                poke();
+            } else if (once == null) {
+                final long ticket = ++generation;
+                once = new Thread(() -> {
+                    try { fetch(ticket); }
+                    finally {
+                        synchronized (LOCK) {
+                            if (once == Thread.currentThread()) once = null;
+                        }
+                    }
+                }, "vehicle-once");
+                once.setDaemon(true);
+                once.start();
+            }
+            return true;
         }
     }
 
-    private static void loop() {
-        while (running) {
+    private static boolean valid(long ticket) {
+        syncSession();
+        return ticket == generation;
+    }
+
+    private static void loop(long ticket) {
+        while (true) {
+            synchronized (LOCK) {
+                if (!valid(ticket) || !running || worker != Thread.currentThread()) break;
+            }
             long t0 = System.currentTimeMillis();
             try {
-                Snap s = fetch();
-                if (!foreground) break;      // 拉取期间被切到后台：结果照样用，但不再循环
-                last = s;
-                deliver(s);
+                fetch(ticket);
             } catch (Throwable t) {
-                Logger.warn("EnergyCloud", "拉取异常: " + t.getMessage());
+                Logger.warn("EnergyCloud", "拉取异常");
             }
-            long spent = System.currentTimeMillis() - t0;
-            long sleep = INTERVAL_MS - spent;
-            if (sleep < 1000) sleep = 1000;
-            try {
-                Thread.sleep(sleep);
-            } catch (InterruptedException e) {
-                // poke() 或 stop()：stop 直接退出，poke 立刻重来一轮
-                if (!running) break;
-            }
+            long sleep = Math.max(1000, INTERVAL_MS - (System.currentTimeMillis() - t0));
+            try { Thread.sleep(sleep); }
+            catch (InterruptedException ignored) { /* poke or invalidated generation */ }
         }
         synchronized (LOCK) {
-            // 只有自己还是"当前线程"时才清，避免 stop→start 快速切换时把新线程的标记抹掉
             if (worker == Thread.currentThread()) {
                 running = false;
                 worker = null;
@@ -281,13 +335,19 @@ public final class EnergyCloud {
         }
     }
 
-    private static Snap fetch() {
+    private static void fetch(long ticket) {
         synchronized (FETCH_LOCK) {
-            return fetchLocked();
+            synchronized (LOCK) { if (!valid(ticket)) return; }
+            Snap s = fetchLocked(ticket);
+            synchronized (LOCK) {
+                if (!valid(ticket)) return;
+                last = s;
+                deliver(s, ticket);
+            }
         }
     }
 
-    private static Snap fetchLocked() {
+    private static Snap fetchLocked(long ticket) {
         Snap s = new Snap();
         s.ts = System.currentTimeMillis();
         if (appContext == null) {
@@ -297,7 +357,10 @@ public final class EnergyCloud {
 
         LmApi api;
         try {
-            api = new LmApi(appContext);
+            synchronized (LOCK) {
+                if (!valid(ticket)) return s;
+                api = new LmApi(appContext);
+            }
         } catch (Throwable t) {
             s.note = "初始化失败: " + t.getMessage();
             return s;
@@ -308,28 +371,32 @@ public final class EnergyCloud {
         s.vin = session.vin;
         if (!s.loggedIn) {
             s.note = "未登录零跑账号";
-            applyCache(s);
             return s;
         }
 
         try {
             JSONObject map = api.querySignalMap();
+            s.vin = session.vin;
             parse(s, map);
             s.hasData = s.soc >= 0 || s.fuel >= 0 || s.fuelKm >= 0;
             if (!s.hasData) {
                 s.note = "服务端未返回电量/油量信号（signalMap 共 "
                         + map.length() + " 项）";
                 Logger.warn("EnergyCloud", s.note);
-                applyCache(s);
+                synchronized (LOCK) { if (valid(ticket)) applyCache(s); }
             } else {
                 // 只有解析出可用信号时才刷新原始 signalMap 快照，避免空/无效 map 被当成「新鲜云端值」。
-                noteRawMap(map);
-                save(s);
+                synchronized (LOCK) {
+                    if (valid(ticket) && session.isCurrent()) {
+                        noteRawMap(map);
+                        save(s);
+                    }
+                }
             }
         } catch (Exception e) {
             s.note = e.getMessage() == null ? "拉取失败" : e.getMessage();
             Logger.warn("EnergyCloud", "拉取失败: " + s.note);
-            applyCache(s);
+            synchronized (LOCK) { if (valid(ticket)) applyCache(s); }
         }
         return s;
     }
@@ -423,6 +490,7 @@ public final class EnergyCloud {
         if (cache == null) return;
         try {
             SharedPreferences.Editor e = cache.edit();
+            e.putString(K_SESSION, sessionIdentity);
             if (s.soc >= 0) e.putInt(K_SOC, s.soc);
             if (s.fuel >= 0) e.putInt(K_FUEL, s.fuel);
             if (s.fuelKm >= 0) e.putInt(K_FUEL_KM, s.fuelKm);
@@ -431,11 +499,15 @@ public final class EnergyCloud {
         } catch (Exception ignored) {}
     }
 
-    private static void deliver(final Snap s) {
+    private static void deliver(final Snap s, final long ticket) {
         final Listener l = listener;
         if (l == null) return;
         UI.post(new Runnable() {
             @Override public void run() {
+                synchronized (LOCK) {
+                    if (!valid(ticket) || listener != l || last != s) return;
+                }
+                // Invoke external callbacks outside the state monitor after the delivery fence.
                 try { l.onSnap(s); } catch (Exception ignored) {}
             }
         });

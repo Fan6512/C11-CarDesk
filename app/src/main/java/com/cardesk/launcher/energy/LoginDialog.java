@@ -108,10 +108,13 @@ public final class LoginDialog {
     private static void confirmLogout(final Context ctx, final LmSession session) {
         new AlertDialog.Builder(ctx)
                 .setTitle("退出登录")
-                .setMessage("退出后顶栏的电量与油量会停在最后一次读数，直到重新登录。")
+                .setMessage("退出后清除云端车辆读数，顶栏仍可使用有效本地读数。")
                 .setPositiveButton("退出", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
-                        session.clearAuth();
+                        if (!session.clearAuth()) {
+                            Toast.makeText(ctx, "登录状态已变化，请重新核对", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
                         EnergyCloud.refreshNow();
                         Toast.makeText(ctx, "已退出登录", Toast.LENGTH_SHORT).show();
                     }
@@ -304,9 +307,13 @@ public final class LoginDialog {
                 UI.post(new Runnable() {
                     @Override public void run() {
                         if (msg == null) {
+                            if (!EnergyCloud.refreshForSession(api.session())) {
+                                status.setTextColor(0xFFD14343);
+                                status.setText("登录会话已变化，请重新核对");
+                                return;
+                            }
                             try { dlg.dismiss(); } catch (Exception ignored) {}
                             Toast.makeText(ctx, "登录成功", Toast.LENGTH_SHORT).show();
-                            EnergyCloud.refreshNow();
                         } else {
                             status.setTextColor(0xFFD14343);
                             status.setText(msg);
