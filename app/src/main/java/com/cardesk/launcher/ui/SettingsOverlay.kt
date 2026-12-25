@@ -7038,57 +7038,81 @@ class SettingsOverlay(
      */
     private fun pageBlind() {
         val blind = com.cardesk.launcher.blind.BlindAssistant
+        val fused = blind.isFused(context)
         val status = blind.status(context)
         val bundled = blind.hasBundledApk(context)
-        // 打开本页时若还没装/版本旧（例如首启时静默通道尚未就绪）→ 后台补跑一次自动准备
-        if (bundled && com.cardesk.launcher.blind.BlindAssistantPolicy.needsInstall(status.installed, status.versionCode)) {
+        // 打开本页时后台补跑一次自动准备：
+        // - 普通包：没装/版本旧（例如首启时静默通道尚未就绪）→ 补静默安装 + 代授权；
+        // - 融合包：不需要安装，只在有 shell 通道时补授一次本应用权限。
+        if (fused) {
+            blind.ensureProvisionedAsync(context, "blind-page")
+        } else if (bundled && com.cardesk.launcher.blind.BlindAssistantPolicy.needsInstall(status.installed, status.versionCode)) {
             blind.ensureProvisionedAsync(context, "blind-page")
         }
 
         section("乐盯补盲助手")
-        kvRow("安装状态", status.summary, ok = status.installed)
-        kvRow(
-            "版本号",
-            if (status.installed) "${status.versionName.ifEmpty { "?" }}（${status.versionCode}）" else "—",
-            ok = status.installed,
-        )
-        kvRow("内置安装包", if (bundled) "已内置 · ${blind.BUNDLED_LABEL}" else "未内置", ok = bundled)
-        actionPair(
-            "打开乐盯补盲助手",
-            "安装 / 更新",
-            leftPrimary = true,
-            onLeft = {
+        if (fused) {
+            // dex 融合包：乐盯代码已在本 APK 内，不再有「安装状态 / 版本号 / 安装更新」
+            kvRow("接入方式", "已内置（dex 融合，随桌面同包运行）", ok = true)
+            actionButton("打开乐盯补盲助手", primary = true, full = true) {
                 val opened = blind.open(context)
-                blindActionText = if (opened) "已打开乐盯补盲助手" else "打开失败：请先安装乐盯补盲助手"
+                blindActionText = if (opened) "已打开乐盯补盲助手" else "打开失败：内置乐盯模块不可用（请使用融合包）"
                 Logx.event(
                     LogTags.CAM360,
                     "盲区补盲：打开乐盯补盲助手",
                     "opened" to opened,
-                    "installed" to status.installed,
+                    "fused" to true,
                 )
                 if (!opened) {
-                    Toast.makeText(context, "请先点「安装 / 更新」装上乐盯补盲助手", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "内置乐盯模块未能启动，请确认安装的是 dex 融合包", Toast.LENGTH_SHORT).show()
                 }
                 select(selectedKey)
-            },
-            onRight = {
-                if (!bundled) {
-                    Toast.makeText(context, "当前桌面包里没有内置乐盯安装包", Toast.LENGTH_SHORT).show()
-                    return@actionPair
-                }
-                blindActionText = "正在安装乐盯补盲助手…"
-                select(selectedKey)
-                Thread({
-                    val msg = blind.describeInstallResult(blind.installBundled(context.applicationContext))
-                    Logx.i(LogTags.CAM360, "盲区补盲：安装乐盯补盲助手", "result" to msg)
-                    post {
-                        blindActionText = msg
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        if (selectedKey == "blind") select("blind")
+            }
+        } else {
+            kvRow("安装状态", status.summary, ok = status.installed)
+            kvRow(
+                "版本号",
+                if (status.installed) "${status.versionName.ifEmpty { "?" }}（${status.versionCode}）" else "—",
+                ok = status.installed,
+            )
+            kvRow("内置安装包", if (bundled) "已内置 · ${blind.BUNDLED_LABEL}" else "未内置", ok = bundled)
+            actionPair(
+                "打开乐盯补盲助手",
+                "安装 / 更新",
+                leftPrimary = true,
+                onLeft = {
+                    val opened = blind.open(context)
+                    blindActionText = if (opened) "已打开乐盯补盲助手" else "打开失败：请先安装乐盯补盲助手"
+                    Logx.event(
+                        LogTags.CAM360,
+                        "盲区补盲：打开乐盯补盲助手",
+                        "opened" to opened,
+                        "installed" to status.installed,
+                    )
+                    if (!opened) {
+                        Toast.makeText(context, "请先点「安装 / 更新」装上乐盯补盲助手", Toast.LENGTH_SHORT).show()
                     }
-                }, "blind-install").apply { isDaemon = true }.start()
-            },
-        )
+                    select(selectedKey)
+                },
+                onRight = {
+                    if (!bundled) {
+                        Toast.makeText(context, "当前桌面包里没有内置乐盯安装包", Toast.LENGTH_SHORT).show()
+                        return@actionPair
+                    }
+                    blindActionText = "正在安装乐盯补盲助手…"
+                    select(selectedKey)
+                    Thread({
+                        val msg = blind.describeInstallResult(blind.installBundled(context.applicationContext))
+                        Logx.i(LogTags.CAM360, "盲区补盲：安装乐盯补盲助手", "result" to msg)
+                        post {
+                            blindActionText = msg
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            if (selectedKey == "blind") select("blind")
+                        }
+                    }, "blind-install").apply { isDaemon = true }.start()
+                },
+            )
+        }
         if (blindActionText.isNotEmpty()) {
             val bad = blindActionText.contains("失败") || blindActionText.contains("不可用") ||
                 blindActionText.contains("未跑完") || blindActionText.contains("未完成")
@@ -7096,21 +7120,28 @@ class SettingsOverlay(
         }
 
         section("权限与授权")
+        val a11yComponent = if (fused) {
+            com.cardesk.launcher.blind.BlindAssistantPolicy.a11yComponent(context.packageName)
+        } else {
+            com.cardesk.launcher.blind.BlindAssistantPolicy.A11Y_COMPONENT
+        }
         val a11yOn = runCatching {
             val cur = android.provider.Settings.Secure.getString(
                 context.contentResolver,
                 android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
             )
-            com.cardesk.launcher.blind.BlindAssistantPolicy.isA11yEnabled(cur)
+            com.cardesk.launcher.blind.BlindAssistantPolicy.isA11yEnabled(cur, a11yComponent)
         }.getOrDefault(false)
         kvRow("无障碍服务", if (a11yOn) "已开启" else "未开启", ok = a11yOn)
-        kvRow("内置版本", "${com.cardesk.launcher.blind.BlindAssistantPolicy.BUNDLED_VERSION_NAME}（${com.cardesk.launcher.blind.BlindAssistantPolicy.BUNDLED_VERSION_CODE}）", ok = true)
+        if (!fused) {
+            kvRow("内置版本", "${com.cardesk.launcher.blind.BlindAssistantPolicy.BUNDLED_VERSION_NAME}（${com.cardesk.launcher.blind.BlindAssistantPolicy.BUNDLED_VERSION_CODE}）", ok = true)
+        }
         actionButton("一键授权乐盯补盲助手", primary = true, full = true) {
-            blindActionText = "正在通过静默通道代授权…"
+            blindActionText = if (fused) "正在通过静默通道授权本应用…" else "正在通过静默通道代授权…"
             select(selectedKey)
             Thread({
                 val r = blind.grantPermissions(context.applicationContext)
-                Logx.i(LogTags.CAM360, "盲区补盲：设置页代授权", "ok" to r.ok)
+                Logx.i(LogTags.CAM360, "盲区补盲：设置页代授权", "ok" to r.ok, "fused" to fused)
                 post {
                     blindActionText = r.message
                     Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
@@ -7118,11 +7149,18 @@ class SettingsOverlay(
                 }
             }, "blind-grant").apply { isDaemon = true }.start()
         }
-        noteRaw(
-            "Android 不支持应用之间直接共享权限，桌面用自己的静默通道（已连 ADB / 权限底座）替乐盯授予：" +
-                "悬浮窗、写安全设置、无障碍、VPN、车控权限。",
-        )
-        noteRaw("内置 APK 随桌面附带：首次启动会自动静默安装/更新并代授一次，不弹系统安装器；只有静默通道不可用时手动点「安装 / 更新」才回退系统安装器。")
+        if (fused) {
+            noteRaw(
+                "乐盯已融合进桌面自身：所需权限直接授予本应用（仍由桌面的静默通道执行），" +
+                    "不再需要跨包代授；无障碍服务组件名随本应用包名。",
+            )
+        } else {
+            noteRaw(
+                "Android 不支持应用之间直接共享权限，桌面用自己的静默通道（已连 ADB / 权限底座）替乐盯授予：" +
+                    "悬浮窗、写安全设置、无障碍、VPN、车控权限。",
+            )
+            noteRaw("内置 APK 随桌面附带：首次启动会自动静默安装/更新并代授一次，不弹系统安装器；只有静默通道不可用时手动点「安装 / 更新」才回退系统安装器。")
+        }
 
         val plan = com.cardesk.launcher.blind.BlindSourcePlan.resolve(
             com.cardesk.launcher.blind.BlindSourcePlan.DeviceInfo(
@@ -7152,11 +7190,19 @@ class SettingsOverlay(
         if (plan.reason.isNotEmpty()) noteRaw(plan.reason)
 
         section("使用说明")
-        noteRaw(
-            "乐盯补盲助手为车友公开分享的独立应用，桌面直接复用：随包附带安装包，一键安装并打开；" +
-                "转向灯联动、鱼眼矫正、窗口位置等参数在乐盯主页内设置。",
-        )
-        noteRaw("首次使用需在乐盯内完成悬浮窗、无线 ADB 等授权；内置版本更新后点「安装 / 更新」覆盖安装即可。")
+        if (fused) {
+            noteRaw(
+                "乐盯补盲助手已以 dex 融合方式内置在本桌面内：不再单独安装、桌面不会多出应用图标，" +
+                    "点上方「打开乐盯补盲助手」即可进入；转向灯联动、鱼眼矫正、窗口位置等参数在乐盯主页内设置。",
+            )
+            noteRaw("如车机上仍装有独立版乐盯补盲助手，建议卸载，避免与内置模块同时抢环影/相机取流。")
+        } else {
+            noteRaw(
+                "乐盯补盲助手为车友公开分享的独立应用，桌面直接复用：随包附带安装包，一键安装并打开；" +
+                    "转向灯联动、鱼眼矫正、窗口位置等参数在乐盯主页内设置。",
+            )
+            noteRaw("首次使用需在乐盯内完成悬浮窗、无线 ADB 等授权；内置版本更新后点「安装 / 更新」覆盖安装即可。")
+        }
     }
 
     private fun blindBackendLabel(backend: com.cardesk.launcher.blind.BlindSourcePlan.Backend): String =

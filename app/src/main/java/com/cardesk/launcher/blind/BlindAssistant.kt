@@ -86,6 +86,21 @@ object BlindAssistant {
         runCatching { context.assets.open(ASSET_PATH).use { true } }.getOrDefault(false)
 
     /**
+     * 当前运行的是否是 **dex 融合包**（乐盯的类已作为 classesN.dex 打进本 APK）。
+     *
+     * 判定方式：本应用的 ClassLoader 能否找到乐盯入口类
+     * （`com.leaplay.blindassistant.MainActivity`，融合脚本注入；普通包没有）。
+     */
+    fun isFused(context: Context): Boolean = runCatching {
+        Class.forName(MAIN_ACTIVITY, false, BlindAssistant::class.java.classLoader) != null
+    }.getOrDefault(false)
+
+    /** dex 融合包里的乐盯入口 Intent：组件属于桌面自身包名，类名保持乐盯原类名。 */
+    fun fusedLaunchIntent(context: Context): Intent =
+        Intent().setClassName(context.packageName, MAIN_ACTIVITY)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    /**
      * 构造启动乐盯的 Intent。
      *
      * 优先用 `getLaunchIntentForPackage`（对方以后改入口名也能找到）；查不到时
@@ -93,6 +108,7 @@ object BlindAssistant {
      * Intent（由调用方决定是否提示先安装）。
      */
     fun launchIntent(context: Context): Intent {
+        if (isFused(context)) return fusedLaunchIntent(context)
         val launch = runCatching {
             context.packageManager.getLaunchIntentForPackage(PACKAGE)
         }.getOrNull()
@@ -186,15 +202,23 @@ object BlindAssistant {
         if (!shellAvailable()) {
             return GrantResult(false, "静默通道不可用（未连 ADB 且权限底座离线），可在乐盯内按提示手动授权")
         }
-        val script = BlindAssistantPolicy.buildGrantScript(PACKAGE)
+        val fused = isFused(app)
+        // dex 融合版：乐盯代码已在本 APK 内，权限直接授给桌面自身（组件也归桌面包名）
+        val target = BlindAssistantPolicy.grantTarget(app.packageName, fused)
+        val a11y = BlindAssistantPolicy.a11yComponent(target)
+        val script = BlindAssistantPolicy.buildGrantScript(target, a11y)
         val out = runCatching { LeapShell.run(script, 30_000) }.getOrDefault("")
         val ok = BlindAssistantPolicy.isScriptDone(out)
-        Logx.i(LogTags.CAM360, "盲区补盲：代授权乐盯", "ok" to ok, "out" to out.takeLast(120))
+        Logx.i(LogTags.CAM360, "盲区补盲：代授权乐盯", "ok" to ok, "fused" to fused, "target" to target, "out" to out.takeLast(120))
         val tail = out.replace('\n', ' ').trim().takeLast(80)
         return GrantResult(
             ok,
-            if (ok) "已代授：悬浮窗 / 写安全设置 / 无障碍 / VPN / 车控"
-            else "授权脚本未跑完" + if (tail.isNotEmpty()) "：$tail" else "",
+            if (ok) {
+                if (fused) "已为本应用（内置乐盯模块）授予：悬浮窗 / 写安全设置 / 无障碍 / VPN / 车控"
+                else "已代授：悬浮窗 / 写安全设置 / 无障碍 / VPN / 车控"
+            } else {
+                "授权脚本未跑完" + if (tail.isNotEmpty()) "：$tail" else ""
+            },
         )
     }
 
@@ -216,6 +240,20 @@ object BlindAssistant {
         val app = context.applicationContext
         val sp = runCatching { app.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE) }.getOrNull()
         val notes = ArrayList<String>()
+        // dex 融合包：不需要安装任何东西，只在有 shell 通道时给本应用补授一次权限
+        if (isFused(app)) {
+            val granted = sp?.getLong(KEY_GRANT_DONE, 0L) ?: 0L
+            if (granted < BlindAssistantPolicy.BUNDLED_VERSION_CODE && shellAvailable()) {
+                val r = grantPermissions(app)
+                if (r.ok) {
+                    sp?.edit()?.putLong(KEY_GRANT_DONE, BlindAssistantPolicy.BUNDLED_VERSION_CODE)?.apply()
+                    notes.add("已自动授予内置乐盯模块所需权限")
+                } else {
+                    notes.add("自动授予内置乐盯模块权限未完成：${r.message}")
+                }
+            }
+            return notes.joinToString("；")
+        }
         val status = status(app)
         if (BlindAssistantPolicy.needsInstall(status.installed, status.versionCode)) {
             val tried = sp?.getLong(KEY_INSTALL_TRIED, 0L) ?: 0L

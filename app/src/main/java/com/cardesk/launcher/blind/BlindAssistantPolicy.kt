@@ -37,6 +37,19 @@ object BlindAssistantPolicy {
     const val A11Y_COMPONENT =
         "com.leaplay.blindassistant/com.leapstare.adbui.WifiAdbAccessibilityService"
 
+    /** 乐盯无障碍服务的类名（dex 融合后组件归属桌面自身包名，类名不变）。 */
+    const val A11Y_SERVICE_CLASS = "com.leapstare.adbui.WifiAdbAccessibilityService"
+
+    /** 按包名拼出无障碍组件串（独立安装版传 [PACKAGE]，dex 融合版传桌面自身包名）。 */
+    fun a11yComponent(pkg: String = PACKAGE): String = "$pkg/$A11Y_SERVICE_CLASS"
+
+    /**
+     * 授权目标包名：dex 融合版（乐盯代码已在本 APK 内）授权给桌面自身，
+     * 独立安装版才授权给乐盯包名。
+     */
+    fun grantTarget(selfPackage: String, fused: Boolean): String =
+        if (fused) selfPackage else PACKAGE
+
     /** 随桌面内置的 APK 版本（`app/src/main/assets/blind/leding.apk`，0.84-MOD92）。 */
     const val BUNDLED_VERSION_CODE = 530L
     const val BUNDLED_VERSION_NAME = "0.84-MOD92"
@@ -62,7 +75,7 @@ object BlindAssistantPolicy {
      * 无障碍服务只做**合并**（读当前值 → 已包含则跳过 → 否则追加），
      * 绝不整体覆盖掉原车已有的无障碍服务。
      */
-    fun buildGrantScript(pkg: String = PACKAGE, a11y: String = A11Y_COMPONENT): String {
+    fun buildGrantScript(pkg: String = PACKAGE, a11y: String = a11yComponent(pkg)): String {
         require(PKG_RE.matches(pkg)) { "非法包名: $pkg" }
         val sb = StringBuilder()
         fun cmd(c: String) {

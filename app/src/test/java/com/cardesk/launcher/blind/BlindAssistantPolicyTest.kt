@@ -75,4 +75,27 @@ class BlindAssistantPolicyTest {
         assertFalse(BlindAssistantPolicy.isA11yEnabled(null))
         assertFalse(BlindAssistantPolicy.isA11yEnabled("null"))
     }
+
+    @Test
+    fun `fused mode grants self package and self a11y component`() {
+        val self = "com.cardesk.launcher"
+        // 独立安装版：授权目标仍是乐盯包名
+        assertEquals(BlindAssistantPolicy.PACKAGE, BlindAssistantPolicy.grantTarget(self, fused = false))
+        // dex 融合版：授权目标改成桌面自身包名
+        assertEquals(self, BlindAssistantPolicy.grantTarget(self, fused = true))
+
+        val selfA11y = BlindAssistantPolicy.a11yComponent(self)
+        assertEquals("$self/com.leapstare.adbui.WifiAdbAccessibilityService", selfA11y)
+        assertEquals(
+            "com.leaplay.blindassistant/com.leapstare.adbui.WifiAdbAccessibilityService",
+            BlindAssistantPolicy.a11yComponent(),
+        )
+        // 融合版脚本里的包名与无障碍组件必须同时指向桌面自身
+        val fusedScript = BlindAssistantPolicy.buildGrantScript(self, selfA11y)
+        assertTrue(fusedScript.contains("pm grant $self android.permission.WRITE_SECURE_SETTINGS"))
+        assertTrue(fusedScript.contains("appops set $self SYSTEM_ALERT_WINDOW allow"))
+        assertTrue(fusedScript.contains(selfA11y))
+        assertFalse(fusedScript.contains("pm grant com.leaplay.blindassistant "))
+        assertTrue(BlindAssistantPolicy.isA11yEnabled("other/.Svc:$selfA11y", selfA11y))
+    }
 }
