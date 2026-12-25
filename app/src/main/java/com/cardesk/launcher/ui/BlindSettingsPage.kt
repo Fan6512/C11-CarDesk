@@ -1,6 +1,7 @@
 package com.cardesk.launcher.ui
 
 import android.content.Context
+import com.cardesk.launcher.blind.AisParkedAccess
 import com.cardesk.launcher.blind.AisParkedPanel
 import android.graphics.Canvas
 import android.graphics.Color
@@ -38,7 +39,7 @@ internal class BlindSettingsPage(
     private val slider: (LinearLayout, String, Int, Int, Int, String, Int, () -> Unit, (Int) -> Unit) -> Unit,
     private val bottomReserve: Int,
     private val permissionCenter: () -> Unit,
-    private val parkedAccess: AisParkedPanel.Access? = null,
+    private val parkedAccess: AisParkedAccess? = null,
 ) {
     private var parked: AisParkedPanel? = null
     private var modal: FrameLayout? = null

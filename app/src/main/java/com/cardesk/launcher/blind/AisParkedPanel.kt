@@ -15,14 +15,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Construct only on a fresh explicit click. An absent OEM authority leaves the action disabled. */
 internal class AisParkedPanel(
     context: Context,
-    private val access: Access,
+    private val access: AisParkedAccess,
     private val dismiss: () -> Unit,
 ) : LinearLayout(context), TextureView.SurfaceTextureListener {
-    interface Access {
-        fun confirmedC11(): Boolean
-        fun newLease(): AisSession.Lease
-    }
-
     private val live = AtomicBoolean(true)
     private val main = Handler(Looper.getMainLooper())
     private val views = List(2) { TextureView(context) }
