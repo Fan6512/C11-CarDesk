@@ -92,6 +92,10 @@ public class CloudSessionTest {
             .putString("sessionId", login.identity()).putInt("soc", 81).apply();
         EnergyCloud.attach(c);
         assertEquals(81, EnergyCloud.last().soc);
+        java.util.function.BooleanSupplier lease = EnergyCloud.last();
+        assertTrue(lease.getAsBoolean());
+        assertTrue(login.save());
+        assertTrue(lease.getAsBoolean());
 
         java.lang.reflect.Field raw = EnergyCloud.class.getDeclaredField("lastRawMap");
         raw.setAccessible(true);
@@ -111,6 +115,7 @@ public class CloudSessionTest {
         deliver.setAccessible(true);
         deliver.invoke(null, EnergyCloud.last(), oldTicket);
         assertTrue(login.clearAuth());
+        assertFalse(lease.getAsBoolean()); // even before another EnergyCloud read
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(0, deliveries.get()); // pending UI delivery cannot cross logout
         EnergyCloud.setListener(null);

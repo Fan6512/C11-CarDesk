@@ -31,7 +31,14 @@ public final class EnergyCloud {
     private static final long INTERVAL_MS = 30_000L;
 
     /** 一次采集的结果。数值为 -1 表示没取到（不是 0）。 */
-    public static final class Snap {
+    public static final class Snap implements java.util.function.BooleanSupplier {
+        // A retained snapshot doubles as a lock-free session lease for consumers.
+        // For atomic publication, check under LmSession.class after network I/O.
+        private final Object owner = LmSession.epoch();
+        @Override public boolean getAsBoolean() {
+            return loggedIn && owner == LmSession.epoch();
+        }
+
         public int soc = -1;          // 电量 %（1204）
         public float socPrecise = -1; // 高精电量（100003）
         public int fuel = -1;         // 油量 %（3235）

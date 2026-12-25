@@ -172,7 +172,13 @@ public final class LmSession {
         }
     }
 
+    // Opaque in-process lease. Readers holding a downstream cache lock must never
+    // acquire the session monitor. Only publish/login and logout rotate this token.
+    private static volatile Object epoch = new Object();
+    static Object epoch() { return epoch; }
+
     private void rotateIdentity() {
+        epoch = new Object();
         sessionId = java.util.UUID.randomUUID().toString();
     }
 

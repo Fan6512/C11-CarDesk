@@ -49,7 +49,8 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
-      - name: Run targeted unit tests
+      - name: Run pure JVM unit tests
+        if: ${{ !inputs.run_broad_tests }}
         run: |
           ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest \
             --tests "com.cardesk.launcher.vehicle.powertrain.*" \
@@ -60,7 +61,6 @@ jobs:
 
       - name: Run broad unit tests
         if: ${{ inputs.run_broad_tests }}
-        continue-on-error: true
         run: |
           ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest
 
