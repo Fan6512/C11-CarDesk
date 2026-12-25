@@ -27,9 +27,9 @@ internal object AisParkedPreview {
     }
 
     fun run(context: Context, confirmedC11: Boolean, lease: AisSession.Lease,
-            first: Surface, second: Surface, foreground: () -> Boolean): AisSession.End {
+            left: Surface, right: Surface, foreground: () -> Boolean): AisSession.End {
         val fp = Build.FINGERPRINT
-        if (!confirmedC11 || !foreground() || first === second ||
+        if (!confirmedC11 || !foreground() || left === right ||
             BlindSourcePlan.observeFirmware(Build.VERSION.SDK_INT, fp, Build.VERSION.INCREMENTAL,
                 Build.SUPPORTED_ABIS.toList()) != BlindSourcePlan.FirmwareObservation.AIS_CANDIDATE
         ) return AisSession.End.BLOCKED
@@ -39,7 +39,7 @@ internal object AisParkedPreview {
                 link.shell("sha256sum /vendor/lib64/libuhab.so", 2000L).trim())
         ) return AisSession.End.BLOCKED
         val deadline = SystemClock.elapsedRealtime() + 15_000L
-        fun active() = foreground() && first.isValid && second.isValid &&
+        fun active() = foreground() && left.isValid && right.isValid &&
             LeapLink.link() === link && SystemClock.elapsedRealtime() < deadline &&
             Settings.Global.getString(context.contentResolver, "driverecord_state") == "0"
 
@@ -59,7 +59,7 @@ internal object AisParkedPreview {
                     try {
                         session.run(lease, AisFrames(write, read), ::active) { index, pixels ->
                             bitmap.setPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-                            val target = if (index == 0) first else second
+                            val target = if (AisFrames.logicalCamera(index) == BlindSourcePlan.CAMERA_LEFT) left else right
                             val canvas = target.lockCanvas(null)
                             try {
                                 canvas.drawColor(Color.BLACK)

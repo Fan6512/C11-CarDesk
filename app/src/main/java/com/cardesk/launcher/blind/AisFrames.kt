@@ -4,13 +4,23 @@ import java.nio.ByteBuffer
 
 /** MOD92 LegacyAisFrame.copyVisible and RawYuvProgram, unprojected parked view.
  * One synchronous owner. A slot is reusable only after the consumer has returned. */
-internal class AisFrames(private val write: ByteBuffer, private val read: ByteBuffer) {
+internal class AisFrames(private val write: ByteBuffer?, private val read: ByteBuffer) {
+    /** A remote consumer owns only a read-only mapping. */
+    constructor(read: ByteBuffer) : this(null, read)
+
     companion object {
         const val WIDTH = 1280
         const val HEIGHT = 960
         const val SOURCE_BYTES = 3840 * 1300
         const val SLOT = WIDTH * HEIGHT * 2
         const val BYTES = SLOT * 2
+
+        // LegacyAisWorker index -> physical camera 0/3 -> LegacyAisFrameIngress.logicalCamera.
+        fun logicalCamera(index: Int): Int = when (index) {
+            0 -> BlindSourcePlan.CAMERA_RIGHT
+            1 -> BlindSourcePlan.CAMERA_LEFT
+            else -> throw IllegalArgumentException("AIS slot")
+        }
 
         private fun rgb(y: Int, u: Int, v: Int): Int {
             val l = 76309 * (y - 16)
@@ -22,14 +32,15 @@ internal class AisFrames(private val write: ByteBuffer, private val read: ByteBu
     }
 
     init {
-        require(write.capacity() == BYTES && !write.isReadOnly && read.capacity() == BYTES && read.isReadOnly)
+        require(write == null || (write.capacity() == BYTES && !write.isReadOnly))
+        require(read.capacity() == BYTES && read.isReadOnly)
     }
 
     // JNI buffer is borrowed for this callback only. Never retain its address or padding.
     fun copy(index: Int, source: ByteBuffer) {
         require(index in 0..1 && source.remaining() >= SOURCE_BYTES)
         val src = source.duplicate()
-        val dst = write.duplicate()
+        val dst = checkNotNull(write).duplicate()
         dst.clear()
         dst.position(index * SLOT)
         repeat(HEIGHT) { row ->
