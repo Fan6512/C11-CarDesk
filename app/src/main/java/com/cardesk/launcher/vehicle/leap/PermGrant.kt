@@ -41,61 +41,11 @@ object PermGrant {
 
     fun logGranted(context: Context): Boolean = granted(context, READ_LOGS)
 
-    /**
-     * `WRITE_SECURE_SETTINGS` 到底有没有？
-     *
-     * ## 为什么不能用 `checkSelfPermission`
-     *
-     * 这是系统级权限，不在应用清单的运行时校验范围里：**授了也返回 DENIED**
-     * （车友 `C11CarTool` 的 v0.3.31 也踩过同一个坑，结论逐字相同）。
-     * 之前设置页永远显示「还差：写车控设置」，用户点多少次「一次性授权」
-     * 都没用 —— 一半原因就在这个假阴性。
-     *
-     * ## 改成「无害写入试探」
-     *
-     * 往 `Settings.Global` 写一个**只有我们会用的探针键**（`cardesk_perm_probe`），
-     * 写完立刻删掉。不动任何车控键，不改变任何状态：
-     * - 抛 `SecurityException` ⇒ 没权限
-     * - 写成功 ⇒ 有权限
-     *
-     * 结果缓存 4 秒：设置页一次刷新会问两三遍，没必要每次都写一遍 settings。
-     */
-    fun secureGranted(context: Context): Boolean {
-        val now = System.currentTimeMillis()
-        if (now - probeAt < PROBE_TTL_MS) return probeResult
-        val ok = probeWrite(context)
-        probeResult = ok
-        probeAt = now
-        return ok
-    }
+    /** 部分固件只读检测可能假阴性。未确认时不声明已授权，也不写探针。 */
+    fun secureGranted(context: Context): Boolean = granted(context, WRITE_SECURE)
 
-    @Volatile
-    private var probeResult = false
-
-    @Volatile
-    private var probeAt = 0L
-
-    private const val PROBE_TTL_MS = 4_000L
-
-    /** 探针键：不带 `strCar` 前缀，车机没有任何服务观察它。 */
-    private const val PROBE_KEY = "cardesk_perm_probe"
-
-    private fun probeWrite(context: Context): Boolean = runCatching {
-        val cr = context.contentResolver
-        android.provider.Settings.Global.putString(cr, PROBE_KEY, "1")
-        true
-    }.getOrElse { t ->
-        // `getOrElse` 只接 Throwable，SecurityException 走这里
-        if (t !is SecurityException) {
-            Logx.w(LogTags.VEHICLE, "写设置试探异常", "err" to t.message)
-        }
-        false
-    }
-
-    /** 授权流程走完以后清掉缓存，下一次 `secureGranted` 重新试探。 */
-    fun invalidateProbe() {
-        probeAt = 0L
-    }
+    /** 保留旧调用接口；只读检查不再缓存写入探针。 */
+    fun invalidateProbe() = Unit
 
     /** 两个都授过了才算完整。 */
     fun allGranted(context: Context): Boolean = logGranted(context) && secureGranted(context)
@@ -104,7 +54,7 @@ object PermGrant {
     fun missing(context: Context): List<String> {
         val out = ArrayList<String>(2)
         if (!logGranted(context)) out.add("读车辆日志")
-        if (!secureGranted(context)) out.add("写车控设置")
+        if (!secureGranted(context)) out.add("写车控设置（待确认）")
         return out
     }
 
@@ -202,17 +152,17 @@ object PermGrant {
                 append("pm grant ").append(pkg).append(' ').append(READ_LOGS).append("; ")
                 append("appops set ").append(pkg).append(' ').append(APPOP_READ_LOGS).append(" allow; ")
                 append("pm grant ").append(pkg).append(' ').append(WRITE_SECURE).append("; ")
-                // 回读，把两个权限的最终状态带回日志，排障时不用再猜
-                append("dumpsys package ").append(pkg).append(" | grep -E '")
-                append(READ_LOGS.substringAfterLast('.')).append("|")
-                append(WRITE_SECURE.substringAfterLast('.')).append("'")
+                append("echo grant-done")
             }
             val out = runCatching { LeapLink.shell(script, 20_000) }.getOrDefault("")
-            Logx.i(LogTags.VEHICLE, "一次性授权：执行结果", "tail" to out.takeLast(400))
+            val completed = out.lineSequence().any { it.trim() == "grant-done" }
+            Logx.i(LogTags.VEHICLE, "一次性授权：执行结果", "completed" to completed)
 
             invalidateProbe()
-            val ok = allGranted(app)
-            if (ok) {
+            val result = com.cardesk.launcher.core.perm.ManualGrantReadback.fromChecks(
+                completed, secure = secureGranted(app), logs = logGranted(app),
+            )
+            if (result == com.cardesk.launcher.core.perm.ManualGrantReadback.CONFIRMED) {
                 val prefs = Prefs(app)
                 prefs.permGrantDone = true
                 // 光有 READ_LOGS 不代表 logd 真的放行（少数固件还看 appops）。
@@ -233,9 +183,9 @@ object PermGrant {
                     )
                 }
             } else {
-                val still = missing(app)
-                Logx.w(LogTags.VEHICLE, "一次性授权：仍有缺失", "missing" to still.joinToString("/"))
-                onDone(false, "还差：" + still.joinToString("、") + "（可再点一次）")
+                // 某些 ROM 的只读检测会假阴性；不把「未确认」说成授权失败，也不引导盲目重复。
+                Logx.w(LogTags.VEHICLE, "一次性授权：部分权限待确认", "completed" to completed)
+                onDone(false, result.summary)
             }
         }, "perm-grant").start()
     }

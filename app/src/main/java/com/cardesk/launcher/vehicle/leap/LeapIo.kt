@@ -5,6 +5,7 @@ import android.content.Intent
 import android.provider.Settings
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
+import com.cardesk.launcher.core.perm.ManualGrantReadback
 import java.io.BufferedReader
 import java.io.InputStreamReader
 
@@ -107,47 +108,15 @@ object LeapIo {
     fun shellReady(): Boolean = LeapShell.available()
 
     /**
-     * 借用已连上的 shell **给自己补授权**。
-     *
-     * `WRITE_SECURE_SETTINGS` / `READ_LOGS` 都是 `development` 级权限，
-     * `adb shell pm grant` 就能授；而我们已经握着 shell（uid=2000），
-     * 所以可以直接补上 —— 补上之后写 `strCar*` / 读系统日志都走**直连**，
-     * 不再依赖 shell 每次都在线（车机锁车后 adbd 会断）。
-     *
-     * 2026-12-11：**失败要能重试**。以前 `grantTried` 一次就永久封死，
-     * 开机那会儿 shell 还没连上就再也补不了授权；现在只在成功时封死，
-     * 失败后隔 30 秒仍可再试（最多 5 次）。
-     */
-    @Volatile
-    private var grantDone = false
-
-    @Volatile
-    private var grantAttempts = 0
-
-    @Volatile
-    private var grantNextTryAt = 0L
-
-    fun trySelfGrant() {
-        if (grantDone) return
-        if (grantAttempts >= 5) return
-        val now = System.currentTimeMillis()
-        if (now < grantNextTryAt) return
-        grantAttempts++
-        grantNextTryAt = now + 30_000L
-        if (grantNow()) grantDone = true
-    }
-
-    /**
      * 立刻借 shell 补一次授权（设置页那个按钮用）。
      *
-     * @return shell 回执里看到 grant-done
+     * @return 只读确认结果。ROM 可能假阴性，不能判成授权失败，也不写探针。
      */
-    fun grantNow(): Boolean {
-        val ctx = app ?: return false
-        if (!LeapShell.available()) return false
+    internal fun grantNow(): ManualGrantReadback {
+        val ctx = app ?: return ManualGrantReadback.UNAVAILABLE
+        if (!LeapShell.available()) return ManualGrantReadback.UNAVAILABLE
         val pkg = ctx.packageName
-        // 顺手把两条命令的错误输出也带回来：`pm grant` 失败的原因（最常见是
-        // 「Package … has not requested permission」——清单里没声明）以前是看不见的。
+        // 不记录 shell 原文；仅解析完整回执行，权限仍以只读回查为准。
         val out = runCatching {
             LeapShell.run(
                 "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS; " +
@@ -160,20 +129,18 @@ object LeapIo {
                 15_000,
             )
         }.getOrDefault("")
-        settingsBlocked = false
-        logcatBlocked = false
-        val ok = out.contains("grant-done")
-        // 立刻用「无害写入试探」回读真实结果（checkSelfPermission 对这两条系统权限不可靠）
+        // 无论脚本是否返回哨兵，仅在权限已确认时解除对应直连锁。
+        refreshChannelLocks()
+        val completed = out.lineSequence().any { it.trim() == "grant-done" }
         val secure = PermGrant.secureGranted(ctx)
-        if (secure) grantDone = true
+        val logs = PermGrant.logGranted(ctx)
         Logx.i(
             LogTags.VEHICLE, "借 shell 自授权",
-            "ok" to ok,
+            "completed" to completed,
             "secure" to secure,
-            "err" to out.lines().firstOrNull { it.contains("Error", true) || it.contains("Exception") || it.contains("not requested") }
-                .orEmpty(),
+            "logs" to logs,
         )
-        return ok && secure
+        return ManualGrantReadback.fromChecks(completed, secure, logs)
     }
 
     /** 给 [SpeechCtl] / [LeapStates] 用的上下文（同一份 applicationContext）。 */
@@ -186,8 +153,6 @@ object LeapIo {
      */
     fun refreshChannelLocks() {
         val ctx = app ?: return
-        // shell 在线时先给自己补一次授权（只做一次，见 [trySelfGrant]）
-        if (LeapLink.connected()) trySelfGrant()
         if (settingsBlocked && PermGrant.secureGranted(ctx)) {
             settingsBlocked = false
             Logx.i(LogTags.VEHICLE, "写设置已获权限，改回直连")
@@ -596,9 +561,8 @@ object LeapIo {
      * 按需准备静默 ADB（第319轮）：经权限底座预置公钥 + `persist.sys.leap.wifiadb=1`
      * 后直连 5555；**全程只做无弹窗握手，绝不触发「允许 USB 调试」授权框**。
      */
-    fun ensureAdb() {
-        app?.let { LeapLink.start(it) }
-    }
+    // 诊断/采集不得自动建立调试连接。
+    fun ensureAdb() = Unit
 
     /** 诊断一行：三条路各自走得通不通。 */
     /**
@@ -632,7 +596,7 @@ object LeapIo {
         val ctx = app
         val perm = if (ctx == null) "权限未知" else {
             "权限 " + (if (PermGrant.logGranted(ctx)) "日志✓" else "日志✗") +
-                (if (PermGrant.secureGranted(ctx)) " 设置✓" else " 设置✗")
+                (if (PermGrant.secureGranted(ctx)) " 设置✓" else " 设置待确认")
         }
         return "$perm · 日志 " + name(logPath) + " · 设置 " + name(settingsPath) +
             " · 广播 " + name(broadcastPath) +

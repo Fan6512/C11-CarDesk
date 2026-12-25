@@ -54,7 +54,15 @@ class OemKeyReceiver(
 
     override fun onReceive(context: Context?, intent: Intent?) {
         if (context == null || intent == null) return
+        runCatching { receive(context, intent) }
+            .onFailure { Logx.w(LogTags.KEYS, "无效方控广播，放行原车", it) }
+    }
+
+    private fun receive(context: Context, intent: Intent) {
         val action = intent.action ?: return
+
+        if (action == OemKeyProtocol.ACTION_MEDIA_BUTTON &&
+            intent.getBooleanExtra(com.cardesk.launcher.core.wheel.WheelDeliver.EXTRA_FORWARDED, false)) return
 
         // 旋钮/方控的「播放暂停」广播（85）：只接管这一个码。
         // 放在 parse 之前 —— parse 的 MEDIA_BUTTON 分支只认语音键，85 会被直接放行。
@@ -66,7 +74,7 @@ class OemKeyReceiver(
             event = event,
             path = if (dynamic) OemKeyRuntime.PATH_DYNAMIC else OemKeyRuntime.PATH_MANIFEST,
         )
-        if (!handled) return
+        if (!handled || !isOrderedBroadcast) return
 
         // 只有有序广播能中止；普通广播会抛异常 ⇒ 吞掉。
         runCatching { abortBroadcast() }.onFailure {
@@ -95,7 +103,7 @@ class OemKeyReceiver(
         if (OemKeyProtocol.isVoiceKey(event.keyCode)) return false
         val handled = MediaKeyRuntime.handleKeyEvent(event, MediaKeyRoute.Path.BROADCAST)
         if (!handled) return false
-        abort(action)
+        if (isOrderedBroadcast) abort(action)
         Logx.i(
             LogTags.KEYS, "按键增强：媒体键已接管",
             "source" to "方控广播",
@@ -141,6 +149,7 @@ class OemKeyReceiver(
 
         val keyCode = intent.getIntExtra(OemKeyProtocol.EXTRA_KEY_TYPE, 0)
         val actionType = intent.getIntExtra(OemKeyProtocol.EXTRA_KEY_ACTION, 0)
+        if (actionType != OemKeyProtocol.ACTION_TYPE_CLICK && actionType != OemKeyProtocol.ACTION_TYPE_LONG) return null
         val parsed = OemKeyProtocol.parse(action, keyCode, actionType)
         if (parsed == null) {
             // 键码为 0 / 不在协议里：记一笔，实车排障就靠它看真实码。

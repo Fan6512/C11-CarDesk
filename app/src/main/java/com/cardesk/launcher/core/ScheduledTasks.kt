@@ -76,6 +76,10 @@ data class ScheduledTask(
 
 object ScheduledTasks {
 
+    /** 安全敏感任务不得由计划或快捷自动执行入口下发。 */
+    fun isAutomaticActionAllowed(action: String): Boolean =
+        action != ACTION_PEDESTRIAN_OFF && action != ACTION_DRIVE_MODE
+
     const val COND_BOOT = "BOOT_COMPLETE"
     const val COND_LAUNCH = "LAUNCH_OPEN"
     const val COND_TEMP_LT = "TEMP_LT"
@@ -642,7 +646,7 @@ object ScheduledTasks {
             target = "",
             delaySeconds = 45,
             threshold = 0f,
-            enabled = true,
+            enabled = false,
             cooldownSeconds = COOLDOWN_POWER_EVENT,
         ),
         ScheduledTask(
@@ -652,7 +656,7 @@ object ScheduledTasks {
             action = ACTION_SEAT_HEAT_DRIVER,
             target = "2",
             delaySeconds = 0,
-            enabled = true,
+            enabled = false,
         ),
         ScheduledTask(
             id = "preset-hot-seat-vent",
@@ -661,7 +665,7 @@ object ScheduledTasks {
             action = ACTION_SEAT_VENT_DRIVER,
             target = "2",
             delaySeconds = 0,
-            enabled = true,
+            enabled = false,
         ),
         ScheduledTask(
             id = "preset-aqi-inner",
@@ -670,7 +674,7 @@ object ScheduledTasks {
             action = ACTION_CIRC_INNER,
             target = "",
             delaySeconds = 0,
-            enabled = true,
+            enabled = false,
         ),
         ScheduledTask(
             id = "preset-aqi-outside",
@@ -679,7 +683,7 @@ object ScheduledTasks {
             action = ACTION_CIRC_OUTSIDE,
             target = "",
             delaySeconds = 0,
-            enabled = true,
+            enabled = false,
         ),
         ScheduledTask(
             id = "preset-lock-close-windows",
@@ -688,7 +692,7 @@ object ScheduledTasks {
             action = ACTION_CLOSE_WINDOWS,
             target = "",
             delaySeconds = 0,
-            enabled = true,
+            enabled = false,
             cooldownSeconds = COOLDOWN_POWER_EVENT,
         ),
     )

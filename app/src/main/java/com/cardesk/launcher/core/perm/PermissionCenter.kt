@@ -32,7 +32,7 @@ import com.cardesk.launcher.vehicle.leap.PrivilegeBridge
  * 2. **`MODE_ERRORED` 不等于没权限**：App 没有 `GET_APP_OPS_STATS` 时 `unsafeCheckOpNoThrow` 会返回
  *    `MODE_ERRORED(2)`（上游 `appOpsModeName` 注释已指出）。因此只有明确的 `MODE_IGNORED(1)` 才判「AppOps 拦截」，
  *    读不到（ERRORED / 异常 / null）时退回 permission grant 结果，避免制造永远授不掉的假阴性。
- * 3. **`WRITE_SECURE_SETTINGS` 用写删探针**：复用 [PermGrant.secureGranted]（`checkSelfPermission` 对该权限假阴性）。
+ * 3. [PermGrant.secureGranted] 只读检查可能假阴性，未确认项仅供手动复核。
  * 4. **本类绝不主动弹 USB 调试框**：`grantViaShellBlocking` 只借用**已经连上**的 `LeapLink` 或底座 `/api/exec`。
  *    无线 ADB 开启与有边界的一次性「允许 USB 调试」授权框由 [AutoAdbPermissioner] 统一编排（用户已确认允许该框按边界弹出）。
  *
@@ -98,7 +98,8 @@ object PermissionCenter {
                 val ok = PermGrant.secureGranted(app)
                 PermItemStatus(
                     id, ok,
-                    if (ok) "Settings.Global 写删探针通过（可写 strCar*）" else "写 Settings.Global 被 SecurityException 拒绝",
+                    if (ok) "系统报告权限已授予（只读自查）" else "只读检查无法确认，请手动复核",
+                    unconfirmed = !ok,
                 )
             }
             PermId.READ_LOGS -> {
@@ -321,17 +322,17 @@ object PermissionCenter {
         // 让车控 IO 把之前记下的「写设置/读日志被拦截」锁清掉，切回直连
         runCatching { LeapIo.refreshChannelLocks() }
         val fresh = checkAll(app, freshProbe = true)
-        val stillMissing = remaining.filter { id -> fresh.any { st -> st.id == id && !st.granted } }
+        val pending = remaining.filter { id -> fresh.none { st -> st.id == id && st.granted } }
+        val unconfirmed = fresh.filter { it.id in pending && it.unconfirmed }
         val msg = when {
-            stillMissing.isEmpty() -> "静默授权完成，所选 ${remaining.size} 项已全部生效"
-            stillMissing.size < remaining.size -> {
-                val titles = stillMissing.map { PermCatalog.spec(it).title }.joinToString("、")
-                "部分权限已生效，仍差：$titles（可点对应项继续走系统弹窗/设置页）"
+            pending.isEmpty() -> "静默授权完成，所选 ${remaining.size} 项已全部生效"
+            unconfirmed.isNotEmpty() -> {
+                val titles = pending.map { PermCatalog.spec(it).title }.joinToString("、")
+                "已尝试授权，待确认或未生效：$titles。部分系统只读检测无法确认权限。"
             }
-            else -> {
-                val tail = out.takeLast(80).replace('\n', ' ').trim()
-                "静默通道执行后仍有权限未放行" + (if (tail.isNotEmpty() && !out.contains(PermCatalog.SCRIPT_DONE_MARK)) "（$tail）" else "（部分 ROM 需在系统设置页手动开启）")
-            }
+            out.lineSequence().none { it.trim() == PermCatalog.SCRIPT_DONE_MARK } ->
+                "静默授权执行结果未确认，请查看权限自查或在系统设置中手动授权"
+            else -> "静默授权后部分权限未生效，请在权限面板查看各项结果"
         }
         return ShellGrantOutcome(fresh, shellTried = true, message = msg)
     }

@@ -5,12 +5,11 @@ import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.vehicle.leap.LeapIo
 import com.cardesk.launcher.vehicle.leap.LeapLink
-import com.cardesk.launcher.vehicle.leap.LeapShell
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 内嵌地图的「搬屏」通道：优先借静默 ADB 直连（`127.0.0.1:5555`，每条命令毫秒级）；
- * 直连还没准备好时退回权限底座 `C11Privilege` 的命令泵（uid=0，一次 15~25 秒）。
+ * 内嵌地图的「搬屏」通道：仅使用手动建立的 ADB 直连（`127.0.0.1:5555`，每条命令毫秒级）；
+ * 未连接时直接返回，不进入底座慢泵。
  *
  * ## 为什么这件事普通应用自己做不了
  *
@@ -45,13 +44,12 @@ object MapShell {
     /** 目标包 → 启动组件（CarLife 等需要查一次，查到就记住）。 */
     private val components = ConcurrentHashMap<String, String>()
 
-    /** 这条链路现在能不能用（静默 ADB 直连，或权限底座命令泵在线）。 */
-    fun ready(): Boolean = LeapShell.available()
+    /** 这条链路现在能不能用（手动 ADB 已连接）。 */
+    fun ready(): Boolean = LeapLink.connected()
 
-    /** 初始化车控上下文并后台准备静默 ADB（不弹授权框、不阻塞调用方）。 */
+    /** 初始化车控上下文，不自动建立 ADB（不弹授权框、不阻塞调用方）。 */
     fun ensure(context: Context) {
         LeapIo.init(context)
-        LeapLink.start(context.applicationContext)
     }
 
     /** 等静默 ADB 直连就绪，最多 [ms]。搬屏本来就在后台线程，这里可以老实等。 */
@@ -68,12 +66,12 @@ object MapShell {
      * 把 [pkg] 搬到 [displayId]。
      *
      * @return `ok <taskId> <displayId>`（第二个数 = 任务最后真正落在的屏）；
-     *         失败是 `error ...`，`error shell` 表示直连和底座都不可用。
+     *         失败是 `error ...`，`error shell` 表示ADB 未连接。
      */
     fun pane(displayId: Int, pkg: String): String {
         if (displayId < 0) return "error display"
         if (pkg.isEmpty()) return "error package"
-        if (!LeapShell.available()) return "error shell"
+        if (!LeapLink.connected()) return "error shell"
 
         // 1) 第一次快照：现有任务 + 每块屏对应的 stack。
         var snap = snapshot()
@@ -172,7 +170,7 @@ object MapShell {
     }
 
     private fun sh(command: String, timeoutMs: Long = 8_000): String =
-        LeapShell.run(command, timeoutMs)
+        LeapLink.shell(command, timeoutMs)
 
     private fun componentOf(pkg: String): String? {
         if (pkg == AMAP) return AMAP_MAIN

@@ -90,7 +90,7 @@ import com.cardesk.launcher.vehicle.VehicleController
  * | 画板 | 改了什么 |
  * |---|---|
  * | s01 启动与开机 | 删掉重复的「启动后」小标题（`bootCaption` 整块移除）与左栏底部的 VIN /「开源与声明」（画板没有；合规入口仍在「关于」页 `select("about")`）；「目标驾驶模式」三个 chips 改成**右对齐**并去掉「模式」后缀（`DriveMode.UI_MODE_LABELS.map { removeSuffix("模式") }`，落盘仍用 `UI_MODE_VALUES`，语义不变）；补回画板底部的说明「关闭「桌面开机启动」后…」 |
- * | s02 按键增强 | 行高按画板收紧（开关行 [KEY_SWITCH_ROW_H] 96 / 按键行 [KEY_ROW_H] 104 / 驾驶模式块 [KEY_MODE_ROW_H] 110）；底部为「按键通路」自检区（最近按键 + 单击/长按自测），已移除媒体键增强与重复编辑器入口 |
+ * | s02 按键增强 | 行高按画板收紧（开关行 [KEY_SWITCH_ROW_H] 96 / 按键行 [KEY_ROW_H] 104），历史驾驶模式快捷键只显示停用说明；底部为「按键通路」自检区（最近按键 + 单击/长按自测），已移除媒体键增强与重复编辑器入口 |
  * | s05 媒体源 | 单列 9 行 → **两列**（左 5 右 4，按列填充，[MEDIA_COL_W] 685）；右侧状态改成**胶囊**（绿「已安装」/ 灰「未安装」/ 蓝「兜底来源」，[pillTag]），**不再显示包名** |
  * | s06 日夜模式 | 补「同步方式」分区标签；三张模式卡 96 → [CARD_CHOICE_H] 90 高、间距 12 → [CARD_CHOICE_GAP] 20，对齐画板 y316..406；「切换时间」分区标签保留（仅在「跟随时间」时出现） |
  * | s07 壁纸 | 整页改**两栏**（[WALLPAPER_COL_W] 598）：左栏 当前壁纸 / 自定义壁纸 / 导入照片…，右栏 3×3 预设 / 壁纸轮播 / 视频壁纸；空态框改**虚线**边框、高度按画板 300 |
@@ -181,6 +181,7 @@ class SettingsOverlay(
      */
     var onDefaultMediaSource: ((String) -> Unit)? = null
     var onVehicleSource: (() -> Unit)? = null
+    var onDriveMode: (() -> Unit)? = null
     var onEditNavSlots: (() -> Unit)? = null
     var onShowTasks: (() -> Unit)? = null
     var onEditTask: ((com.cardesk.launcher.core.ScheduledTask?) -> Unit)? = null
@@ -460,6 +461,7 @@ class SettingsOverlay(
             listOf(
                 NavItem("carctl", "车控快捷键"),
                 NavItem("carinfo", "车辆信息"),
+                NavItem("blind", "盲区补盲"),
             ),
         ),
         NavGroup(
@@ -1018,6 +1020,7 @@ class SettingsOverlay(
             "diagnostics" -> pageDiagnostics()
             "logs" -> pageLogs()
             "carctl" -> pageCarControl()
+            "blind" -> pageBlind()
         }
         // 这一页建好了：补上刚才那次「圆点鼓一下」。
         //
@@ -2494,21 +2497,7 @@ class SettingsOverlay(
         //
         // 落盘键 `start_navi_cast_enabled` 仍保留在 Prefs.kt，
         // 将来真要做导航投屏时可以直接接回去。
-        switchRow("自动切换驾驶模式", prefs.startSwitchEnabled) {
-            val from = prefs.startSwitchEnabled
-            prefs.startSwitchEnabled = it
-            logSetting("start_switch_enabled", "自动切换驾驶模式", from, it)
-        }
-        // 动态读取本车支持的驾驶模式（无主线程 binder 开销，读不到时回落经济 / 舒适 / 运动）。
-        val bootModes = VehicleController.supportedDriveModes()
-        val modeLabels = bootModes.map { DriveMode.chipLabel(it) }
-        // 画板 s01 的目标驾驶模式是小胶囊（约 52×34、右端 1838）。
-        chipRow("目标驾驶模式", modeLabels, driveModeIndex(bootModes, prefs.startSwitchMode), chipH = 34) { idx ->
-            val from = prefs.startSwitchMode
-            val to = bootModes[idx]
-            prefs.startSwitchMode = to
-            logSetting("start_switch_mode", "目标驾驶模式", from, to)
-        }
+        note("安全限制：开机自动切换驾驶模式已停用。原设置保留，手动切换请在桌面驾驶模式面板确认。")
     }
 
 
@@ -2642,8 +2631,6 @@ class SettingsOverlay(
                         slot.label,
                         action,
                         setAction,
-                        prefs.keyMode(slot.keyName),
-                        { prefs.setKeyMode(slot.keyName, it) },
                         prefs.keyTarget(slot.keyName),
                         { prefs.setKeyTarget(slot.keyName, it) },
                     )
@@ -2665,8 +2652,6 @@ class SettingsOverlay(
                     "双击 语音键",
                     prefs.voiceDoubleAction,
                     { prefs.voiceDoubleAction = it },
-                    prefs.voiceDoubleMode,
-                    { prefs.voiceDoubleMode = it },
                     prefs.keyTarget("voice_double"),
                     { prefs.setKeyTarget("voice_double", it) },
                 )
@@ -2674,8 +2659,6 @@ class SettingsOverlay(
                     "长按 语音键",
                     prefs.voiceLongAction,
                     { prefs.voiceLongAction = it },
-                    prefs.voiceLongMode,
-                    { prefs.voiceLongMode = it },
                     prefs.keyTarget("voice_long"),
                     { prefs.setKeyTarget("voice_long", it) },
                 )
@@ -2756,6 +2739,7 @@ class SettingsOverlay(
 
         // 拨开「启用按键增强」后立即原地展开下方配置区，无需切页再切回，
         // 且不重建顶行开关本身，避免开关动画被打断或跳动。
+        note("支持原车方控广播及环影开关。驾驶模式、车窗与尾门由车控面板操作。未接管的按键交给原车。")
         switchRow("启用按键增强", prefs.keysEnhanced, height = KEY_SWITCH_ROW_H) {
             val from = prefs.keysEnhanced
             prefs.keysEnhanced = it
@@ -2773,23 +2757,19 @@ class SettingsOverlay(
 
     /**
      * 一个键位
-     * 一行 = 键位名 + 动作选择；动作需要目标时（切驾驶模式 / 打开应用 / 执行自动任务）
+     * 一行 = 键位名 + 动作选择；动作需要目标时（打开应用 / 执行自动任务）
      * 就地追加一行「目标」，切换动作时只重建这一小块，不重建整页。
      *
-     * 第三百三十二轮：动作集里加了「打开应用」「执行自动任务」，
-     * 所以这里从「只管驾驶模式」扩成「按动作类型挂不同的目标行」。
+     * 历史驾驶模式绑定只显示停用提示，不修改保存过的目标模式。
      */
     private fun keySlot(
         label: String,
         action: Int,
         onAction: (Int) -> Unit,
-        mode: Int,
-        onMode: (Int) -> Unit,
         target: String = "",
         onTarget: ((String) -> Unit)? = null,
     ) {
         var currentAction = action
-        var currentMode = mode
         var currentTarget = target
         val modeBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
@@ -2813,21 +2793,7 @@ class SettingsOverlay(
                         renderModeBox()
                     }
                 }
-                if (needMode) renderDriveModeRow(currentMode) { to ->
-                    val from = currentMode
-                    currentMode = to
-                    onMode(to)
-                    // 排障场景：切换驾驶模式没切过去 —— 记下目标驾驶模式
-                    logSetting(
-                        keyModeKey(label),
-                        "$label·目标驾驶模式",
-                        keyModeName(from),
-                        keyModeName(to),
-                        LogTags.KEYS,
-                        "fromValue" to from,
-                        "toValue" to to,
-                    )
-                }
+                if (needMode) noteRaw("快捷键切换驾驶模式已停用。原绑定保留，请在桌面驾驶模式面板确认切换。")
             } finally {
                 columnHost = prevHost
             }
@@ -2859,22 +2825,6 @@ class SettingsOverlay(
         renderModeBox()
     }
 
-    /** 目标驾驶模式那行（原 `keySlot` 内联逻辑，抽出来给多个分支复用）。 */
-    private fun renderDriveModeRow(current: Int, onPick: (Int) -> Unit) {
-        // 画板 s02：这一行紧跟在键位行下面，标题「目标驾驶模式」+ 副标题
-        // 「动作为「切换驾驶模式」时使用」，动态列出本车支持的模式。
-        val keyModes = VehicleController.supportedDriveModes()
-        chipRow(
-            "目标驾驶模式",
-            keyModes.map { DriveMode.chipLabel(it) },
-            driveModeIndex(keyModes, current),
-            height = KEY_MODE_ROW_H,
-            subtitle = "动作为「切换驾驶模式」时使用",
-            // 画板新加的副标题，白名单里没有 → 不打标记（否则 SettingsCopyTest 误报）。
-            subtitleMarked = false,
-        ) { idx -> onPick(keyModes[idx]) }
-    }
-
     /**
      * 「打开应用 / 执行自动任务」的目标行（第三百三十二轮）。
      *
@@ -2888,18 +2838,19 @@ class SettingsOverlay(
     private fun renderTargetRow(action: Int, target: String, onPick: (String) -> Unit) {
         if (action == Prefs.ACTION_AUTOMATION) {
             val tasks = runCatching { ScheduledTasks.load(prefs) }.getOrDefault(mutableListOf())
+                .filter { com.cardesk.launcher.core.BroadcastActions.permitsTask(it) }
             if (tasks.isEmpty()) {
-                noteRaw("还没有自动任务。到「自动任务」页配一条，这里就能选它。")
+                noteRaw("快捷键仅支持打开应用或播报文字的任务。当前没有可选任务，已有不受支持绑定不会执行。")
                 return
             }
-            val index = tasks.indexOfFirst { it.id == target }.takeIf { it >= 0 } ?: 0
+            val index = tasks.indexOfFirst { it.id == target }
             dropdownRow(
                 "目标任务",
-                tasks.map { taskOptionLabel(it) },
-                index,
+                listOf("未选择或原绑定不可执行") + tasks.map { taskOptionLabel(it) },
+                index + 1,
                 height = KEY_ROW_H,
-            ) { idx -> onPick(tasks[idx].id) }
-            noteRaw("执行的是这条任务里配的动作（不看条件），和任务页的「测试执行」同一条通道。")
+            ) { idx -> onPick(tasks.getOrNull(idx - 1)?.id.orEmpty()) }
+            noteRaw("仅打开应用或播报文字的任务可从快捷键触发。")
             return
         }
         val current = target.trim()
@@ -2928,31 +2879,12 @@ class SettingsOverlay(
         return if (index >= 0) KEY_ACTION_LABELS[index] else value.toString()
     }
 
-    /** 驾驶模式值 → 中文名（日志用，认不出来就回显原值）。 */
-    private fun keyModeName(value: Int): String =
-        if (DriveMode.normalizeModeId(value) != DriveMode.SELECTION_NONE) DriveMode.fullLabel(value) else value.toString()
-
     /** 键位名 → 持久化键名（按键动作），日志用。 */
     private fun keyActionKey(label: String): String = when (label) {
         "单击" -> "voice_click_action"
         "双击" -> "voice_double_action"
         "长按" -> "voice_long_action"
         else -> "key_action_$label"
-    }
-
-    /** 键位名 → 持久化键名（目标驾驶模式），日志用。 */
-    private fun keyModeKey(label: String): String = when (label) {
-        "单击" -> "voice_click_mode"
-        "双击" -> "voice_double_mode"
-        "长按" -> "voice_long_mode"
-        else -> "key_mode_$label"
-    }
-
-    /** 取值 → 动态驾驶模式清单下标（未配置/不在清单内时回落第 0 项）。 */
-    private fun driveModeIndex(modes: IntArray, value: Int): Int {
-        val norm = DriveMode.normalizeModeId(value)
-        val index = modes.indexOf(norm)
-        return if (index >= 0) index else 0
     }
 
     /** 外部增删改自动任务后刷新设置页列表。 */
@@ -4722,6 +4654,7 @@ class SettingsOverlay(
         // 第337轮：显示方式补一行只读状态（内嵌已删，固定悬浮）—— 以前这行下拉被删后
         // 整页只剩说明文字，用户以为「地图卡显示」坏了。
         kvRow("显示方式", "悬浮地图", true)
+        note("需要跨屏搬移地图时，请先在设置中手动连接 ADB。")
         note("地图应用把自己的悬浮窗按卡片矩形贴上来，浮在桌面之上；不需要 ADB。点卡片空白处会拉起地图应用并立刻回桌面。")
         note("地图应用不限于高德：百度地图、车机版、悬浮版……已装的地图都能在下面选。")
         note("认 showmap 悬浮协议、能贴到卡片上的：高德系、百度车机导航悬浮版（20.13.2，com.baidu.naviauto）、百度 CarLife 车机版（设置里打开「悬浮(配合桌面使用)」并给「显示悬浮窗」权限）；普通手机百度地图没有这套桥。")
@@ -5040,12 +4973,11 @@ class SettingsOverlay(
         actionButton("补授权（写设置 / 读日志）", primary = true, full = true) {
             Toast.makeText(context, "正在补授权…", Toast.LENGTH_SHORT).show()
             Thread {
-                val ok = com.cardesk.launcher.vehicle.leap.LeapIo.grantNow()
+                val result = com.cardesk.launcher.vehicle.leap.LeapIo.grantNow()
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     Toast.makeText(
                         context,
-                        if (ok) "已补授权，车控改走直连"
-                        else "补授权失败：先在 ADB 调试页点「连接并授权」",
+                        result.summary,
                         Toast.LENGTH_LONG,
                     ).show()
                 }
@@ -5808,7 +5740,7 @@ class SettingsOverlay(
         if (missing.isEmpty()) {
             note("已授权：车控写入与车辆数据都走直连，不再需要 ADB。")
         } else {
-            note("还差「" + missing.joinToString("、") + "」。点下面授一次，以后开机不会再弹 USB 授权。")
+            note("需复核或授权：" + missing.joinToString("、") + "。只读检查无法确认时，可手动授权。")
             // 2026-12-11：这里必须说实话 —— 没授到权限 ≠ 车控不能用。
             // 没授权时写 `strCar*` 会借已连的静默 ADB shell 代劳，一样能生效。
             if (com.cardesk.launcher.vehicle.leap.LeapLink.connected()) {
@@ -5832,9 +5764,9 @@ class SettingsOverlay(
                     }
                 }
             }
-            note(
-                "授权过程只走一次：静默 ADB 未连接时会先弹一次「允许 USB 调试」（勾「始终允许」），" +
-                    "之后执行 pm grant 并回读确认；公钥写进 adb_keys 后以后开机静默自连、不再弹框。"
+            noteRaw(
+                "只在点「一次性授权」后执行。首次连接可能请求系统授权；命令执行完毕不等于权限已确认，" +
+                    "如果系统无法只读核实，页面会显示待确认。"
             )
         }
         note(com.cardesk.launcher.vehicle.leap.LeapIo.statusLine())
@@ -6883,6 +6815,19 @@ class SettingsOverlay(
         twoColumns(VOICE_LEFT_W) { left, right ->
             inColumn(left) {
                 section("语音输入")
+                if (!(prefs.leapVoiceOn && prefs.leapVoiceNav && prefs.leapVoiceSong &&
+                        prefs.leapVoiceLog && prefs.leapShieldOn)) {
+                    actionButton("启用零听接管与流转") {
+                        prefs.leapVoiceOn = true
+                        prefs.leapVoiceNav = true
+                        prefs.leapVoiceSong = true
+                        prefs.leapVoiceLog = true
+                        prefs.leapShieldOn = true
+                        com.cardesk.launcher.core.voice.VoiceRuntime.install(context)
+                        select(selectedKey)
+                    }
+                    noteRaw("开启导航、点歌、日志兜底和原车应用拦截。日志使用已连接的 ADB，原车应用拦截依赖无障碍服务。")
+                }
                 switchRow("语音流转总开关", prefs.leapVoiceOn) {
                     val from = prefs.leapVoiceOn
                     prefs.leapVoiceOn = it
@@ -6897,7 +6842,8 @@ class SettingsOverlay(
                 if (!prefs.leapVoiceOn) {
                     noteRaw("打开后接住零听（讯飞）的语音结果，把「导航去 X / 播放 X / 下一首」交给第三方地图和音乐。")
                 } else {
-                    kvRow("广播通道", if (com.cardesk.launcher.core.voice.VoiceRuntime.rxCount >= 0) "已注册" else "—", ok = true)
+                    val registered = com.cardesk.launcher.core.voice.VoiceRuntime.isRegistered()
+                    kvRow("广播通道", if (registered) "清单与动态接收" else "仅清单接收", ok = registered)
                     kvRow("最近一条", com.cardesk.launcher.core.voice.VoiceRuntime.lastText.ifEmpty { "还没收到" }, ok = com.cardesk.launcher.core.voice.VoiceRuntime.lastText.isNotEmpty())
                     kvRow("处理结果", com.cardesk.launcher.core.voice.VoiceRuntime.lastResult, ok = true)
                     switchRow("启用日志兜底通道", prefs.leapVoiceLog) {
@@ -6914,11 +6860,7 @@ class SettingsOverlay(
                     textRow("自定义提取正则", prefs.leapVoiceRegex, "留空 = 只用内置四条") { v ->
                         prefs.leapVoiceRegex = v
                     }
-                    actionButton("授权日志通道（ADB）") {
-                        grantReadLogs()
-                    }
-                    noteRaw("日志通道要 READ_LOGS：点上面那枚按钮会走本机 ADB 自动 grant；失败时可在电脑上执行 " +
-                        "adb shell pm grant " + (context.packageName) + " android.permission.READ_LOGS")
+                    noteRaw("日志兜底只使用已手动连接的 ADB。未连接时仍接收零听广播。")
                     textRow("试运行一句话", "", "例如 导航去人民广场") { v ->
                         if (v.isEmpty()) return@textRow
                         val r = com.cardesk.launcher.core.voice.VoiceRuntime.test(context, v)
@@ -7019,6 +6961,13 @@ class SettingsOverlay(
                 }
             }
         }
+    }
+
+    /** 普通桌面不加载、启动、安装或代授权第三方补盲代码。 */
+    private fun pageBlind() {
+        section("乐盯补盲助手")
+        kvRow("融合状态", "暂未启用", ok = false)
+        noteRaw("乐盯单 APK 融合仍在独立实验中。当前桌面不会安装单独 APK 或代授权限，原厂环影不受此页影响。")
     }
 
     /**
@@ -7530,6 +7479,7 @@ class SettingsOverlay(
         section("车控快捷键")
 
         val panel = CarControlPanel(context, pal, prefs, scale = fScale)
+        panel.onDriveMode = { onDriveMode?.invoke() }
         panel.onNotify = { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
@@ -7537,6 +7487,12 @@ class SettingsOverlay(
             panel,
             LinearLayout.LayoutParams(-1, -2).also { it.topMargin = sc(6) },
         )
+
+        section("360 环影")
+        switchRow("转向灯联动环影", prefs.camera360TurnLogEnabled) {
+            prefs.camera360TurnLogEnabled = it
+        }
+        note("D 挡转向灯亮时打开环影，灯灭后延时关闭。信号来自零跑车机日志。")
 
         section("下发通道")
         val io = com.cardesk.launcher.vehicle.leap.LeapIo.statusLine()
@@ -7947,7 +7903,7 @@ class SettingsOverlay(
 
         /** 按键动作清单。 */
         val KEY_ACTION_LABELS: List<String> = listOf(
-            "无", "切换驾驶模式", "360环影(开关)", "唤起语音助手", "打开应用", "执行自动任务",
+            "无", "驾驶模式（快捷键停用）", "360环影(开关)", "唤起语音助手", "打开应用", "执行自动任务",
         )
 
         /** 按键动作编码。 */

@@ -84,6 +84,7 @@ object SystemOps {
      *   装不上会由安装回执（[InstallResultReceiver]）报出真实原因。
      */
     fun installApk(context: Context, apk: File, allowDowngrade: Boolean = false): Boolean {
+        if (!com.cardesk.launcher.core.update.ArtifactPolicy.TRUSTED_SELF_UPDATE_ENABLED) return false
         if (!apk.exists()) {
             // 排障场景：在线更新点「应用」后没动静 —— 先看 APK 到底有没有下下来
             Logx.w(LogTags.SYS, "静默安装失败：APK 文件不存在", "path" to apk.absolutePath)
@@ -165,6 +166,7 @@ object SystemOps {
 
     /** 下载并安装（更新链）。 */
     fun downloadAndInstall(context: Context, url: String): Boolean {
+        if (!com.cardesk.launcher.core.update.ArtifactPolicy.TRUSTED_SELF_UPDATE_ENABLED) return false
         if (url.isBlank()) {
             Logx.w(LogTags.SYS, "更新下载失败：更新地址为空")
             return false
@@ -198,6 +200,7 @@ object SystemOps {
 
     /** 回退：交给系统安装器（普通应用唯一可用的路径）。 */
     fun openInstaller(context: Context, apk: File) {
+        if (!com.cardesk.launcher.core.update.ArtifactPolicy.TRUSTED_SELF_UPDATE_ENABLED) return
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(

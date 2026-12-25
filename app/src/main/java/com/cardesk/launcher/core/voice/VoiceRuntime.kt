@@ -81,7 +81,7 @@ object VoiceRuntime {
     var lastResult: String = "未开始"
         private set
 
-    /** 日志通道状态：`未开启` / `不可用（需要 adb grant READ_LOGS）` / `已连`。 */
+    /** 日志通道状态：`未开启` / `不可用（请检查手动 ADB 连接）` / `已连`。 */
     @Volatile
     var logState: String = "未开启"
         private set
@@ -110,9 +110,7 @@ object VoiceRuntime {
                         VoiceProtocol.ACTIONS.forEach { addAction(it) }
                         priority = 1000
                     }
-                    val r = object : android.content.BroadcastReceiver() {
-                        override fun onReceive(c: Context?, i: Intent?) = onIntent(c ?: ctx, i)
-                    }
+                    val r = com.cardesk.launcher.ui.VoiceReceiver()
                     runCatching { ctx.registerReceiver(r, filter) }
                         .onSuccess {
                             receiver = r
@@ -125,7 +123,11 @@ object VoiceRuntime {
         syncLog()
     }
 
+    fun isRegistered(): Boolean = receiver != null
+
     /** 开关变化：启停日志线程。 */
+
+    @Synchronized
     fun syncLog() {
         val ctx = app ?: return
         val prefs = Prefs(ctx)
@@ -150,7 +152,7 @@ object VoiceRuntime {
             Logx.d(LogTags.KEYS, "语音流转：广播没有原文", "action" to action)
             return
         }
-        Logx.i(LogTags.KEYS, "语音流转：收到广播", "action" to action, "text" to text)
+        Logx.i(LogTags.KEYS, "语音流转：收到广播", "action" to action)
         handle(app ?: ctx, text, "广播")
     }
 
@@ -161,7 +163,7 @@ object VoiceRuntime {
         for (key in VoiceProtocol.TEXT_KEYS) {
             val raw = bundle.get(key) ?: continue
             val text = when (raw) {
-                is String -> VoiceProtocol.textOf(raw)
+                is String -> if (raw.length <= 16384) VoiceProtocol.textOf(raw) else ""
                 else -> ""
             }
             val cleaned = VoiceProtocol.clean(text)
@@ -188,33 +190,41 @@ object VoiceRuntime {
         val prefs = Prefs(ctx)
         if (!prefs.leapVoiceOn) return
         val cleaned = VoiceProtocol.clean(text)
-        if (cleaned.isEmpty()) return
+        if (cleaned.isEmpty() || cleaned.length > 1024) return
 
         // 同文去重（广播 + 日志会给两遍）
         val now = SystemClock.uptimeMillis()
-        if (cleaned == lastKey && now - lastAt <= DEDUPE_MS) return
-        lastKey = cleaned
-        lastAt = now
-        lastText = cleaned
-        rxCount++
+        synchronized(seen) {
+            if (cleaned == lastKey && now - lastAt <= DEDUPE_MS) return
+            lastKey = cleaned
+            lastAt = now
+            lastText = cleaned
+            rxCount++
+        }
 
         val cmd = VoiceProtocol.classify(cleaned, prefs.leapVoiceNavGuide, prefs.leapVoiceSongGuide)
         if (cmd.kind == VoiceProtocol.Kind.NONE) {
             lastResult = "未处理 · $cleaned"
-            prefs.setStringValue(KEY_DIAG_LAST, "$cleaned → 未处理")
+            prefs.setStringValue(KEY_DIAG_LAST, "未处理")
             Logx.i(LogTags.KEYS, "语音流转：未处理", "text" to cleaned, "src" to source)
             return
         }
 
+        val enabled = when (cmd.kind) {
+            VoiceProtocol.Kind.NAV, VoiceProtocol.Kind.NAV_HOME,
+            VoiceProtocol.Kind.NAV_COMPANY, VoiceProtocol.Kind.EXIT_NAV -> prefs.leapVoiceNav
+            VoiceProtocol.Kind.SONG -> prefs.leapVoiceSong
+            else -> true
+        }
         val outcome = execute(ctx, prefs, cmd)
         lastResult = VoiceProtocol.kindName(cmd.kind) + " · " + outcome
-        prefs.setStringValue(KEY_DIAG_LAST, "$cleaned → " + lastResult)
+        prefs.setStringValue(KEY_DIAG_LAST, VoiceProtocol.kindName(cmd.kind))
         Logx.i(
             LogTags.KEYS, "语音流转：已执行",
             "text" to cleaned, "kind" to cmd.kind.name, "arg" to cmd.arg, "out" to outcome, "src" to source,
         )
         // 说完话就开一个拦截窗口（P4）：20 秒内原车音乐/地图被拉起来就退回。
-        if (prefs.leapShieldOn) com.cardesk.launcher.core.a11y.LeapA11y.openWindow(ctx, prefs.leapShieldWindowSec)
+        if (enabled && prefs.leapShieldOn) com.cardesk.launcher.core.a11y.LeapA11y.openWindow(ctx, prefs.leapShieldWindowSec)
     }
 
     /** 执行一条意图。 */
@@ -256,7 +266,7 @@ object VoiceRuntime {
         VoiceProtocol.Kind.NAV_COMPANY -> {
             if (!prefs.leapVoiceNav) "导航开关未开" else LeapMap.goFavorite(context, false, prefs)
         }
-        VoiceProtocol.Kind.EXIT_NAV -> if (LeapMap.exitStockNav(context)) "已让原车导航静音" else "退出失败"
+        VoiceProtocol.Kind.EXIT_NAV -> if (!prefs.leapVoiceNav) "导航开关未开" else if (LeapMap.exitStockNav(context)) "已让原车导航静音" else "退出失败"
         VoiceProtocol.Kind.NONE -> "未处理"
     }
 
@@ -295,15 +305,18 @@ object VoiceRuntime {
      */
     private fun logLoop(context: Context) {
         var failures = 0
-        while (logRunning) {
+        var baseline = true
+        var firstRead = true
+        while (logRunning && logThread === Thread.currentThread()) {
             try {
-                Thread.sleep(LOG_POLL_MS)
+                if (!firstRead) Thread.sleep(LOG_POLL_MS)
+                firstRead = false
             } catch (_: InterruptedException) {
                 break
             }
             if (!logRunning) break
             val prefs = Prefs(context)
-            if (!prefs.leapVoiceOn) continue
+            if (!prefs.leapVoiceOn || !prefs.leapVoiceLog) break
             val out = runCatching {
                 LeapLink.shell(
                     "logcat -d -b all -v brief -t $LOG_TAIL -s " + VoiceProtocol.LOG_TAGS,
@@ -311,22 +324,27 @@ object VoiceRuntime {
                 )
             }.getOrElse { "" }
             if (out.isBlank()) {
+                baseline = true
                 failures++
                 if (failures == 2) {
-                    logState = "不可用（需要 adb grant READ_LOGS）"
+                    logState = "不可用（请检查手动 ADB 连接）"
                     Logx.w(LogTags.KEYS, "语音流转：日志通道拿不到内容，只走广播")
                 }
                 continue
             }
             failures = 0
             logState = "已连"
-            feedLog(context, prefs, out)
+            if (logThread !== Thread.currentThread()) break
+            feedLog(context, prefs, out, baseline)
+            baseline = false
         }
-        logRunning = false
+        synchronized(this) {
+            if (logThread === Thread.currentThread()) logRunning = false
+        }
     }
 
     /** 从一段 logcat 里挑出语音结果。 */
-    private fun feedLog(context: Context, prefs: Prefs, dump: String) {
+    private fun feedLog(context: Context, prefs: Prefs, dump: String, baseline: Boolean) {
         val custom = if (prefs.leapVoiceRegex.isEmpty()) null else runCatching {
             Regex(prefs.leapVoiceRegex)
         }.getOrElse {
@@ -348,7 +366,9 @@ object VoiceRuntime {
             if (payload.isNullOrBlank()) continue
             val text = VoiceProtocol.clean(VoiceProtocol.textOf(payload))
             if (text.isEmpty()) continue
-            if (!remember(payload)) continue
+            // Do not replay the log buffer on first connection/reconnection.
+            if (!remember(payload) || baseline) continue
+            if (logThread !== Thread.currentThread() || !prefs.leapVoiceLog) return
             handle(context, text, "日志")
         }
     }

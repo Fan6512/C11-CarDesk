@@ -33,6 +33,7 @@ object OemKeyRegistry {
     private var voiceInterceptor: com.cardesk.launcher.vehicle.VoiceKeyInterceptor? = null
 
     /** 动态注册（幂等）。 */
+    @Synchronized
     fun start(context: Context) {
         val app = context.applicationContext ?: context
         if (voiceInterceptor == null) {
@@ -60,6 +61,7 @@ object OemKeyRegistry {
     }
 
     /** 取消动态注册（幂等）。 */
+    @Synchronized
     fun stop(context: Context) {
         com.cardesk.launcher.vehicle.EcarxSignals.onVoiceKeySignal = null
         voiceInterceptor?.stop()

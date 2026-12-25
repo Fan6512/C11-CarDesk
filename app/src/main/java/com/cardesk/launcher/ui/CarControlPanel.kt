@@ -48,15 +48,15 @@ class CarControlPanel(
 
     /** 结果提示（由设置页接到它的 toast）。 */
     var onNotify: ((String) -> Unit)? = null
+    var onDriveMode: (() -> Unit)? = null
 
-    private enum class Kind { TOGGLE, MOMENT, RADIO, LEVEL }
+    private enum class Kind { TOGGLE, MOMENT, LEVEL }
 
     private data class Item(
         val id: String,
         val label: String,
         val glyph: CarControlPanelGlyph,
         val kind: Kind,
-        val group: String = "",
     )
 
     private val groups: List<Pair<String, List<Item>>> = listOf(
@@ -84,11 +84,13 @@ class CarControlPanel(
             Item("light_off", "全关", CarControlPanelGlyph.OFF, Kind.MOMENT),
         ),
         "驾驶模式" to listOf(
-            Item("mode_comfort", "舒适", CarControlPanelGlyph.WHEEL, Kind.RADIO, "drive"),
-            Item("mode_sport", "运动", CarControlPanelGlyph.WHEEL, Kind.RADIO, "drive"),
-            Item("mode_custom", "自定义", CarControlPanelGlyph.WHEEL, Kind.RADIO, "drive"),
-            Item("mode_extreme", "极致", CarControlPanelGlyph.WHEEL, Kind.RADIO, "drive"),
-            Item("mode_eco", "经济", CarControlPanelGlyph.WHEEL, Kind.RADIO, "drive"),
+            Item("drive_mode", "切换驾驶模式", CarControlPanelGlyph.WHEEL, Kind.MOMENT),
+        ),
+        "车窗与尾门" to listOf(
+            Item("windows_open", "四窗透气", CarControlPanelGlyph.WINDOW_OPEN, Kind.MOMENT),
+            Item("windows_close", "关闭四窗", CarControlPanelGlyph.WINDOW_CLOSE, Kind.MOMENT),
+            Item("trunk_open", "打开尾门", CarControlPanelGlyph.TRUNK, Kind.MOMENT),
+            Item("trunk_close", "关闭尾门", CarControlPanelGlyph.TRUNK, Kind.MOMENT),
         ),
         "场景模式" to listOf(
             Item("scn_guard", "守护", CarControlPanelGlyph.SHIELD, Kind.TOGGLE),
@@ -148,7 +150,6 @@ class CarControlPanel(
     private fun isActive(item: Item): Boolean = when (item.kind) {
         Kind.TOGGLE -> prefs.ctlBool(item.id)
         Kind.LEVEL -> prefs.ctlInt(item.id, 0) > 0
-        Kind.RADIO -> prefs.ctlString("${item.group}_radio", "") == item.id
         Kind.MOMENT -> false
     }
 
@@ -159,18 +160,12 @@ class CarControlPanel(
     // ------------------------------------------------------------------ 点击
 
     private fun activate(item: Item) {
+        if (item.id == "drive_mode") {
+            onDriveMode?.invoke()
+            return
+        }
         when (item.kind) {
             Kind.MOMENT -> {
-                Thread {
-                    val ok = execute(item, true)
-                    post { notify(item, ok, "") }
-                }.start()
-            }
-
-            Kind.RADIO -> {
-                // 单选：先落盘选中项（界面立刻反馈），再下发
-                prefs.setCtlString("${item.group}_radio", item.id)
-                refreshAll()
                 Thread {
                     val ok = execute(item, true)
                     post { notify(item, ok, "") }
@@ -214,7 +209,7 @@ class CarControlPanel(
 
     private fun notify(item: Item, ok: Boolean, suffix: String) {
         val text = if (ok) {
-            "「${item.label}」${suffix.ifEmpty { "已执行" }}"
+            "「${item.label}」${suffix.ifEmpty { if (item.id.startsWith("trunk_")) "指令已下发" else "已执行" }}"
         } else {
             "「${item.label}」没有生效（通道 ${LeapIo.statusLine()}）"
         }
@@ -264,11 +259,9 @@ class CarControlPanel(
             "light_auto" -> LeapActuator.light(LeapSpec.EXTRA_AUTO_LIGHT, true)
             "light_off" -> LeapActuator.light(LeapSpec.EXTRA_ALL_LIGHT_OFF, true)
 
-            "mode_comfort" -> LeapActuator.driverMode(LeapSpec.MODE_COMFORT)
-            "mode_sport" -> LeapActuator.driverMode(LeapSpec.MODE_SPORT)
-            "mode_custom" -> LeapActuator.driverMode(LeapSpec.MODE_CUSTOM)
-            "mode_extreme" -> LeapActuator.driverMode(LeapSpec.MODE_EXTREME)
-            "mode_eco" -> LeapActuator.driverMode(LeapSpec.MODE_ECO)
+            "windows_open", "windows_close" ->
+                com.cardesk.launcher.vehicle.OemWindowController.setWindowsClosed(context, item.id == "windows_close")
+            "trunk_open", "trunk_close" -> LeapActuator.trunk(open = item.id == "trunk_open")
 
             "scn_guard" -> LeapActuator.scene(LeapSpec.EXTRA_GUARD, on)
             "scn_rest" -> LeapActuator.scene(LeapSpec.EXTRA_REST, on)

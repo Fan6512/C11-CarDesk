@@ -14,8 +14,16 @@ class AutomationEngineTest {
     }
 
     @Test
+    fun `new presets disabled and unsafe automatic actions rejected`() {
+        assertTrue(ScheduledTasks.examplePresets().all { !it.enabled })
+        assertTrue(!ScheduledTasks.isAutomaticActionAllowed(ScheduledTasks.ACTION_PEDESTRIAN_OFF))
+        assertTrue(!ScheduledTasks.isAutomaticActionAllowed(ScheduledTasks.ACTION_DRIVE_MODE))
+        assertTrue(ScheduledTasks.isAutomaticActionAllowed(ScheduledTasks.ACTION_HVAC_AC_OFF))
+    }
+
+    @Test
     fun `temperature thresholds trigger seat heat and vent with edge and cooldown`() {
-        val presets = ScheduledTasks.examplePresets()
+        val presets = ScheduledTasks.examplePresets().map { it.copy(enabled = true) }
         val heatTask = presets.first { it.condition == ScheduledTasks.COND_TEMP_LT }
         val ventTask = presets.first { it.condition == ScheduledTasks.COND_TEMP_GT }
         val rules = listOf(heatTask, ventTask)
@@ -46,7 +54,7 @@ class AutomationEngineTest {
 
     @Test
     fun `aqi thresholds switch inner and outside circulation`() {
-        val presets = ScheduledTasks.examplePresets()
+        val presets = ScheduledTasks.examplePresets().map { it.copy(enabled = true) }
         val innerTask = presets.first { it.condition == ScheduledTasks.COND_AQI_GT }
         val outsideTask = presets.first { it.condition == ScheduledTasks.COND_AQI_LT }
         val rules = listOf(innerTask, outsideTask)
@@ -62,7 +70,7 @@ class AutomationEngineTest {
 
     @Test
     fun `presets round trip through json`() {
-        val presets = ScheduledTasks.examplePresets()
+        val presets = ScheduledTasks.examplePresets().map { it.copy(enabled = true) }
         val decoded = ScheduledTasks.decode(ScheduledTasks.encode(presets))
         assertEquals(presets.size, decoded.size)
         // 按条件找，不按固定下标 —— 预置列表前面加过「开机 45 秒关行人警示音」，
