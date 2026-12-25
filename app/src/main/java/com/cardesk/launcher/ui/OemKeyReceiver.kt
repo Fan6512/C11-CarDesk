@@ -61,6 +61,9 @@ class OemKeyReceiver(
     private fun receive(context: Context, intent: Intent) {
         val action = intent.action ?: return
 
+        if (action == OemKeyProtocol.ACTION_MEDIA_BUTTON &&
+            intent.getBooleanExtra(com.cardesk.launcher.core.wheel.WheelDeliver.EXTRA_FORWARDED, false)) return
+
         // 旋钮/方控的「播放暂停」广播（85）：只接管这一个码。
         // 放在 parse 之前 —— parse 的 MEDIA_BUTTON 分支只认语音键，85 会被直接放行。
         if (action == OemKeyProtocol.ACTION_MEDIA_BUTTON && handleMediaKeyBroadcast(intent, action)) return

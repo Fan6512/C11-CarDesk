@@ -203,6 +203,16 @@ object WheelRuntime {
             return handled
         }
 
+        // Decide bypass before holding the original ordered broadcast. Once the
+        // double-click timer fires, it is too late to pass the first frame back.
+        if (!selfTest && WheelProtocol.keyCodeOf(act) != 0 &&
+            WheelDeliver.bypassed(WheelDeliver.bypassSet(prefs))) {
+            cancelHeldSingle(act)
+            machines[act]?.reset()
+            lastPath = "放行"
+            return false
+        }
+
         // —— 双击槽位 ——
         val slot = doubleSlotOf(act)
         if (slot != null) {

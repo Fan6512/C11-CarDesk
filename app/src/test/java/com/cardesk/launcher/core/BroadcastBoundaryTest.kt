@@ -20,6 +20,22 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class BroadcastBoundaryTest {
+    @Test fun bypassMatchesStockMediaBeforeGestureHandling() {
+        val delivery = com.cardesk.launcher.core.wheel.WheelDeliver
+        val bypass = setOf("com.leapmotor.multimedia")
+        assertTrue(delivery.bypassed(bypass, "com.leapmotor.multimedia"))
+        assertTrue(delivery.bypassed(bypass, "com.leapmotor.multimedia.radio"))
+        assertFalse(delivery.bypassed(bypass, "com.leapmotor.multimedia2"))
+    }
+
+    @Test fun delayedVoiceActionsStayInsideChosenPackage() {
+        val guard = com.cardesk.launcher.core.a11y.LeapA11y
+        assertTrue(guard.matchesTarget("music", "music", "music"))
+        assertFalse(guard.matchesTarget("music", "vehicle", "music"))
+        assertFalse(guard.matchesTarget("music", "music", "music.other"))
+        assertFalse(guard.matchesTarget("music", null, "music"))
+    }
+
     @Test fun oemReceiversStayExportedAndProtocolsRemainDistinct() {
         val app = RuntimeEnvironment.getApplication()
         for (receiver in listOf(OemKeyReceiver::class.java, WheelReceiver::class.java, VoiceReceiver::class.java)) {
