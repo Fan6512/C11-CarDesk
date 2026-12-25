@@ -181,6 +181,7 @@ class SettingsOverlay(
      */
     var onDefaultMediaSource: ((String) -> Unit)? = null
     var onVehicleSource: (() -> Unit)? = null
+    var onDriveMode: (() -> Unit)? = null
     var onEditNavSlots: (() -> Unit)? = null
     var onShowTasks: (() -> Unit)? = null
     var onEditTask: ((com.cardesk.launcher.core.ScheduledTask?) -> Unit)? = null
@@ -2742,7 +2743,7 @@ class SettingsOverlay(
 
         // 拨开「启用按键增强」后立即原地展开下方配置区，无需切页再切回，
         // 且不重建顶行开关本身，避免开关动画被打断或跳动。
-        note("支持原车方控广播。广播不能切换驾驶模式、关闭环影或执行车控任务。未接管的按键交给原车。")
+        note("支持原车方控广播及环影开关。驾驶模式、车窗与尾门由车控面板操作。未接管的按键交给原车。")
         switchRow("启用按键增强", prefs.keysEnhanced, height = KEY_SWITCH_ROW_H) {
             val from = prefs.keysEnhanced
             prefs.keysEnhanced = it
@@ -6871,6 +6872,19 @@ class SettingsOverlay(
         twoColumns(VOICE_LEFT_W) { left, right ->
             inColumn(left) {
                 section("语音输入")
+                if (!(prefs.leapVoiceOn && prefs.leapVoiceNav && prefs.leapVoiceSong &&
+                        prefs.leapVoiceLog && prefs.leapShieldOn)) {
+                    actionButton("启用零听接管与流转") {
+                        prefs.leapVoiceOn = true
+                        prefs.leapVoiceNav = true
+                        prefs.leapVoiceSong = true
+                        prefs.leapVoiceLog = true
+                        prefs.leapShieldOn = true
+                        com.cardesk.launcher.core.voice.VoiceRuntime.install(context)
+                        select(selectedKey)
+                    }
+                    noteRaw("开启导航、点歌、日志兜底和原车应用拦截。日志使用已连接的 ADB，原车应用拦截依赖无障碍服务。")
+                }
                 switchRow("语音流转总开关", prefs.leapVoiceOn) {
                     val from = prefs.leapVoiceOn
                     prefs.leapVoiceOn = it
@@ -7515,6 +7529,7 @@ class SettingsOverlay(
         section("车控快捷键")
 
         val panel = CarControlPanel(context, pal, prefs, scale = fScale)
+        panel.onDriveMode = { onDriveMode?.invoke() }
         panel.onNotify = { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }

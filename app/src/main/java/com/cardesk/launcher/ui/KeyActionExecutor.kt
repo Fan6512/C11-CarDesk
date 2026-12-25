@@ -461,7 +461,7 @@ class KeyActionExecutor(
                     com.cardesk.launcher.core.AutomationEngine.testRun(context, checked).ok
                 }
             }
-            Prefs.ACTION_360_TOGGLE -> !VehicleController.is360On && VehicleController.set360(true)
+            Prefs.ACTION_360_TOGGLE -> VehicleController.set360(!VehicleController.is360On)
             Prefs.ACTION_OPEN_APP -> openApp(action.target, source)
             Prefs.ACTION_VOICE_ASSIST -> launchOemVoice(source)
             else -> false

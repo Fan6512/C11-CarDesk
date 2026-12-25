@@ -5742,6 +5742,7 @@ fun toggleCam360() {
         )
         overlay.onClose = { closeSettings() }
         overlay.onApply = { onSettingsApplied() }
+        overlay.onDriveMode = { showDriveMode() }
         // 画板 s06「立即切换」：真的把当前明暗翻过来（不是重放当前 palette）。
         overlay.onToggleDayNight = { toggleDayNightNow() }
         overlay.onCardLayoutChanged = { reloadSceneCardLayout() }
@@ -8798,7 +8799,12 @@ fun toggleCam360() {
     private fun runQuickControl(id: String) {
         // 2.0.79：快捷胶囊里的自动任务动作（auto: 前缀）走自动任务执行器。
         if (com.cardesk.launcher.core.QuickActions.isAction(id)) {
-            com.cardesk.launcher.core.QuickActions.execute(context, id)
+            if (com.cardesk.launcher.core.QuickActions.defOf(id)?.action ==
+                com.cardesk.launcher.core.ScheduledTasks.ACTION_DRIVE_MODE) {
+                showDriveMode()
+            } else {
+                com.cardesk.launcher.core.QuickActions.execute(context, id)
+            }
             postDelayed({ paintQuickPanel() }, 350)
             return
         }

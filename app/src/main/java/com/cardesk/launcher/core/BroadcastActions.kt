@@ -9,7 +9,7 @@ internal object BroadcastActions {
         if (action.isNone || action.isIncomplete) return false
         return when (action.action) {
             Prefs.ACTION_VOICE_ASSIST, Prefs.ACTION_OPEN_APP -> true
-            Prefs.ACTION_360_TOGGLE -> true // executor may open only, never dismiss
+            Prefs.ACTION_360_TOGGLE -> true
             Prefs.ACTION_AUTOMATION -> task != null && task.id == action.target && task.target.isNotBlank() &&
                 ScheduledTasks.isAutomaticActionAllowed(task.action) &&
                 task.action in setOf(ScheduledTasks.ACTION_APP, ScheduledTasks.ACTION_TTS)
