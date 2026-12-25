@@ -17,6 +17,8 @@ public final class LmSession {
 
     private static final String PREF = "leap-session";
 
+    private static final String K_SESSION_ID = "sessionId";
+    private static final String K_REVISION = "revision";
     private static final String K_DEVICE_ID = "deviceId";
     private static final String K_PHONE = "phone";
     private static final String K_OLD_ACCOUNT = "oldAccountId";
@@ -37,6 +39,9 @@ public final class LmSession {
     private static SharedPreferences sp;
 
     // ── 会话字段（内存态，save() 时同步落盘） ──
+    private String sessionId = "";
+    private long revision;
+    private boolean stagedLogin;
     public String deviceId = "";
     public String phone = "";
     public String oldAccountId = "";
@@ -69,6 +74,12 @@ public final class LmSession {
         if (sp == null) {
             sp = context.getApplicationContext().getSharedPreferences(PREF, Context.MODE_PRIVATE);
         }
+        s.sessionId = sp.getString(K_SESSION_ID, "");
+        if (s.sessionId.isEmpty()) {
+            s.sessionId = java.util.UUID.randomUUID().toString();
+            sp.edit().putString(K_SESSION_ID, s.sessionId).apply();
+        }
+        s.revision = sp.getLong(K_REVISION, 0L);
         s.deviceId = sp.getString(K_DEVICE_ID, "");
         s.phone = sp.getString(K_PHONE, "");
         s.oldAccountId = sp.getString(K_OLD_ACCOUNT, "");
@@ -93,9 +104,19 @@ public final class LmSession {
         return s;
     }
 
-    public synchronized void save() {
-        if (sp == null) return;
+    public boolean save() {
+        synchronized (LmSession.class) {
+            if (!isCurrent()) return false;
+            // Intermediate login credentials stay private to the login attempt.
+            return stagedLogin || write();
+        }
+    }
+
+    private boolean write() {
         SharedPreferences.Editor e = sp.edit();
+        e.putString(K_SESSION_ID, sessionId);
+        revision = sp.getLong(K_REVISION, 0L) + 1;
+        e.putLong(K_REVISION, revision);
         e.putString(K_DEVICE_ID, deviceId);
         e.putString(K_PHONE, phone);
         e.putString(K_OLD_ACCOUNT, oldAccountId);
@@ -113,22 +134,73 @@ public final class LmSession {
         e.putString(K_REGION, appRegion);
         e.putString(K_CENTER, appCenter);
         e.apply();
+        return true;
     }
 
-    /** 退出登录：清凭证，保留 deviceId 与 VIN（下次登录少一步）。 */
-    public synchronized void clearAuth() {
-        oldAccountId = "";
-        oldToken = "";
-        oldRefreshToken = "";
-        oldTokenAt = 0L;
+    String identity() { return sessionId; }
+
+    boolean isCurrentIdentity() {
+        synchronized (LmSession.class) {
+            return sp != null && !sessionId.isEmpty() && sessionId.equals(sp.getString(K_SESSION_ID, ""));
+        }
+    }
+
+    boolean isCurrent() {
+        synchronized (LmSession.class) {
+            return isCurrentIdentity() && (stagedLogin || revision == sp.getLong(K_REVISION, 0L));
+        }
+    }
+
+    /** Stage a successful SMS response in memory. Polling still sees the prior committed session. */
+    boolean beginAuth() {
+        synchronized (LmSession.class) {
+            if (!isCurrentIdentity() || stagedLogin) return false;
+            stagedLogin = true;
+            clearGatewayAndVehicle();
+            return true;
+        }
+    }
+
+    /** Publish only after gateway exchange; a concurrent login/logout invalidates this attempt. */
+    boolean publishAuth() {
+        synchronized (LmSession.class) {
+            if (!stagedLogin || !isCurrentIdentity() || !isLoggedIn()
+                    || accessToken.isEmpty() || signKey == null || signKey.length == 0) return false;
+            rotateIdentity();
+            stagedLogin = false;
+            return write();
+        }
+    }
+
+    private void rotateIdentity() {
+        sessionId = java.util.UUID.randomUUID().toString();
+    }
+
+    private void clearGatewayAndVehicle() {
         accessToken = "";
         refreshToken = "";
         signKey = null;
         accessExpiresAt = 0L;
         accountId = "";
+        vin = "";
+        carType = "";
         appRegion = "";
         appCenter = "";
-        save();
+    }
+
+    /** 退出登录：清凭证及车辆绑定，保留 deviceId。 */
+    public boolean clearAuth() {
+        synchronized (LmSession.class) {
+            // A dialog may predate a token refresh, but may never log out a new account.
+            if (!isCurrentIdentity() || stagedLogin) return false;
+            rotateIdentity();
+            oldAccountId = "";
+            oldToken = "";
+            oldRefreshToken = "";
+            oldTokenAt = 0L;
+            clearGatewayAndVehicle();
+            return write();
+        }
     }
 
     /** 有旧 token 就算登录过（网关 token 可以再换）。 */

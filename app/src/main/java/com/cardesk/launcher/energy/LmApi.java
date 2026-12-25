@@ -79,6 +79,14 @@ public final class LmApi {
      * 短信验证码登录 + 换网关凭证。纯手机号 + 验证码两条参数，不含任何安全验证（滑块）参数。
      */
     public void loginWithSms(String phone, String smsCode) throws ApiException {
+        // Serialize explicit login with cloud reads, but never hold the session monitor across HTTP.
+        synchronized (EnergyCloud.FETCH_LOCK) {
+            loginWithSmsLocked(phone, smsCode);
+        }
+    }
+
+    private void loginWithSmsLocked(String phone, String smsCode) throws ApiException {
+        if (!session.isCurrentIdentity()) throw new ApiException("登录会话已变化", "auth");
         String smId = Shumei.deviceId(context);
         if (smId.isEmpty()) {
             throw new ApiException("设备验证组件未就绪：" + Shumei.lastError()
@@ -99,6 +107,7 @@ public final class LmApi {
             first = false;
             url.append(enc(e.getKey())).append('=').append(enc(e.getValue()));
         }
+        if (!session.isCurrentIdentity()) throw new ApiException("登录会话已变化", "auth");
         LmHttp.Resp r = LmHttp.postEmpty(url.toString(), oldAppHeaders(false));
         JSONObject json = parse(r, "check_login_with_phone");
 
@@ -109,6 +118,7 @@ public final class LmApi {
             String accountId = optScalar(auth, "accountId");
             String token = optString(auth, "token");
             if (accountId != null && !accountId.isEmpty() && token != null && !token.isEmpty()) {
+                if (!session.beginAuth()) throw new ApiException("登录会话已变化", "auth");
                 session.phone = phone.trim();
                 session.oldAccountId = accountId;
                 session.oldToken = token;
@@ -119,14 +129,14 @@ public final class LmApi {
                 } catch (Exception ignored) {
                     session.oldTokenExpiredSec = 21600L;
                 }
-                session.save();
                 exchangeNewGateway();
                 // 车辆列表只是让顶栏快点有数，失败了不算登录失败 —— 后面查车况会再拉
                 try {
                     ensureVehicle();
                 } catch (Exception e) {
-                    Logger.warn("LmApi", "登录成功但拉车辆列表失败：" + e.getMessage());
+                    Logger.warn("LmApi", "登录成功但拉车辆列表失败");
                 }
+                if (!session.publishAuth()) throw new ApiException("登录会话已变化", "auth");
                 return;
             }
         }
@@ -146,6 +156,7 @@ public final class LmApi {
     // ────────────────────────────────────────────── 3. 网关凭证
 
     private void exchangeNewGateway() throws ApiException {
+        requireCurrentSession();
         if (session.oldToken == null || session.oldToken.isEmpty()) {
             throw new ApiException("未登录（缺少旧 token）", "gateway_login");
         }
@@ -169,6 +180,7 @@ public final class LmApi {
     }
 
     private void refreshGatewayToken() throws ApiException {
+        requireCurrentSession();
         if (session.refreshToken == null || session.refreshToken.isEmpty()) {
             throw new ApiException("缺少 refreshToken", "gateway_refresh");
         }
@@ -183,6 +195,7 @@ public final class LmApi {
     }
 
     private void refreshOldToken() throws ApiException {
+        requireCurrentSession();
         if (session.phone == null || session.phone.isEmpty()) {
             throw new ApiException("旧 token 续期需要手机号，请重新登录", "old_refresh");
         }
@@ -215,7 +228,7 @@ public final class LmApi {
         session.oldToken = token;
         session.oldRefreshToken = optStringOr(data, "refreshToken", session.oldRefreshToken);
         session.oldTokenAt = System.currentTimeMillis();
-        session.save();
+        saveCurrentSession();
         try {
             exchangeNewGateway();
         } catch (Exception ignored) {
@@ -251,7 +264,7 @@ public final class LmApi {
         // 否则后续每个请求都会因为 deviceId 不一致被拒。
         String bound = LmCrypto.jwtDeviceId(accessToken);
         if (bound != null && !bound.isEmpty()) session.deviceId = bound;
-        session.save();
+        saveCurrentSession();
     }
 
     // ────────────────────────────────────────────────── 4. 车辆
@@ -279,7 +292,7 @@ public final class LmApi {
                 carType = optStringOr(modelParam, "carType", "");
             }
             session.carType = carType == null ? "" : carType;
-            session.save();
+            saveCurrentSession();
         }
         if (session.appRegion == null || session.appRegion.isEmpty()) {
             Map<String, String> p = new LinkedHashMap<>();
@@ -291,7 +304,7 @@ public final class LmApi {
             if (node == null) throw new ApiException("车辆路由缺少 appRegion", "car_route");
             session.appRegion = optStringOr(node, "appRegion", GLOBAL_HOST);
             session.appCenter = optStringOr(node, "appCenter", "");
-            session.save();
+            saveCurrentSession();
         }
     }
 
@@ -304,6 +317,7 @@ public final class LmApi {
      * {@code 3256/3259}=燃油续航（标准/动态）、{@code 3257/3260}=纯电续航、{@code 3261}=综合续航。
      */
     public JSONObject querySignalMap() throws ApiException {
+        requireCurrentSession();
         ensureVehicle();
         JSONObject body = new JSONObject();
         try { body.put("vin", session.vin); } catch (Exception ignored) {}
@@ -321,7 +335,16 @@ public final class LmApi {
         if (map == null || map.length() == 0) {
             throw new ApiException("车况接口未返回 signalMap：" + snippet(resp), "signal_query");
         }
+        requireCurrentSession();
         return map;
+    }
+
+    private void saveCurrentSession() throws ApiException {
+        if (!session.save()) throw new ApiException("登录会话已变化", "auth");
+    }
+
+    private void requireCurrentSession() throws ApiException {
+        if (!session.isCurrent()) throw new ApiException("登录会话已变化", "auth");
     }
 
     // ────────────────────────────────────────────── 请求与签名
@@ -330,11 +353,15 @@ public final class LmApi {
                                     Map<String, String> params,
                                     JSONObject jsonBody,
                                     Map<String, String> formBody) throws ApiException {
+        requireCurrentSession();
         ensureFreshAccessToken();
+        requireCurrentSession();
         Map<String, String> query = "GET".equals(method) ? params : null;
         JSONObject resp = doGateway(url, method, params, query, jsonBody, formBody);
         if (isAuthFailure(resp)) {
+            requireCurrentSession();
             refreshAccessTokenWithFallback();
+            requireCurrentSession();
             resp = doGateway(url, method, params, query, jsonBody, formBody);
         }
         return resp;

@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       run_broad_tests:
@@ -46,14 +49,14 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
-      - name: Run pure JVM unit tests
-        if: ${{ !inputs.run_broad_tests }}
+      - name: Run targeted unit tests
         run: |
           ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest \
             --tests "com.cardesk.launcher.vehicle.powertrain.*" \
             --tests "com.cardesk.launcher.vehicle.signal.*" \
             --tests "com.cardesk.launcher.core.perm.*" \
-            --tests "com.cardesk.launcher.core.log.LogAnalyzerTest"
+            --tests "com.cardesk.launcher.core.log.LogAnalyzerTest" \
+            --tests "com.cardesk.launcher.energy.CloudSessionTest"
 
       - name: Run broad unit tests
         if: ${{ inputs.run_broad_tests }}
@@ -76,6 +79,7 @@ jobs:
           retention-days: 14
 
       - name: Upload debug APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: C11EVDesk-debug-apk
