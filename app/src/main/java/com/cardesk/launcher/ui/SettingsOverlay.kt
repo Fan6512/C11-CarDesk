@@ -2147,6 +2147,9 @@ class SettingsOverlay(
         unit: String = "",
         step: Int = 1,
         format: ((Int) -> String)? = null,
+        parent: LinearLayout = hostCol,
+        notifyApply: Boolean = true,
+        onSettled: (() -> Unit)? = null,
         onChange: (Int) -> Unit,
     ) {
         // 用**水平 LinearLayout + 权重**而不是 FrameLayout 叠放。
@@ -2216,7 +2219,7 @@ class SettingsOverlay(
                     }
                     if (fromUser) {
                         onChange(v)
-                        onApply?.invoke()
+                        if (notifyApply) onApply?.invoke()
                     }
                 }
 
@@ -2243,7 +2246,7 @@ class SettingsOverlay(
                     holder.requestDisallowInterceptTouchEvent(true)
                 }
 
-                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) { onSettled?.invoke() }
             })
         }
         holder.addView(bar, LinearLayout.LayoutParams(0, 40, 1f).also {
@@ -2252,9 +2255,9 @@ class SettingsOverlay(
             it.marginEnd = 16
         })
         holder.addView(readout, LinearLayout.LayoutParams(SLIDER_READOUT_W, -1))
-        hostCol.addView(holder, LinearLayout.LayoutParams(-1, 96))
+        parent.addView(holder, LinearLayout.LayoutParams(-1, 96))
         // 分割线统一走 [hairline]（1px `Skin.GLASS_STROKE`）。
-        hairline()
+        hairline(parent)
     }
 
     private fun bodyField(view: android.view.View, height: Int = 60) {
@@ -6965,12 +6968,20 @@ class SettingsOverlay(
         }
     }
 
-    /** 单 APK 融合待审核：本页仅展示研发状态，不加载代码、申请或代授权，不安装独立包。 */
+    /** Single-APK preview settings; lifecycle belongs to the existing settings overlay. */
     private fun pageBlind() {
-        section("乐盯补盲助手")
-        kvRow("融合状态", "未接通 · 待审核", ok = false)
-        kvRow("补盲功能", "关闭", ok = false)
-        noteRaw("当前仅完成补盲安全逻辑测试准备，无真实取流或显示能力。通过来源、权限与原厂相机优先审核后，才能接入用户主动授权。不会自动安装独立 APK 或代授权限。")
+        val page = BlindSettingsPage(
+            context, prefs, pal, this, hostCol, ::sc,
+            { value, size, color, bold -> stext(value, size, color, bold) },
+            { value, primary -> makeButton(value, primary, danger = false, full = false) },
+            { parent, label, value, min, max, unit, step, settled, changed ->
+                sliderRow(label, value, min, max, unit, step, parent = parent, notifyApply = false, onSettled = settled, onChange = changed)
+            },
+            bottomReserve.toInt(),
+            { com.cardesk.launcher.MainActivity.openPermissionCenter() },
+        )
+        pageTeardown = page::dispose
+        page.render()
     }
 
     /**
@@ -7940,7 +7951,7 @@ class SettingsOverlay(
  * 按下时也有反馈（[MotionSpec.PRESS_SCALE_ICON]），
  * 否则「点开关」和「点普通文字」手感一样。
  */
-private class BoardSwitch(context: Context) : View(context) {
+internal class BoardSwitch(context: Context) : View(context) {
 
     /** 开启时的强调色。 */
     var tint: Int = Skin.ACCENT
