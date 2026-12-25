@@ -32,7 +32,7 @@ internal class BlindEncodedInput {
 
     sealed class Result {
         // LPR1 data may span NAL boundaries; OEM payload is one NAL, not one decoded frame.
-        class Encoded(val ticket: Ticket, val bytes: ByteArray, val sampledAtMs: Long) : Result()
+        class Encoded internal constructor(val ticket: Ticket, val bytes: ByteArray, val sampledAtMs: Long, val ordinal: Long) : Result()
         object End : Result()
         object StaleSession : Result()
         object Rejected : Result()
@@ -77,7 +77,12 @@ internal class BlindEncodedInput {
      * independently verify actual decoded frame freshness and permission; this is not a display permit.
      */
     @Synchronized
-    fun current(ticket: Ticket, nowMs: Long, evidence: Evidence): Boolean {
+    fun current(ticket: Ticket, nowMs: Long, evidence: Evidence): Boolean =
+        alive(ticket, nowMs, evidence) && lastSampleMs >= 0L
+
+    /** An incomplete first record may remain a live session, but is never a presentable sample. */
+    @Synchronized
+    fun alive(ticket: Ticket, nowMs: Long, evidence: Evidence): Boolean {
         if (active !== ticket) return false
         if (!evidence.valid || nowMs < lastCheckedMs || nowMs - lastNowMs > maxAgeMs ||
             lastSampleMs >= 0L && nowMs - lastSampleMs > maxAgeMs
@@ -86,7 +91,18 @@ internal class BlindEncodedInput {
             return false
         }
         lastCheckedMs = nowMs
-        return lastSampleMs >= 0L
+        return true
+    }
+
+    /** Validate the oldest byte sample of a derived unit, not only the latest transport record. */
+    @Synchronized
+    fun sampleCurrent(ticket: Ticket, sampledAtMs: Long, nowMs: Long, evidence: Evidence): Boolean {
+        if (!current(ticket, nowMs, evidence)) return false
+        if (sampledAtMs < openedAtMs || sampledAtMs > lastSampleMs || nowMs - sampledAtMs > maxAgeMs) {
+            active = null
+            return false
+        }
+        return true
     }
 
     /** Takes one complete in-memory transport record. The caller transfers ownership of its bytes. */
@@ -140,7 +156,7 @@ internal class BlindEncodedInput {
         lastCheckedMs = nowMs
         lastSampleMs = sampledAtMs
         lastOrdinal = ordinal
-        return Result.Encoded(ticket, payload, sampledAtMs)
+        return Result.Encoded(ticket, payload, sampledAtMs, ordinal)
     }
 
     private fun reject(): Result {
