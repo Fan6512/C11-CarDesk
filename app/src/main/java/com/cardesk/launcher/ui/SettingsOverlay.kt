@@ -470,6 +470,7 @@ class SettingsOverlay(
                 NavItem("leapaccount", "零跑账号"),
                 NavItem("hotspot", "自动热点"),
                 NavItem("adb", "ADB 调试"),
+                NavItem("localcapability", "本机能力与诊断"),
             ),
         ),
         NavGroup(
@@ -1004,6 +1005,7 @@ class SettingsOverlay(
             "instrumentmask" -> pageInstrumentMask()
             "hotspot" -> pageHotspot()
             "adb" -> pageAdb()
+            "localcapability" -> pageLocalCapabilities()
             "desktoplyric" -> pageLyric()
             "clusterlyric" -> pageLyric()
             "carinfo" -> pageCarInfo()
@@ -6966,6 +6968,15 @@ class SettingsOverlay(
                 }
             }
         }
+    }
+
+    /** Global read-only local capability page, separate from OEM and log diagnostic tools. */
+    private fun pageLocalCapabilities() {
+        val page = LocalCapabilityPage(context,pal,hostCol,::sc,
+            { value,size,color,bold -> stext(value,size,color,bold) },
+            { value,primary -> makeButton(value,primary,danger=false,full=false) })
+        pageTeardown = page::dispose
+        page.attach()
     }
 
     /** Single-APK preview settings; lifecycle belongs to the existing settings overlay. */

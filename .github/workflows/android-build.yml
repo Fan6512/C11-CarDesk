@@ -64,6 +64,7 @@ jobs:
             --tests "com.cardesk.launcher.vehicle.signal.*" \
             --tests "com.cardesk.launcher.core.perm.*" \
             --tests "com.cardesk.launcher.blind.*" \
+            --tests "com.cardesk.launcher.core.diagnostics.LocalCapabilitySnapshotTest" \
             --tests "com.cardesk.launcher.core.log.LogAnalyzerTest" \
             --tests "com.cardesk.launcher.energy.CloudSessionTest"
 

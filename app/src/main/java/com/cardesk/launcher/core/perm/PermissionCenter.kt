@@ -90,6 +90,18 @@ object PermissionCenter {
         return out
     }
 
+    /** Strict read-only subset for the local diagnostics page. No grant, probe, logging or prompt.
+     * Some firmware yields false-negative secure permission reads, so false remains unconfirmed. */
+    fun localCapabilityStatus(context: Context, id: PermId): Boolean? = runCatching {
+        val app = context.applicationContext
+        when (id) {
+            PermId.SECURE_SETTINGS -> PermGrant.secureGranted(app).takeIf { it }
+            PermId.OVERLAY -> Settings.canDrawOverlays(app)
+            PermId.ACCESSIBILITY -> LeapA11y.enabledReadOnlyStatus(app)
+            else -> null
+        }
+    }.getOrNull()
+
     /** 单查一项（供面板局部刷新或测试使用，后台线程调用）。 */
     fun checkOne(context: Context, id: PermId): PermItemStatus {
         val app = context.applicationContext
@@ -123,7 +135,7 @@ object PermissionCenter {
                 )
             }
             PermId.OVERLAY -> {
-                val ok = runCatching { Settings.canDrawOverlays(app) }.getOrDefault(false)
+                val ok = localCapabilityStatus(app, id) == true
                 PermItemStatus(id, ok, if (ok) "系统悬浮窗开关已开启" else "系统悬浮窗开关未开启（内嵌地图本身不依赖悬浮窗，悬浮卡片/副屏浮层需要）")
             }
             PermId.WRITE_SETTINGS -> {
@@ -141,7 +153,7 @@ object PermissionCenter {
             }
             PermId.LOCATION -> checkLocation(app, id)
             PermId.ACCESSIBILITY -> {
-                val ok = runCatching { LeapA11y.enabled(app) }.getOrDefault(false)
+                val ok = localCapabilityStatus(app, id) == true
                 PermItemStatus(id, ok, if (ok) "无障碍服务已在系统启用列表中" else "无障碍服务未启用")
             }
             PermId.RECORD_AUDIO -> {
