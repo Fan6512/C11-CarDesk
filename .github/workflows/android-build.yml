@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - main
+  # PR（含 Draft）也跑一遍：分支上的改动不用先合进 main 就能验证编译与单测，
+  # 失败时直接在 PR 页面看到，回滚/排查都方便。
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       run_broad_tests:
