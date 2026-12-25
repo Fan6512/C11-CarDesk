@@ -7086,8 +7086,39 @@ class SettingsOverlay(
             },
         )
         if (blindActionText.isNotEmpty()) {
-            kvRow("最近操作", blindActionText, ok = !blindActionText.contains("失败"))
+            val bad = blindActionText.contains("失败") || blindActionText.contains("不可用") ||
+                blindActionText.contains("未跑完") || blindActionText.contains("未完成")
+            kvRow("最近操作", blindActionText, ok = !bad)
         }
+
+        section("权限与授权")
+        val a11yOn = runCatching {
+            val cur = android.provider.Settings.Secure.getString(
+                context.contentResolver,
+                android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            )
+            com.cardesk.launcher.blind.BlindAssistantPolicy.isA11yEnabled(cur)
+        }.getOrDefault(false)
+        kvRow("无障碍服务", if (a11yOn) "已开启" else "未开启", ok = a11yOn)
+        kvRow("内置版本", "${com.cardesk.launcher.blind.BlindAssistantPolicy.BUNDLED_VERSION_NAME}（${com.cardesk.launcher.blind.BlindAssistantPolicy.BUNDLED_VERSION_CODE}）", ok = true)
+        actionButton("一键授权乐盯补盲助手", primary = true, full = true) {
+            blindActionText = "正在通过静默通道代授权…"
+            select(selectedKey)
+            Thread({
+                val r = blind.grantPermissions(context.applicationContext)
+                Logx.i(LogTags.CAM360, "盲区补盲：设置页代授权", "ok" to r.ok)
+                post {
+                    blindActionText = r.message
+                    Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                    if (selectedKey == "blind") select("blind")
+                }
+            }, "blind-grant").apply { isDaemon = true }.start()
+        }
+        noteRaw(
+            "Android 不支持应用之间直接共享权限，桌面用自己的静默通道（已连 ADB / 权限底座）替乐盯授予：" +
+                "悬浮窗、写安全设置、无障碍、VPN、车控权限。",
+        )
+        noteRaw("内置 APK 随桌面附带：首次启动会自动静默安装/更新并代授一次，不弹系统安装器；只有静默通道不可用时手动点「安装 / 更新」才回退系统安装器。")
 
         val plan = com.cardesk.launcher.blind.BlindSourcePlan.resolve(
             com.cardesk.launcher.blind.BlindSourcePlan.DeviceInfo(

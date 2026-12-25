@@ -710,6 +710,11 @@ class MainActivity : Activity() {
                         Logx.i(LogTags.APP, "启动权限自查：仅可选权限未授予，不弹窗", "missing" to missing.joinToString(","))
                     }
                 }
+                // 盲区补盲：随包内置的乐盯补盲助手首启自动静默安装 + 代授权限（每个内置版本只自动做一次）
+                runCatching {
+                    val note = com.cardesk.launcher.blind.BlindAssistant.ensureProvisioned(applicationContext)
+                    if (note.isNotEmpty()) Logx.i(LogTags.APP, "盲区补盲自动准备完成", "detail" to note)
+                }.onFailure { Logx.w(LogTags.APP, "盲区补盲自动准备失败", it) }
             }, "cardesk-perm-startup-audit").apply { isDaemon = true }.start()
         }, STARTUP_PERM_CHECK_DELAY_MS)
     }
