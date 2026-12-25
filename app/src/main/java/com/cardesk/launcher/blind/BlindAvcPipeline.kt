@@ -4,7 +4,7 @@ import java.util.ArrayDeque
 
 /**
  * One owned decoding-input session for either C11 protocol, with one teardown path.
- * This is the actual in-memory data path from arbitrary wire fragments to explicit-AUD
+ * This is the actual in-memory data path from arbitrary wire fragments to picture-delimited
  * encoded access-unit candidates; not an OEM source, Android codec, camera or display.
  * A reviewed source adapter must supply independently evidenced sample metadata, in record
  * order. A completed wire record without a corresponding sample is rejected. Terminal LPR1
@@ -18,14 +18,14 @@ internal class BlindAvcPipeline private constructor(
     data class SampleProof(val ordinal: Long, val sampledAtMs: Long)
 
     sealed class Result {
-        class Candidates(val units: List<BlindAvcAudAssembler.AccessUnit>) : Result()
+        class Candidates(val units: List<BlindAvcPictureAssembler.AccessUnit>) : Result()
         object Ended : Result()
         object Rejected : Result()
     }
 
     private val framer = BlindWireFramer(route)
     private val nals = BlindAvcNalStream(input, ticket)
-    private val aus = BlindAvcAudAssembler(input, ticket)
+    private val aus = BlindAvcPictureAssembler(input, ticket)
     private val samples = ArrayDeque<SampleProof>()
     private var closed = false
 
@@ -53,7 +53,7 @@ internal class BlindAvcPipeline private constructor(
         ) return reject()
         proofs.forEach(samples::addLast)
         val framed = framer.feed(bytes) as? BlindWireFramer.Result.Records ?: return reject()
-        val complete = ArrayList<BlindAvcAudAssembler.AccessUnit>()
+        val complete = ArrayList<BlindAvcPictureAssembler.AccessUnit>()
         for (record in framed.records) {
             if (route == BlindEncodedInput.Route.RING_GRID &&
                 BlindProtocol.parseLpr1Header(record)?.type == BlindProtocol.LPR1_TYPE_END
@@ -69,9 +69,9 @@ internal class BlindAvcPipeline private constructor(
             val units = nals.offer(payload, nowMs, evidence) as? BlindAvcNalStream.Result.Units ?: return reject()
             for (nal in units.units) {
                 when (val unit = aus.offer(nal, nowMs, evidence)) {
-                    is BlindAvcAudAssembler.Result.Unit -> complete.add(unit.unit)
-                    BlindAvcAudAssembler.Result.Waiting -> Unit
-                    BlindAvcAudAssembler.Result.Rejected -> return reject()
+                    is BlindAvcPictureAssembler.Result.Unit -> complete.add(unit.unit)
+                    BlindAvcPictureAssembler.Result.Waiting -> Unit
+                    BlindAvcPictureAssembler.Result.Rejected -> return reject()
                 }
             }
         }
@@ -80,9 +80,15 @@ internal class BlindAvcPipeline private constructor(
 
     /** A candidate must be checked again at each later consumer boundary; it is not a decoded frame. */
     @Synchronized
-    fun current(candidate: BlindAvcAudAssembler.AccessUnit, nowMs: Long, evidence: BlindEncodedInput.Evidence): Boolean {
-        if (closed || candidate.ticket !== ticket) return false
-        if (!input.sampleCurrent(ticket, candidate.sampledAtMs, nowMs, evidence)) {
+    fun current(candidate: BlindAvcPictureAssembler.AccessUnit, nowMs: Long, evidence: BlindEncodedInput.Evidence): Boolean {
+        return currentSample(candidate.ticket,candidate.sampledAtMs,nowMs,evidence)
+    }
+
+    @Synchronized
+    internal fun currentSample(candidateTicket: BlindEncodedInput.Ticket, sampledAtMs: Long, nowMs: Long,
+        evidence: BlindEncodedInput.Evidence): Boolean {
+        if (closed || candidateTicket !== ticket) return false
+        if (!input.sampleCurrent(ticket, sampledAtMs, nowMs, evidence)) {
             close()
             return false
         }

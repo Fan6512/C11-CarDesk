@@ -12,6 +12,11 @@ class BlindAvcPipelineTest {
     private val fixture = Base64.getDecoder().decode(
         "AAAAAQkQAAAAAWdCwArclsBEAAADAAQAAAMAKjxIngAAAAFozg/IAAABZYiEOhGKAAIxccAAQ8o4AAgFyddeAAAAAQkQAAAAAWdCwArclsBEAAADAAQAAAMAKjxIngAAAAFozg/IAAABZYiCA2hGKAAKp8cAATWo4AAg2yddeAAAAAEJEAAAAAFnQsAK3JbARAAAAwAEAAADACo8SJ4AAAABaM4PyAAAAWWIhA2hGKAAKp8cAATWo4AAg2yddeA="
     )
+    // 64×64 synthetic AVC: 5 pictures, I/P/P/P/P, each with TWO VCL slices, NO AUD.
+    // ffmpeg/libx264 ultrafast zerolatency slices=2 aud=0 keyint=5; remove SEI; ffprobe decoded 5 pictures.
+    private val multiSlice = Base64.getDecoder().decode(
+        "AAAAAWdCwAraEJsBEAAAAwAQAAADAKjxImoAAAABaM4PyAAAAWWIhDoRigACMXHAAEPKOAAIBcnJyddddeAAAAFlEiIQ6EYoAAjFxwABDyjgACAXJycnXXXXgAAAAAFBmiAUoTAAAAFBEmiAUoTAAAAAAUGaQBShMAAAAUESaQBShMAAAAABQZpgFKEwAAABQRJpgFKEwAAAAAFBmoAVoTAAAAFBEmoAVoTA"
+    )
     private fun plan(route: BlindEncodedInput.Route): BlindSourcePlan.Plan {
         val b = if (route == BlindEncodedInput.Route.RING_GRID) "05190955" else "05191111"
         return BlindSourcePlan.resolve(BlindSourcePlan.DeviceInfo(
@@ -82,7 +87,7 @@ class BlindAvcPipelineTest {
             val payloads = if (route == BlindEncodedInput.Route.RING_GRID) fixture.asList().chunked(3).map { it.toByteArray() }
                 else acceptedNals
             val records = payloads.map { record(route, it) }
-            val results = ArrayList<BlindAvcAudAssembler.AccessUnit>()
+            val results = ArrayList<BlindAvcPictureAssembler.AccessUnit>()
             var ordinal = 0L
             for (rec in records) {
                 val sample = ++ordinal
@@ -117,7 +122,7 @@ class BlindAvcPipelineTest {
     @Test
     fun `pipeline rejects missing extra and stale proofs then closes all input stages`() {
         val route = BlindEncodedInput.Route.LEFT_SIDE
-        val bytes = record(route, byteArrayOf(0x65, 1))
+        val bytes = record(route, byteArrayOf(9, 0x10))
         fun open() = BlindAvcPipeline.open(plan(route), route, 100, proof, 100)!!
 
         val missing = open()
@@ -161,7 +166,7 @@ class BlindAvcPipelineTest {
     }
 
     @Test
-    fun `stale buffered bytes cannot inherit a newer record timestamp and no AUD cannot emit`() {
+    fun `stale buffered bytes cannot inherit a newer record timestamp and duplicate NAL rejects`() {
         val route = BlindEncodedInput.Route.RING_GRID
         val input = BlindEncodedInput()
         val ticket = input.begin(plan(route), route, proof, 100, 100)!!
@@ -180,7 +185,7 @@ class BlindAvcPipelineTest {
         val side = BlindEncodedInput.Route.LEFT_SIDE
         val sideTicket = input.begin(plan(side), side, proof, 300, 100)!!
         val normalizer = BlindAvcNalStream(input, sideTicket)
-        val aus = BlindAvcAudAssembler(input, sideTicket)
+        val aus = BlindAvcPictureAssembler(input, sideTicket)
         val nalsWithoutAud = BlindProtocol.splitAnnexB(fixture).filter { it[0].toInt() and 31 != 9 }
         var lastNal: BlindAvcNalStream.Nal? = null
         nalsWithoutAud.forEachIndexed { i, nal ->
@@ -188,11 +193,120 @@ class BlindAvcPipelineTest {
             val encoded = input.accept(sideTicket, side, i.toLong(), sample, sample, proof, record(side,nal))
                 as BlindEncodedInput.Result.Encoded
             val unit = (normalizer.offer(encoded,sample,proof) as BlindAvcNalStream.Result.Units).units.single()
-            assertSame(BlindAvcAudAssembler.Result.Waiting, aus.offer(unit,sample,proof))
+            assertNotSame(BlindAvcPictureAssembler.Result.Rejected, aus.offer(unit,sample,proof))
             lastNal = unit
         }
         val duplicate = requireNotNull(lastNal)
-        assertSame(BlindAvcAudAssembler.Result.Rejected, aus.offer(duplicate, duplicate.sampledAtMs, proof))
+        assertSame(BlindAvcPictureAssembler.Result.Rejected, aus.offer(duplicate, duplicate.sampledAtMs, proof))
         assertFalse(input.current(sideTicket, duplicate.sampledAtMs, proof))
     }
+
+    @Test
+    fun `non AUD multislice pictures group by primary identity on all routes`() {
+        val nals = BlindProtocol.splitAnnexB(multiSlice)
+        assertEquals(listOf(7,8,5,5,1,1,1,1,1,1,1,1),nals.map { it[0].toInt() and 31 })
+        val expected = listOf(nals.take(4)) + nals.drop(4).chunked(2).take(3)
+        for (route in BlindEncodedInput.Route.values()) {
+            val p = BlindAvcPipeline.open(plan(route),route,0,proof,1000)!!
+            val chunks = if (route == BlindEncodedInput.Route.RING_GRID) multiSlice.asList().chunked(3).map { it.toByteArray() } else nals
+            val units = chunks.flatMapIndexed { i, data ->
+                val t = i+1L
+                val r = p.feed(record(route,data),100+t,proof,listOf(BlindAvcPipeline.SampleProof(t,t)))
+                assertTrue("route=$route record=$i result=$r",r is BlindAvcPipeline.Result.Candidates)
+                (r as BlindAvcPipeline.Result.Candidates).units
+            }
+            assertEquals(4,units.size)
+            assertEquals(listOf(0L,1L,2L,3L),units.map { it.sequence })
+            assertEquals(listOf(true,false,false,false),units.map { it.idr })
+            assertTrue(units.all { it.config.width==64 && it.config.height==64 })
+            expected.forEachIndexed { i, group ->
+                assertArrayEquals(group.fold(byteArrayOf()) { all, nal -> all + byteArrayOf(0,0,0,1) + nal },units[i].annexB)
+            }
+            if (route != BlindEncodedInput.Route.RING_GRID) assertEquals(listOf(1L,5L,7L,9L),units.map { it.sampledAtMs })
+            p.close()
+        }
+    }
+
+    @Test
+    fun `invalid picture structures cannot emit or remain live`() {
+        val route = BlindEncodedInput.Route.LEFT_SIDE
+        val nals = BlindProtocol.splitAnnexB(multiSlice)
+        val cases = listOf(
+            listOf(nals[0],nals[1],nals[3]), // initial slice not macroblock zero
+            listOf(nals[0],nals[1],nals[2],nals[2]), // duplicate first slice of same identity
+            listOf(nals[0],nals[2]), // PPS missing
+            listOf(byteArrayOf(0x67,0x42)), // truncation
+            listOf(nals[0],nals[1],byteArrayOf(0x62,1)), // partitioned VCL unsupported
+            listOf(nals[0],nals[1],nals[2],nals[3],nals[4],nals[5],nals[0].copyOf().also { it[3] = (it[3].toInt()+1).toByte() }) // changed SPS after first picture
+        )
+        for (case in cases) {
+            val p = BlindAvcPipeline.open(plan(route),route,0,proof,1000)!!
+            val last = case.mapIndexed { i,data ->
+                p.feed(record(route,data),i+1L,proof,listOf(BlindAvcPipeline.SampleProof(i+1L,i+1L)))
+            }.last()
+            assertSame(BlindAvcPipeline.Result.Rejected,last)
+            assertFalse(p.alive(100,proof))
+        }
+    }
+
+    private class FakeCodec : BlindAvcDecodeSession.Backend {
+        var starts = 0; var closes = 0; var busy = false; var startFailure = false; var closeFailure = false
+        val tokens = mutableListOf<Long>()
+        var output: BlindAvcDecodeSession.Output? = null
+        override fun start(config: BlindAvcPicture.Config) { starts++; if (startFailure) error("fixture") }
+        override fun queue(bytes: ByteArray, ptsUs: Long): Boolean {
+            if (busy) return false
+            assertTrue(bytes.isNotEmpty()); tokens.add(ptsUs); return true
+        }
+        override fun take() = output.also { output = null }
+        override fun close() { closes++; if (closeFailure) error("fixture") }
+    }
+
+    @Test
+    fun `codec token tracks out of order output and clears ownership on terminal or permission loss`() {
+        val route = BlindEncodedInput.Route.RIGHT_SIDE
+        fun open(codec: FakeCodec): Pair<BlindAvcDecodeSession,List<BlindAvcPictureAssembler.AccessUnit>> {
+            val session = BlindAvcDecodeSession.open(plan(route),route,0,proof,1000) { codec }!!
+            val units = BlindProtocol.splitAnnexB(multiSlice).flatMapIndexed { i,nal ->
+                (session.feed(record(route,nal),i+1L,proof,listOf(BlindAvcPipeline.SampleProof(i+1L,i+1L))) as BlindAvcPipeline.Result.Candidates).units
+            }
+            return session to units
+        }
+        val codec = FakeCodec(); val (session,units) = open(codec)
+        codec.busy = true
+        assertEquals(BlindAvcDecodeSession.Enqueue.Busy,session.submit(units[0],20,proof))
+        codec.busy = false
+        assertEquals(BlindAvcDecodeSession.Enqueue.Queued,session.submit(units[0],21,proof))
+        assertEquals(BlindAvcDecodeSession.Enqueue.Queued,session.submit(units[1],22,proof))
+        assertEquals(1,codec.starts); assertEquals(listOf(1000L,2000L),codec.tokens)
+        codec.output = BlindAvcDecodeSession.Output(2000,64)
+        val second = (session.drain(23,proof) as BlindAvcDecodeSession.Drain.Frame).value
+        assertEquals(1L,second.sequence); assertEquals(units[1].sampledAtMs,second.sampledAtMs)
+        codec.output = BlindAvcDecodeSession.Output(1000,64)
+        val first = (session.drain(24,proof) as BlindAvcDecodeSession.Drain.Frame).value
+        assertEquals(0L,first.sequence); assertTrue(session.current(first,25,proof))
+        assertSame(BlindAvcPipeline.Result.Ended,session.eof())
+        assertFalse(session.current(first,26,proof)); assertEquals(1,codec.closes); assertTrue(session.decoderCleanupConfirmed())
+        assertSame(BlindAvcDecodeSession.Drain.Rejected,session.drain(27,proof)); assertEquals(1,codec.closes)
+
+        val other = FakeCodec(); val (foreign,_) = open(other)
+        assertEquals(BlindAvcDecodeSession.Enqueue.Rejected,foreign.submit(units[0],20,proof))
+        assertEquals(0,other.starts)
+        val lost = FakeCodec(); val (losing,losingUnits) = open(lost)
+        assertEquals(BlindAvcDecodeSession.Enqueue.Queued,losing.submit(losingUnits[0],20,proof))
+        lost.output = BlindAvcDecodeSession.Output(1000,64)
+        assertSame(BlindAvcDecodeSession.Drain.Rejected,losing.drain(21,proof.copy(sourceLeaseConfirmed=false)))
+        assertEquals(1,lost.closes)
+        val unknown = FakeCodec(); val (unmatched,unmatchedUnits) = open(unknown)
+        assertEquals(BlindAvcDecodeSession.Enqueue.Queued,unmatched.submit(unmatchedUnits[0],20,proof))
+        unknown.output = BlindAvcDecodeSession.Output(9999,64)
+        assertSame(BlindAvcDecodeSession.Drain.Rejected,unmatched.drain(21,proof)); assertEquals(1,unknown.closes)
+        val broken = FakeCodec().also { it.startFailure = true }; val (failed,failedUnits) = open(broken)
+        assertEquals(BlindAvcDecodeSession.Enqueue.Rejected,failed.submit(failedUnits[0],20,proof)); assertEquals(1,broken.closes)
+        val uncertain = FakeCodec().also { it.closeFailure = true }; val (closing,closingUnits) = open(uncertain)
+        assertEquals(BlindAvcDecodeSession.Enqueue.Queued,closing.submit(closingUnits[0],20,proof))
+        closing.close()
+        assertEquals(1,uncertain.closes); assertFalse(closing.decoderCleanupConfirmed()); assertFalse(closing.alive(21,proof))
+    }
+
 }
