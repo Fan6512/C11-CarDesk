@@ -33,7 +33,7 @@ internal class AisFrameChannel(
         check(Thread.currentThread() === owner && !closed && !consuming)
         consuming = true
         try {
-            require(message.sendingUid == Process.myUid() && message.what == 5)
+            require(message.sendingUid == Process.myUid() && message.what == AisWire.FRAME)
             val data = message.data
             require(data.containsKey("visibility") && data.containsKey("sequence"))
             receiver.receive(message.arg1, data.getLong("sequence"), data.getLong("visibility"),
@@ -48,7 +48,7 @@ internal class AisFrameChannel(
     }
 
     private fun acknowledge(slot: Int, sequence: Long): Boolean {
-        val ack = Message.obtain(null, 3, slot, 0)
+        val ack = Message.obtain(null, AisWire.ACK, slot, 0)
         ack.replyTo = reply
         ack.data = Bundle().apply { putLong("sequence", sequence) }
         service.send(ack)

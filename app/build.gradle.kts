@@ -221,3 +221,22 @@ tasks.register("assembleBlindFusionCandidate") {
         throw GradleException("HOLD: reviewed and authorized blind-assistant integration is missing; no fused candidate was produced.")
     }
 }
+
+// Local opt-in only. Do not change release/system, the source-only CI or the delivery gate.
+providers.gradleProperty("ais839Input").orNull?.let { input ->
+    val apk = rootProject.file(input)
+    val script = rootProject.file("scripts/extract-ais839.py")
+    val staging = layout.buildDirectory.dir("generated/ais839/jni")
+    val extract = tasks.register<Exec>("stageAis839") {
+        inputs.files(apk, script)
+        outputs.dir(staging)
+        outputs.upToDateWhen { false }
+        doFirst { project.delete(staging.get().asFile) }
+        commandLine("python3", script, apk, staging.get().file("arm64-v8a/liblegacyais.so").asFile)
+    }
+    android.sourceSets.getByName("debug").apply {
+        manifest.srcFile("src/aisParked/AndroidManifest.xml")
+        jniLibs.srcDir(staging)
+    }
+    tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach { dependsOn(extract) }
+}
