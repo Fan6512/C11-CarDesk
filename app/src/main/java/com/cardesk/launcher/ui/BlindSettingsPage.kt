@@ -14,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.cardesk.launcher.blind.BlindPreviewEdit
+import com.cardesk.launcher.blind.BlindDemoPlayback
 import com.cardesk.launcher.blind.BlindPreviewSettings as Config
 import com.cardesk.launcher.core.Palette
 import com.cardesk.launcher.core.Prefs
@@ -22,7 +23,7 @@ import com.cardesk.launcher.core.perm.PermId
 import com.cardesk.launcher.core.perm.PermissionCenter
 import com.cardesk.launcher.ui.anim.Motion
 
-/** SettingsOverlay-owned, theme-linked preview editor. No camera, display, shell or permission acquisition code. */
+/** SettingsOverlay-owned preview editor; no OEM source, vehicle display, shell or permission acquisition. */
 internal class BlindSettingsPage(
     private val context: Context,
     private val prefs: Prefs,
@@ -38,10 +39,18 @@ internal class BlindSettingsPage(
 ) {
     private var modal: FrameLayout? = null
     private var edit: BlindPreviewEdit? = null
+    private var activeDemo: BlindDemoTexture? = null
+    private fun stopDemo() {
+        val demo = activeDemo ?: return
+        activeDemo = null
+        demo.stop()
+        (demo.parent as? android.view.ViewGroup)?.removeView(demo)
+    }
     private fun read() = Config.decode(runCatching { prefs.stringValue(Config.PREF_KEY, "") }.getOrDefault(""))
     private fun edit() = BlindPreviewEdit(read()) { prefs.setStringValue(Config.PREF_KEY, Config.encode(it)) }
 
     fun dispose() {
+        stopDemo()
         edit?.cancel()
         edit = null
         modal?.let { root.removeView(it) }
@@ -174,6 +183,7 @@ internal class BlindSettingsPage(
         val scroll = ScrollView(context).apply { isFillViewport = false; addView(body, FrameLayout.LayoutParams(-1, -2)) }
         card.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f).also { it.topMargin = scale(8) })
         fun rebuild() {
+            stopDemo()
             val top = scroll.scrollY
             body.removeAllViews()
             builder(body, session, ::rebuild)
@@ -260,10 +270,27 @@ internal class BlindSettingsPage(
                 picture.window = value
                 add(card, picture, 4, scale(120))
                 val caption = label(card, summary(value), 16f, pal.textDim, gap = 6)
+                val demoStatus = label(card, "仅合成色条演示 · 不读取摄像头", 14f, pal.warn, gap = 6)
+                val demoSlot = FrameLayout(context)
+                add(card, demoSlot, 4, -2)
+                var demo: BlindDemoTexture? = null
+                fun currentDemoSettings(): BlindDemoPlayback.Settings {
+                    val latest = session.draft.windows(mode).let { if (isLeft) it.left else it.right }
+                    return BlindDemoPlayback.Settings(latest, session.draft.corrected)
+                }
+                add(card, action("播放合成视频演示（非实时）") {
+                    stopDemo()
+                    demoSlot.removeAllViews()
+                    val preview = BlindDemoTexture(context,currentDemoSettings()) { msg -> demoStatus.text = msg }
+                    demo = preview; activeDemo = preview
+                    demoSlot.addView(preview,FrameLayout.LayoutParams(-1,scale(120)))
+                    preview.start()
+                }, 6, scale(46))
                 fun refresh() {
                     val latest = session.draft.windows(mode).let { if (isLeft) it.left else it.right }
                     caption.text = summary(latest)
                     picture.window = latest
+                    if (activeDemo === demo) demo?.configure(currentDemoSettings())
                 }
                 if (isLeft) refreshLeft = ::refresh else refreshRight = ::refresh
                 fun change(update: (Config.Window) -> Config.Window) {
@@ -346,7 +373,7 @@ internal class BlindSettingsPage(
             session.modify { it.copy(standbyOptimize = b) }
         }
         add(panel, action("测试当前解码（未接通）"), 8, scale(56))
-        label(panel, "不改变原厂推流、不申请 VPN、不启用解码器或摄像头。", 16f, pal.warn, gap = 8)
+        label(panel, "不改变原厂推流、不申请 VPN、不启用真实来源或摄像头。", 16f, pal.warn, gap = 8)
         add(body, panel)
     }
 

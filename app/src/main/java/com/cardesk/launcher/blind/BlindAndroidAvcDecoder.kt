@@ -2,12 +2,18 @@ package com.cardesk.launcher.blind
 
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.media.MediaCodecInfo
+import android.media.Image
 import java.nio.ByteBuffer
 
 /** Standard Android hardware/software AVC decoder, synchronous, zero-wait buffer operations.
  * Isolated/offline ByteBuffer validation only. The caller must own a worker, not a UI thread.
- * No actual OEM source, Surface, render callback, display permit or permission flow is connected. */
-internal class BlindAndroidAvcDecoder : BlindAvcDecodeSession.Backend {
+ * No actual OEM source, native codec Surface, live display permit or permission flow is connected. */
+internal class BlindAndroidAvcDecoder(
+    // Scoped synchronous ByteBuffer image consumer, used only by the bundled synthetic preview.
+    // Image never escapes take(), is closed before releaseOutputBuffer, no render callback.
+    private val demoImage: ((Long, Image) -> Unit)? = null,
+) : BlindAvcDecodeSession.Backend {
     private var codec: MediaCodec? = null
     private var started = false
     private var closed = false
@@ -21,6 +27,8 @@ internal class BlindAndroidAvcDecoder : BlindAvcDecodeSession.Backend {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,config.width,config.height)
         format.setByteBuffer("csd-0",ByteBuffer.wrap(config.sps()))
         format.setByteBuffer("csd-1",ByteBuffer.wrap(config.pps()))
+        if (demoImage != null) format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
         expectedWidth = config.width; expectedHeight = config.height
         instance.configure(format,null,null,0)
         instance.start()
@@ -62,6 +70,10 @@ internal class BlindAndroidAvcDecoder : BlindAvcDecodeSession.Backend {
                         val valid = buffer != null && info.offset >= 0 && info.size > 0 &&
                             info.offset >= buffer.position() && info.offset <= buffer.limit() && info.size <= buffer.limit()-info.offset &&
                             (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0
+                        if (valid && demoImage != null) {
+                            val image = requireNotNull(instance.getOutputImage(index))
+                            try { demoImage.invoke(info.presentationTimeUs,image) } finally { image.close() }
+                        }
                         return BlindAvcDecodeSession.Output(info.presentationTimeUs,info.size,!valid)
                     } finally { instance.releaseOutputBuffer(index,false) }
                 }

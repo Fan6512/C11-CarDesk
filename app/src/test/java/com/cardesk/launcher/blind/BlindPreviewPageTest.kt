@@ -83,6 +83,13 @@ class BlindPreviewPageTest {
         tap(overlay, "左右窗口设置  ›")
         assertNotNull(find(overlay, "左侧窗口"))
         assertNotNull(find(overlay, "右侧窗口"))
+        assertNotNull(find(overlay, "播放合成视频演示（非实时）"))
+        assertNotNull(find(overlay, "仅合成色条演示 · 不读取摄像头"))
+        assertActionGaps(overlay)
+        // With unattached Robolectric view no native decoder can start; opening preview still does not
+        // persist configuration or enable runtime. Teardown must remove it with the dialog.
+        tap(overlay,"播放合成视频演示（非实时）")
+        assertNotNull(find(overlay,"正在准备合成视频 · 非实时"))
         overlay.showPageKey("blind") // page teardown cancels the dialog
         assertNull(find(overlay, "保存设置（预览）"))
         tap(overlay, "视频来源与画质  ›")
