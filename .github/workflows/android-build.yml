@@ -110,3 +110,33 @@ jobs:
           retention-days: 14
 
       # No APK upload while the sole fused candidate remains HOLD.
+
+  isolated-blind-dev-acceptance:
+    # One approved PR-specific development validation. No main/release/OTA/ordinary build lane.
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/blind-dex-merge' }}
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out exact reviewed PR source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Isolated debug APK and native API 28 emulator acceptance
+        env:
+          C11_REVIEWED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/validate-blind-dev-emulator.sh
+      - name: Upload only development acceptance evidence (not APK)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-blind-dev-evidence
+          path: ${{ runner.temp }}/c11-dev-evidence/
+          if-no-files-found: warn
+          retention-days: 7
