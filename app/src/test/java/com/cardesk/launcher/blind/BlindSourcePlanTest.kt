@@ -144,11 +144,11 @@ class BlindSourcePlanTest {
     }
 
     @Test
-    fun `observed shared 839 build is sides candidate even without comparable incremental but not identity`() {
+    fun `observed shared 839 build is AIS candidate even without comparable incremental but not identity`() {
         val arm = listOf("arm64-v8a")
         for (incremental in listOf(null, "", "non-numeric", "05190839")) {
             val candidate = BlindSourcePlan.observeFirmware(28, fp839, incremental, arm)
-            assertEquals(BlindSourcePlan.FirmwareObservation.SIDES_CANDIDATE, candidate)
+            assertEquals(BlindSourcePlan.FirmwareObservation.AIS_CANDIDATE, candidate)
             assertTrue(candidate.label.contains("车型待核实"))
         }
         assertEquals(BlindSourcePlan.FirmwareObservation.UNKNOWN, BlindSourcePlan.observeFirmware(28, fp839, "05190955", arm))
@@ -158,10 +158,21 @@ class BlindSourcePlanTest {
         assertFalse(BlindSourcePlan.resolve(c11(fp839).copy(confirmedC11 = false)).matched)
         val plan = BlindSourcePlan.resolve(c11(fp839))
         assertEquals(BlindSourcePlan.SourceKind.PHYSICAL_SIDES, plan.kind)
-        assertEquals(BlindSourcePlan.Backend.LEGACY_PUSH_SIDES, plan.backend)
+        assertEquals(BlindSourcePlan.Backend.C11_AIS_PHYSICAL, plan.backend)
+        assertEquals(plan, BlindSourcePlan.resolve(c11(fp839), BlindSourcePlan.SourceKind.PHYSICAL_SIDES))
+        assertFalse(plan.needsVpnReview)
         assertTrue(plan.needsAuthorizedOemSource)
         assertFalse(plan.ready)
         assertFalse(BlindSourcePlan.resolve(c11(fp839), BlindSourcePlan.SourceKind.C11_FOUR_IN_ONE).matched)
+    }
+
+    @Test
+    fun `839 raw frames cannot enter any encoded route even with valid evidence`() {
+        val plan = BlindSourcePlan.resolve(c11(fp839))
+        val evidence = BlindEncodedInput.Evidence(true, true, true, true)
+        for (route in BlindEncodedInput.Route.values()) {
+            assertNull(BlindEncodedInput().begin(plan, route, evidence, 100L, 50L))
+        }
     }
 
     @Test

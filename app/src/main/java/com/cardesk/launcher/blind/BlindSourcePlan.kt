@@ -2,8 +2,8 @@ package com.cardesk.launcher.blind
 
 /**
  * C11 取流协议候选判定，不是运行准备度或授权判定。
- * 原 APK 历史分析仅证实两种候选格式；当前不接入 ADB、系统属性、OEM 私有进程或 VPN。
- * 两条路径都没有经过审核的合法取流接口，不能直接启用，也不自动互相回退。
+ * 839 物理直出使用 AIS 原始帧，与两种编码输入隔离；当前不接入 ADB、系统属性、OEM 私有进程或 VPN。
+ * 各路径均没有经过审核的合法取流接口，不能直接启用，也不自动互相回退。
  */
 object BlindSourcePlan {
 
@@ -40,6 +40,9 @@ object BlindSourcePlan {
     enum class Backend {
         /** 环影只读缓冲（仅 05190955 固件）。 */
         C11_READ_ONLY_RING,
+
+        /** 839 自动/物理直出，原包 LegacyAisPipeline 交付原始帧。 */
+        C11_AIS_PHYSICAL,
 
         /** 左右接流协议候选。 */
         LEGACY_PUSH_SIDES,
@@ -107,7 +110,7 @@ object BlindSourcePlan {
 
     // 车主驻车实证：2023 C11 纯电也使用 05190839，原乐盯物理直出可用。
     // 该构建号可能跨车型共用，不是车型或动力类型识别依据。
-    private const val OBSERVED_SHARED_SIDES_BUILD = "05190839"
+    private const val OBSERVED_839_BUILD = "05190839"
     private val eightDigitBuild = Regex("[0-9]{8}")
     private val fingerprintPattern =
         Regex("qti/msmnile_gvmq/msmnile_gvmq:9/[^\\s/:]+/([0-9]{8}):[^\\s/:]+/[^\\s/:]+")
@@ -124,6 +127,7 @@ object BlindSourcePlan {
     /** Public firmware observation: candidate only, never a confirmed vehicle or ready source. */
     enum class FirmwareObservation(val label: String) {
         RING_CANDIDATE("环影读取候选（车型待核实）"),
+        AIS_CANDIDATE("AIS 物理直出候选（车型待核实）"),
         SIDES_CANDIDATE("侧视推流候选（车型待核实）"),
         UNKNOWN("待核实"),
     }
@@ -137,10 +141,14 @@ object BlindSourcePlan {
         val build = buildSegment(fingerprint) ?: return FirmwareObservation.UNKNOWN
         // 839 的实车增量值非八位数字或缺失，不能假定存在可比较的数值。
         // 仅对此已观察的完整指纹放行「协议候选」；有可比较而冲突的版本仍拒绝。
-        val observed839WithoutComparableIncremental = build == OBSERVED_SHARED_SIDES_BUILD &&
+        val observed839WithoutComparableIncremental = build == OBSERVED_839_BUILD &&
             (incremental == null || !eightDigitBuild.matches(incremental))
         if (incremental != build && !observed839WithoutComparableIncremental) return FirmwareObservation.UNKNOWN
-        return if (build == C11_RING_BUILD) FirmwareObservation.RING_CANDIDATE else FirmwareObservation.SIDES_CANDIDATE
+        return when (build) {
+            OBSERVED_839_BUILD -> FirmwareObservation.AIS_CANDIDATE
+            C11_RING_BUILD -> FirmwareObservation.RING_CANDIDATE
+            else -> FirmwareObservation.SIDES_CANDIDATE
+        }
     }
 
     /** 是否为允许环影只读缓冲的 `05190955` 构建。 */
@@ -188,6 +196,15 @@ object BlindSourcePlan {
                 unsupported(
                     effective,
                     "此车机版本的物理直出可能影响原车 360，暂不可用；请改用「21、22款四合一」。",
+                )
+            } else if (buildSegment(device.fingerprint) == OBSERVED_839_BUILD) {
+                Plan(
+                    backend = Backend.C11_AIS_PHYSICAL,
+                    kind = effective,
+                    label = "物理直出（AIS 原始帧候选）",
+                    reason = "原厂依赖版本、相机互斥与退出释放待核实，当前不可启动。",
+                    needsVpnReview = false,
+                    needsAuthorizedOemSource = true,
                 )
             } else {
                 pushSidesPlan()
