@@ -6,7 +6,6 @@ import android.media.Image
 import android.os.SystemClock
 import com.cardesk.launcher.R
 import java.io.DataInputStream
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Isolated fixed-asset demonstration, not a live source or display authorization path. */
 internal object BlindDemoPlayback {
@@ -14,12 +13,16 @@ internal object BlindDemoPlayback {
     data class Frame(val pixels: IntArray, val sequence: Int)
     enum class End { Completed, Cancelled, Failed, Busy, CleanupUnconfirmed }
     // No overlap even when a prior dialog detaches while the worker is stopping.
-    private val occupied = AtomicBoolean(false)
+    private val gate = BlindDemoDecoderGate()
 
     fun play(resources: Resources, cancelled: () -> Boolean, settings: () -> Settings,
         frame: (Frame) -> Unit): End {
         if (cancelled()) return End.Cancelled
-        if (!occupied.compareAndSet(false,true)) return End.Busy
+        when (gate.tryStart()) {
+            BlindDemoDecoderGate.Start.Started -> Unit
+            BlindDemoDecoderGate.Start.Busy -> return End.Busy
+            BlindDemoDecoderGate.Start.CleanupUnconfirmed -> return End.CleanupUnconfirmed
+        }
         var decoder: BlindAndroidAvcDecoder? = null
         var result = End.Failed
         var released = false
@@ -68,7 +71,8 @@ internal object BlindDemoPlayback {
         } finally {
             released = try { decoder?.close(); true } catch (_: Exception) { false }
             // Unknown native release is not a permit to start another decoder in this process.
-            if (released) occupied.set(false) else result = End.CleanupUnconfirmed
+            gate.finish(released)
+            if (!released) result = End.CleanupUnconfirmed
         }
         return result
     }
