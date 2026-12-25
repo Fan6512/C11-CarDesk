@@ -63,6 +63,7 @@ jobs:
             --tests "com.cardesk.launcher.vehicle.powertrain.*" \
             --tests "com.cardesk.launcher.vehicle.signal.*" \
             --tests "com.cardesk.launcher.core.perm.*" \
+            --tests "com.cardesk.launcher.blind.*" \
             --tests "com.cardesk.launcher.core.log.LogAnalyzerTest"
 
       - name: Run broad unit tests
@@ -72,6 +73,22 @@ jobs:
 
       - name: Assemble debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
+
+      - name: Verify no embedded blind-assistant APK
+        run: |
+          python3 - <<'PY_CHECK'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          artifacts = list(Path("app/build/outputs/apk/debug").glob("*.apk"))
+          if not artifacts:
+              raise SystemExit("No debug APK to inspect")
+          for artifact in artifacts:
+              with ZipFile(artifact) as apk:
+                  if any(n.lower().startswith("assets/blind/") and n.lower().endswith(".apk")
+                         for n in apk.namelist()):
+                      raise SystemExit("Embedded third-party blind assistant is not allowed")
+          PY_CHECK
 
       - name: Upload unit test reports
         if: always()

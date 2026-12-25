@@ -433,7 +433,7 @@ class KeyActionExecutor(
         )
         onExecuted?.invoke(action, source)
         when (action.action) {
-            Prefs.ACTION_DRIVE_MODE -> switchDriveMode(action.driveMode, source)
+            Prefs.ACTION_DRIVE_MODE -> showDriveModeConfirmationHint()
             Prefs.ACTION_360_TOGGLE -> toggle360(source)
             Prefs.ACTION_VOICE_ASSIST -> launchOemVoice(source)
             Prefs.ACTION_DIM_NAVI_CAST_TOGGLE -> toggleNaviCast(source)
@@ -451,7 +451,12 @@ class KeyActionExecutor(
     fun runAction(action: KeyActionResolver.Action, source: String): Boolean {
         // Check the same immutable task that will run, including after a delayed click.
         val task = BroadcastActions.taskFor(action, prefs)
-        if (!BroadcastActions.permits(action, task)) return false
+        if (!BroadcastActions.permits(action, task)) {
+            // OEM-facing actions must remain non-disruptive when a gesture was
+            // not authorized. Record the reason without consuming its broadcast.
+            Logx.i(LogTags.KEYS, "快捷键动作未执行：安全限制或绑定不完整", "action" to action.action)
+            return false
+        }
         return when (action.action) {
             Prefs.ACTION_AUTOMATION -> {
                 val checked = task ?: return false
@@ -468,13 +473,8 @@ class KeyActionExecutor(
         }
     }
 
-    /**
-     * 切驾驶模式。
-     *
-     * 目标非法 / 已经在目标模式 ⇒ 记日志后不动（不打扰用户）。
-     */
-    private fun switchDriveMode(target: Int, source: String) {
-        // 方控快捷动作不绕过桌面双重确认。
+    /** 可信本地入口只给出提示，不绕过桌面的二次确认。 */
+    private fun showDriveModeConfirmationHint() {
         Toast.makeText(context, "请在桌面驾驶模式面板确认切换", Toast.LENGTH_SHORT).show()
     }
 
@@ -589,6 +589,11 @@ class KeyActionExecutor(
         if (task == null) {
             Logx.w(LogTags.KEYS, "按键增强：自动任务不存在", "source" to source, "id" to taskId)
             Toast.makeText(context, "这条自动任务已经被删了", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!BroadcastActions.permitsTask(task)) {
+            Toast.makeText(context, "快捷键仅支持打开应用或播报文字的任务", Toast.LENGTH_SHORT).show()
+            Logx.i(LogTags.KEYS, "快捷键动作未执行：安全限制或绑定不完整", "action" to task.action)
             return
         }
         val outcome = rc {

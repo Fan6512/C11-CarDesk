@@ -265,7 +265,7 @@ internal class FileLogSink(context: Context) {
                 degraded = true
                 Log.w(LogTags.LOG, "file log write failed: out of space, stop persisting logs")
             } else {
-                Log.w(LogTags.LOG, "file log write failed: ${e.message}")
+                Log.w(LogTags.LOG, "file log write failed: ${e.javaClass.simpleName}")
             }
         }
     }
@@ -336,7 +336,7 @@ internal class FileLogSink(context: Context) {
     private fun reopen(target: File): FileOutputStream? = try {
         FileOutputStream(target, true).also { stream = it }
     } catch (e: Throwable) {
-        Log.w(LogTags.LOG, "open log file failed: ${e.message}")
+        Log.w(LogTags.LOG, "open log file failed: ${e.javaClass.simpleName}")
         stream = null
         current = null
         writtenBytes = 0L

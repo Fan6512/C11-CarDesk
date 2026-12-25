@@ -322,17 +322,17 @@ object PermissionCenter {
         // 让车控 IO 把之前记下的「写设置/读日志被拦截」锁清掉，切回直连
         runCatching { LeapIo.refreshChannelLocks() }
         val fresh = checkAll(app, freshProbe = true)
-        val stillMissing = remaining.filter { id -> fresh.any { st -> st.id == id && !st.granted } }
+        val pending = remaining.filter { id -> fresh.none { st -> st.id == id && st.granted } }
+        val unconfirmed = fresh.filter { it.id in pending && it.unconfirmed }
         val msg = when {
-            stillMissing.isEmpty() -> "静默授权完成，所选 ${remaining.size} 项已全部生效"
-            stillMissing.size < remaining.size -> {
-                val titles = stillMissing.map { PermCatalog.spec(it).title }.joinToString("、")
-                "部分权限已生效，仍差：$titles（可点对应项继续走系统弹窗/设置页）"
+            pending.isEmpty() -> "静默授权完成，所选 ${remaining.size} 项已全部生效"
+            unconfirmed.isNotEmpty() -> {
+                val titles = pending.map { PermCatalog.spec(it).title }.joinToString("、")
+                "已尝试授权，待确认或未生效：$titles。部分系统只读检测无法确认权限。"
             }
-            else -> {
-                val tail = out.takeLast(80).replace('\n', ' ').trim()
-                "静默通道执行后仍有权限未放行" + (if (tail.isNotEmpty() && !out.contains(PermCatalog.SCRIPT_DONE_MARK)) "（$tail）" else "（部分 ROM 需在系统设置页手动开启）")
-            }
+            out.lineSequence().none { it.trim() == PermCatalog.SCRIPT_DONE_MARK } ->
+                "静默授权执行结果未确认，请查看权限自查或在系统设置中手动授权"
+            else -> "静默授权后部分权限未生效，请在权限面板查看各项结果"
         }
         return ShellGrantOutcome(fresh, shellTried = true, message = msg)
     }

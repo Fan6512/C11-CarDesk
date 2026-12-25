@@ -19,6 +19,14 @@ class PermModelsTest {
         assertTrue(PermCatalog.shouldPromptStartupDialog(states + PermItemStatus(PermId.READ_LOGS, false)))
     }
 
+    @Test fun manualReadbackDoesNotTreatShellCompletionAsPermissionOrDenial() {
+        assertEquals(ManualGrantReadback.PENDING, ManualGrantReadback.fromChecks(true, false, true))
+        assertEquals(ManualGrantReadback.PENDING, ManualGrantReadback.fromChecks(true, true, false))
+        assertEquals(ManualGrantReadback.NOT_CONFIRMED, ManualGrantReadback.fromChecks(false, false, true))
+        assertEquals(ManualGrantReadback.CONFIRMED, ManualGrantReadback.fromChecks(false, true, true))
+        assertEquals(ManualGrantReadback.CONFIRMED, ManualGrantReadback.fromChecks(true, true, true))
+    }
+
     private fun snapshot(vararg denied: PermId): List<PermItemStatus> =
         PermCatalog.ALL.map { PermItemStatus(it.id, granted = it.id !in denied, detail = "") }
 

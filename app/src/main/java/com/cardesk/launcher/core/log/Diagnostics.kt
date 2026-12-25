@@ -181,7 +181,7 @@ object Diagnostics {
                 zos.putNextEntry(ZipEntry("summary.txt"))
                 zos.write(summary.toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
-                // M 日志检测工具：随诊断包附带健康自检报告、异常筛选原文（含堆栈续行）与动力/信号/ADB 快照。
+                // M 日志检测工具：随诊断包附带健康自检报告、脱敏异常索引与精简权限快照。
                 // 附件生成失败绝不能拖垮原有 summary.txt + logs/ 导出，独立兜底写错误说明。
                 runCatching {
                     val records = recordsByFile.flatten().takeLast(30_000)

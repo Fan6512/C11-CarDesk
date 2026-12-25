@@ -10,7 +10,7 @@ package com.cardesk.launcher.core.perm
  * - `MainActivity.handleNotificationPermissionResult`：缺通知使用权直接跳系统设置页，把桌面顶掉；
  * - `PermGrant.grantAsync`：只授 `READ_LOGS` + `WRITE_SECURE_SETTINGS` 两项，且未连 ADB 时会主动拉起 USB 调试授权框。
  *
- * 现在统一为：**启动后台双层自查 → 缺必需权限弹统一面板（缺推荐权限给轻提示）→ 按通道能力静默授予或逐项引导**。
+ * 现在统一为：**启动后台只读自查 → 按需提示 → 仅用户主动选择后进入授权或逐项引导**。
  */
 
 /** 权限重要程度。 */
@@ -70,6 +70,22 @@ data class PermItemStatus(
     // Remains actionable in the manual panel, but must not be called a denial.
     val unconfirmed: Boolean = false,
 )
+
+/** 授权命令的结束标记只代表已尝试，不等于授予成功。 */
+internal enum class ManualGrantReadback(val summary: String) {
+    UNAVAILABLE("未执行补授权：需已连接 ADB 或权限底座"),
+    NOT_CONFIRMED("补授权执行结果未确认，请查看诊断日志或权限自查"),
+    PENDING("已尝试补授权，部分权限待确认；未做写入探针"),
+    CONFIRMED("系统已确认具备写安全设置和读日志权限");
+
+    companion object {
+        fun fromChecks(completed: Boolean, secure: Boolean, logs: Boolean): ManualGrantReadback = when {
+            secure && logs -> CONFIRMED
+            completed -> PENDING
+            else -> NOT_CONFIRMED
+        }
+    }
+}
 
 /** 一组需要**串行**发起的系统运行时权限申请。 */
 data class RuntimeBatch(

@@ -239,12 +239,13 @@ class KeyChannelBroadcastTest {
         assertFalse("上一曲配置应已移除", afterTexts.contains("上一曲"))
         assertFalse("下一曲配置应已移除", afterTexts.contains("下一曲"))
 
-        // 点击「切换驾驶模式」后应立即展开「目标驾驶模式」，无需切页
-        val driveChip = findTextView(overlay) { it.text == "切换驾驶模式" }
-        assertTrue("找不到切换驾驶模式选项", driveChip != null)
+        // 历史快捷键可见但不能执行车辆写入；不误导用户去设置目标模式。
+        val driveChip = findTextView(overlay) { it.text == "驾驶模式（快捷键停用）" }
+        assertTrue("找不到驾驶模式停用选项", driveChip != null)
         driveChip!!.performClick()
         shadowOf(Looper.getMainLooper()).idle()
-        assertTrue("选切换驾驶模式后应立即出现目标驾驶模式", collectTexts(overlay).contains("目标驾驶模式"))
+        assertTrue(collectTexts(overlay).any { it.contains("快捷键切换驾驶模式已停用") })
+        assertFalse(collectTexts(overlay).contains("目标驾驶模式"))
     }
 
     @Test

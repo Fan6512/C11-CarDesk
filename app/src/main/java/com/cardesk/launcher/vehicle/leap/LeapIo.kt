@@ -5,6 +5,7 @@ import android.content.Intent
 import android.provider.Settings
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
+import com.cardesk.launcher.core.perm.ManualGrantReadback
 import java.io.BufferedReader
 import java.io.InputStreamReader
 
@@ -109,14 +110,13 @@ object LeapIo {
     /**
      * 立刻借 shell 补一次授权（设置页那个按钮用）。
      *
-     * @return shell 回执里看到 grant-done
+     * @return 只读确认结果。ROM 可能假阴性，不能判成授权失败，也不写探针。
      */
-    fun grantNow(): Boolean {
-        val ctx = app ?: return false
-        if (!LeapShell.available()) return false
+    internal fun grantNow(): ManualGrantReadback {
+        val ctx = app ?: return ManualGrantReadback.UNAVAILABLE
+        if (!LeapShell.available()) return ManualGrantReadback.UNAVAILABLE
         val pkg = ctx.packageName
-        // 顺手把两条命令的错误输出也带回来：`pm grant` 失败的原因（最常见是
-        // 「Package … has not requested permission」——清单里没声明）以前是看不见的。
+        // 不记录 shell 原文；仅解析完整回执行，权限仍以只读回查为准。
         val out = runCatching {
             LeapShell.run(
                 "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS; " +
@@ -129,19 +129,18 @@ object LeapIo {
                 15_000,
             )
         }.getOrDefault("")
-        settingsBlocked = false
-        logcatBlocked = false
-        val ok = out.contains("grant-done")
-        // 立刻用「无害写入试探」回读真实结果（checkSelfPermission 对这两条系统权限不可靠）
+        // 无论脚本是否返回哨兵，仅在权限已确认时解除对应直连锁。
+        refreshChannelLocks()
+        val completed = out.lineSequence().any { it.trim() == "grant-done" }
         val secure = PermGrant.secureGranted(ctx)
+        val logs = PermGrant.logGranted(ctx)
         Logx.i(
             LogTags.VEHICLE, "借 shell 自授权",
-            "ok" to ok,
+            "completed" to completed,
             "secure" to secure,
-            "err" to out.lines().firstOrNull { it.contains("Error", true) || it.contains("Exception") || it.contains("not requested") }
-                .orEmpty(),
+            "logs" to logs,
         )
-        return ok && secure
+        return ManualGrantReadback.fromChecks(completed, secure, logs)
     }
 
     /** 给 [SpeechCtl] / [LeapStates] 用的上下文（同一份 applicationContext）。 */

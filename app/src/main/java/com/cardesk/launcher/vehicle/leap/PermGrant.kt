@@ -152,17 +152,17 @@ object PermGrant {
                 append("pm grant ").append(pkg).append(' ').append(READ_LOGS).append("; ")
                 append("appops set ").append(pkg).append(' ').append(APPOP_READ_LOGS).append(" allow; ")
                 append("pm grant ").append(pkg).append(' ').append(WRITE_SECURE).append("; ")
-                // 回读，把两个权限的最终状态带回日志，排障时不用再猜
-                append("dumpsys package ").append(pkg).append(" | grep -E '")
-                append(READ_LOGS.substringAfterLast('.')).append("|")
-                append(WRITE_SECURE.substringAfterLast('.')).append("'")
+                append("echo grant-done")
             }
             val out = runCatching { LeapLink.shell(script, 20_000) }.getOrDefault("")
-            Logx.i(LogTags.VEHICLE, "一次性授权：执行结果", "tail" to out.takeLast(400))
+            val completed = out.lineSequence().any { it.trim() == "grant-done" }
+            Logx.i(LogTags.VEHICLE, "一次性授权：执行结果", "completed" to completed)
 
             invalidateProbe()
-            val ok = allGranted(app)
-            if (ok) {
+            val result = com.cardesk.launcher.core.perm.ManualGrantReadback.fromChecks(
+                completed, secure = secureGranted(app), logs = logGranted(app),
+            )
+            if (result == com.cardesk.launcher.core.perm.ManualGrantReadback.CONFIRMED) {
                 val prefs = Prefs(app)
                 prefs.permGrantDone = true
                 // 光有 READ_LOGS 不代表 logd 真的放行（少数固件还看 appops）。
@@ -183,9 +183,9 @@ object PermGrant {
                     )
                 }
             } else {
-                val still = missing(app)
-                Logx.w(LogTags.VEHICLE, "一次性授权：仍有缺失", "missing" to still.joinToString("/"))
-                onDone(false, "还差：" + still.joinToString("、") + "（可再点一次）")
+                // 某些 ROM 的只读检测会假阴性；不把「未确认」说成授权失败，也不引导盲目重复。
+                Logx.w(LogTags.VEHICLE, "一次性授权：部分权限待确认", "completed" to completed)
+                onDone(false, result.summary)
             }
         }, "perm-grant").start()
     }

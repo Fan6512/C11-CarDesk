@@ -650,22 +650,15 @@ class MainActivity : Activity() {
      *
      * ## 现在
      *
-     * 崩溃时先把**线程名 + 完整堆栈**落进文件日志，再交给系统原来的处理流程
-     * （系统该弹框还是弹框、该杀进程还是杀进程 —— 我们不改变系统的行为，
-     * 只是**在进程消失之前把证据留下来**）。
+     * 开发日志模式保留有界异常类与项目代码栈帧，再交给系统原来的处理流程。
+     * 不把原始异常消息、线程名或完整系统栈写进应用日志。
      */
     private fun installCrashHandler() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching {
-                val trace = error.stackTraceToString().replace("\n", " <- ")
-                Logx.e(
-                    LogTags.APP,
-                    "未捕获异常（进程即将退出）",
-                    error,
-                    "thread" to thread.name,
-                    "stack" to trace,
-                )
+                Logx.e(LogTags.APP, "未捕获异常（进程即将退出）", error)
+                Logx.flush(timeoutMs = 250L)
             }
             previous?.uncaughtException(thread, error)
         }
@@ -675,9 +668,8 @@ class MainActivity : Activity() {
      * 统一启动权限自查（替代旧的三套分散逻辑：存储只问一次 / 定位单独弹框 / 通知使用权直接跳设置页）。
      *
      * - 延后 [STARTUP_PERM_CHECK_DELAY_MS] 等启动页淡出、首帧稳定后再跑，判定全在后台线程；
-     * - 先做系统特权 AppOps 自授（平台签名 system app 无感放行），再做权限 grant + AppOps 双层自查；
-     * - 缺「必需」或「推荐」权限且用户开着自动提醒 → 弹出统一权限面板并自动开通无线 ADB / 一次性授权补齐（`autoProvision = true`）；
-     *   面板自动模式只弹至多一次「允许 USB 调试」框，不连环弹运行时权限框，全部就绪自动收起；
+     * - 只读检查 grant 与 AppOps；缺必需或推荐权限时仅提示。
+     * - 不自动打开权限面板、开 ADB、安装或授权。
      * - 仅「可选」权限（录音频谱）缺失 → 只记日志不弹窗，绝不把桌面顶去系统设置页。
      */
     private fun scheduleStartupPermissionAudit(view: LauncherView) {
