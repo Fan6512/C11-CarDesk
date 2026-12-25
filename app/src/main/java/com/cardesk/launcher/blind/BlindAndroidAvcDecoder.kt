@@ -49,22 +49,15 @@ internal class BlindAndroidAvcDecoder : BlindAvcDecodeSession.Backend {
         repeat(8) {
             when (val index = instance.dequeueOutputBuffer(info,0)) {
                 MediaCodec.INFO_TRY_AGAIN_LATER -> return null
-                MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    val format = instance.outputFormat
-                    val width = format.getInteger(MediaFormat.KEY_WIDTH)
-                    val height = format.getInteger(MediaFormat.KEY_HEIGHT)
-                    val crop = listOf("crop-left", "crop-right", "crop-top", "crop-bottom")
-                    val hasCrop = crop.all(format::containsKey)
-                    check(hasCrop || crop.none(format::containsKey))
-                    val w = if (hasCrop) format.getInteger("crop-right").toLong()-format.getInteger("crop-left")+1 else width.toLong()
-                    val h = if (hasCrop) format.getInteger("crop-bottom").toLong()-format.getInteger("crop-top")+1 else height.toLong()
-                    check(w == expectedWidth.toLong() && h == expectedHeight.toLong())
-                }
+                MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> check(geometryMatches(instance.outputFormat))
                 MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> Unit
                 else -> {
                     check(index >= 0)
                     try {
                         if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) return@repeat
+                        // A stream-level notification alone is insufficient: validate the format of
+                        // this very output index, even if no format-change event was delivered.
+                        check(geometryMatches(instance.getOutputFormat(index)))
                         val buffer = instance.getOutputBuffer(index)
                         val valid = buffer != null && info.offset >= 0 && info.size > 0 &&
                             info.offset >= buffer.position() && info.offset <= buffer.limit() && info.size <= buffer.limit()-info.offset &&
@@ -75,6 +68,13 @@ internal class BlindAndroidAvcDecoder : BlindAvcDecodeSession.Backend {
             }
         }
         return null
+    }
+
+    private fun geometryMatches(format: MediaFormat): Boolean {
+        fun read(key: String): Int? = if (format.containsKey(key)) format.getInteger(key) else null
+        return BlindAvcOutputGeometry.matches(expectedWidth,expectedHeight,
+            read(MediaFormat.KEY_WIDTH),read(MediaFormat.KEY_HEIGHT),read("crop-left"),read("crop-right"),
+            read("crop-top"),read("crop-bottom"))
     }
 
     override fun close() {
