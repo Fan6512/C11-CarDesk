@@ -123,6 +123,117 @@ class BlindAvcPipelineTest {
         }
     }
 
+    // Independent synthetic private-SEI fixture. No real image, timestamp, or authenticated source.
+    private val metadataA = BlindAvcPicture.UntrustedOemSei(0x0000000102030405L,0x0000000302010000L,7L)
+    private val metadataB = metadataA.copy(sourceSequence = 8L)
+    private fun metadataPayload(value: BlindAvcPicture.UntrustedOemSei): ByteArray {
+        val body = ByteArray(44)
+        byteArrayOf(0x02,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x10,0x11,0x12,0x13,0x14,0x15,0x16)
+            .copyInto(body)
+        fun write(offset: Int, v: Long) {
+            repeat(8) { i -> body[offset+i] = (v ushr (8*i)).toByte() }
+        }
+        write(17,value.captureTimestampNs); write(25,value.monotonicTimestampNs); write(33,value.sourceSequence)
+        return body
+    }
+
+    private fun seiNal(vararg messages: Pair<Int,ByteArray>): ByteArray {
+        val rbsp = java.io.ByteArrayOutputStream()
+        fun extended(v: Int) {
+            var rem = v
+            while (rem >= 255) { rbsp.write(255); rem -= 255 }
+            rbsp.write(rem)
+        }
+        for ((type,payload) in messages) {
+            extended(type); extended(payload.size); rbsp.write(payload)
+        }
+        rbsp.write(0x80)
+        val nal = java.io.ByteArrayOutputStream()
+        nal.write(6)
+        var zeros = 0
+        for (byte in rbsp.toByteArray()) {
+            val v = byte.toInt() and 255
+            if (zeros == 2 && v <= 3) { nal.write(3); zeros = 0 }
+            nal.write(v)
+            zeros = if (v == 0) zeros+1 else 0
+        }
+        return nal.toByteArray()
+    }
+
+    @Test
+    fun `optional OEM SEI reads exact little endian fields and escaped bytes only as observation`() {
+        val payload = metadataPayload(metadataA)
+        val encoded = seiNal(260 to ByteArray(260) { 0x45 },5 to payload)
+        assertTrue(encoded.asList().windowed(3).any { it == listOf(0.toByte(),0.toByte(),3.toByte()) })
+        assertEquals(metadataA,BlindAvcPicture.observeSei(encoded).rawOrNull())
+        assertEquals(metadataA,BlindAvcPicture.observeSei(seiNal(5 to payload,5 to payload)).rawOrNull())
+        val unrelated = payload.copyOf().also { it[0] = 0x7f }
+        assertSame(BlindAvcPicture.SeiObservation.Absent,BlindAvcPicture.observeSei(seiNal(5 to unrelated)))
+        assertSame(BlindAvcPicture.SeiObservation.Absent,BlindAvcPicture.observeSei(seiNal(1 to byteArrayOf(1))))
+    }
+
+    @Test
+    fun `optional SEI malformed truncated oversized or contradictory metadata is unknown`() {
+        val valid = metadataPayload(metadataA)
+        val conflicting = metadataPayload(metadataB)
+        val good = seiNal(5 to valid)
+        val bad = listOf(
+            seiNal(5 to valid,5 to conflicting,5 to valid), // conflict is sticky
+            seiNal(5 to valid.copyOf(43)), // UUID matches, incomplete known layout
+            seiNal(5 to metadataPayload(metadataA.copy(captureTimestampNs = -1))),
+            seiNal(5 to valid.copyOf(15)),
+            good.copyOf(good.size-1), // missing rbsp trailing bits
+            byteArrayOf(6,5,44,1,0x80.toByte()), // truncated payload
+            byteArrayOf(6,0xff.toByte()), // truncated extended type
+            byteArrayOf(6,5,0xff.toByte()), // truncated extended size
+            byteArrayOf(6,0,0,3,4), // invalid EP
+            byteArrayOf(0x66)+good.copyOfRange(1,good.size), // invalid SEI header
+            byteArrayOf(6)+ByteArray(64*1024), // observation cap
+        )
+        for (nal in bad) assertSame(BlindAvcPicture.SeiObservation.Unknown,BlindAvcPicture.observeSei(nal))
+    }
+
+    @Test
+    fun `untrusted SEI follows only its access unit and codec token on both transports`() {
+        val groups = BlindProtocol.splitAnnexB(fixture).chunked(4)
+        val a = seiNal(5 to metadataPayload(metadataA))
+        val b = seiNal(5 to metadataPayload(metadataB))
+        val nals = groups[0].take(3)+listOf(a,a)+groups[0].last()+
+            groups[1].take(3)+listOf(a,b,a)+groups[1].last()+
+            groups[2]+groups[0].take(3)+b+groups[0].last()+
+            groups[0].take(2) // following AUD/prefix confirms fourth AU; no EOF flush
+        for (route in BlindEncodedInput.Route.values()) {
+            val codec = FakeCodec()
+            val session = BlindAvcDecodeSession.open(plan(route),route,0,proof,1000) { codec }!!
+            val output = mutableListOf<BlindAvcPictureAssembler.AccessUnit>()
+            nals.forEachIndexed { i,nal ->
+                val t = 1L+i
+                val bytes = if (route == BlindEncodedInput.Route.RING_GRID) byteArrayOf(0,0,0,1)+nal else nal
+                val r = session.feed(record(route,bytes),100+t,proof,listOf(BlindAvcPipeline.SampleProof(t,t)))
+                assertTrue("route=$route record=$i",r is BlindAvcPipeline.Result.Candidates)
+                output.addAll((r as BlindAvcPipeline.Result.Candidates).units)
+            }
+            assertEquals(4,output.size)
+            assertEquals(listOf(metadataA,null,null,metadataB),output.map { it.untrustedOemSei })
+            assertEquals(listOf(1L,7L,14L,18L),output.map { it.sampledAtMs }) // independent supplied evidence
+            assertEquals(BlindAvcDecodeSession.Enqueue.Queued,session.submit(output[0],150,proof))
+            assertEquals(BlindAvcDecodeSession.Enqueue.Queued,session.submit(output[1],151,proof))
+            assertEquals(listOf(1000L,2000L),codec.tokens)
+            codec.output = BlindAvcDecodeSession.Output(2000,64)
+            val second = (session.drain(152,proof) as BlindAvcDecodeSession.Drain.Frame).value
+            assertNull(second.untrustedOemSei); assertEquals(7L,second.sampledAtMs)
+            codec.output = BlindAvcDecodeSession.Output(1000,64)
+            val first = (session.drain(153,proof) as BlindAvcDecodeSession.Drain.Frame).value
+            assertEquals(metadataA,first.untrustedOemSei); assertEquals(1L,first.sampledAtMs)
+            session.close()
+            assertFalse(session.current(first,154,proof))
+            val withoutProof = BlindAvcPipeline.open(plan(route),route,0,proof,1000)!!
+            val bytes = if (route == BlindEncodedInput.Route.RING_GRID) byteArrayOf(0,0,0,1)+a else a
+            assertSame(BlindAvcPipeline.Result.Rejected,withoutProof.feed(record(route,bytes),1,proof))
+            assertNull(BlindAvcDecodeSession.open(plan(route),route,0,proof.copy(captureTimeConfirmed=false),1000))
+        }
+    }
+
     @Test
     fun `pipeline rejects missing extra and stale proofs then closes all input stages`() {
         val route = BlindEncodedInput.Route.LEFT_SIDE

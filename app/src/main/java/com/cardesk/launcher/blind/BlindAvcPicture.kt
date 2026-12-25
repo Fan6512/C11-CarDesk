@@ -22,26 +22,91 @@ internal object BlindAvcPicture {
         val idrId: Int, val pocLsb: Int, val deltaBottom: Int, val delta0: Int, val delta1: Int)
     data class Slice(val firstMb: Int, val identity: Identity, val config: Config)
 
-    private class Bits(nal: ByteArray, cap: Int) {
-        private val data: ByteArray
-        private var pos = 0
-        init {
-            need(nal.size in 2..cap)
-            val out = ByteArrayOutputStream()
-            var zeros = 0
-            for (i in 1 until nal.size) {
-                val b = nal[i].toInt() and 255
-                if (zeros == 2 && b == 3) {
-                    need(i + 1 < nal.size && (nal[i+1].toInt() and 255) <= 3)
-                    zeros = 0
-                    continue
-                }
-                need(zeros != 2 || b > 2)
-                out.write(b)
-                zeros = if (b == 0) zeros + 1 else 0
-            }
-            data = out.toByteArray()
+    /** Observed private SEI payload values only: no trusted clock domain, source identity,
+     * frame freshness, capture proof, or resource/permission authority follows from this data. */
+    data class UntrustedOemSei(val captureTimestampNs: Long, val monotonicTimestampNs: Long, val sourceSequence: Long)
+    sealed class SeiObservation {
+        object Absent : SeiObservation()
+        object Unknown : SeiObservation()
+        data class Observed(val raw: UntrustedOemSei) : SeiObservation()
+
+        fun combine(next: SeiObservation): SeiObservation = when {
+            this === Unknown || next === Unknown -> Unknown
+            this === Absent -> next
+            next === Absent || this == next -> this
+            else -> Unknown // conflicting valid values must not overwrite earlier evidence
         }
+        fun rawOrNull(): UntrustedOemSei? = (this as? Observed)?.raw
+    }
+
+    /** Shared unchanged EBSP-to-RBSP validation for AVC headers and optional SEI observation. */
+    private fun rbsp(nal: ByteArray, cap: Int): ByteArray {
+        need(nal.size in 2..cap)
+        val out = ByteArrayOutputStream()
+        var zeros = 0
+        for (i in 1 until nal.size) {
+            val b = nal[i].toInt() and 255
+            if (zeros == 2 && b == 3) {
+                need(i + 1 < nal.size && (nal[i+1].toInt() and 255) <= 3)
+                zeros = 0
+                continue
+            }
+            need(zeros != 2 || b > 2)
+            out.write(b)
+            zeros = if (b == 0) zeros + 1 else 0
+        }
+        return out.toByteArray()
+    }
+
+    // Static protocol observation from the original user-provided APK. Layout is evidence only:
+    // H.264 user_data_unregistered (payload type 5), minimum 44 bytes, this exact UUID.
+    // The byte at offset 16 and other trailing bytes have no verified meaning.
+    private val oemSeiUuid = byteArrayOf(0x02,0x02,0x03,0x04,0x05,0x06,0x07,0x08,
+        0x09,0x10,0x11,0x12,0x13,0x14,0x15,0x16)
+
+    fun observeSei(nal: ByteArray): SeiObservation = try {
+        need(nal.size >= 2 && nal[0] == 6.toByte())
+        val data = rbsp(nal,64*1024) // optional bounded inspection; video bytes stay unchanged
+        var at = 0
+        var count = 0
+        var result: SeiObservation = SeiObservation.Absent
+        fun extended(): Int {
+            var total = 0
+            while (true) {
+                need(at < data.size)
+                val part = data[at++].toInt() and 255
+                total += part // bounded by the 64 KiB input
+                if (part != 255) return total
+            }
+        }
+        fun little64(offset: Int): Long {
+            var out = 0L
+            repeat(8) { i -> out = out or ((data[offset+i].toLong() and 255L) shl (8*i)) }
+            return out
+        }
+        while (at < data.size && !(at == data.lastIndex && data[at] == 0x80.toByte())) {
+            need(++count <= 1024)
+            val type = extended()
+            val size = extended()
+            need(size <= data.size - at)
+            if (type == 5) {
+                need(size >= oemSeiUuid.size)
+                if (oemSeiUuid.indices.all { data[at+it] == oemSeiUuid[it] }) {
+                    need(size >= 44)
+                    val raw = UntrustedOemSei(little64(at+17),little64(at+25),little64(at+33))
+                    need(raw.captureTimestampNs >= 0 && raw.monotonicTimestampNs >= 0 && raw.sourceSequence >= 0)
+                    result = result.combine(SeiObservation.Observed(raw))
+                }
+            }
+            at += size
+        }
+        need(at == data.lastIndex && data[at] == 0x80.toByte()) // rbsp_trailing_bits
+        result
+    } catch (_: IllegalArgumentException) { SeiObservation.Unknown }
+
+    private class Bits(nal: ByteArray, cap: Int) {
+        private val data = rbsp(nal,cap)
+        private var pos = 0
         fun bits(n: Int): Int {
             need(n in 0..24 && pos <= data.size * 8 - n)
             var value = 0
@@ -140,7 +205,8 @@ internal object BlindAvcPicture {
 /** An AUD or the next *different* primary picture is a boundary, never a transport record or slice count. */
 internal class BlindAvcPictureAssembler(private val input: BlindEncodedInput, private val ticket: BlindEncodedInput.Ticket) {
     class AccessUnit internal constructor(val ticket: BlindEncodedInput.Ticket, bytes: ByteArray,
-        val sampledAtMs: Long, val idr: Boolean, val config: BlindAvcPicture.Config, val sequence: Long) {
+        val sampledAtMs: Long, val idr: Boolean, val config: BlindAvcPicture.Config, val sequence: Long,
+        val untrustedOemSei: BlindAvcPicture.UntrustedOemSei?) {
         private val data = bytes.copyOf()
         val annexB: ByteArray get() = data.copyOf()
     }
@@ -162,6 +228,7 @@ internal class BlindAvcPictureAssembler(private val input: BlindEncodedInput, pr
     private var closed = false
     private var aud = false
     private var prefixCount = 0
+    private var sei: BlindAvcPicture.SeiObservation = BlindAvcPicture.SeiObservation.Absent
 
     fun offer(nal: BlindAvcNalStream.Nal, now: Long, evidence: BlindEncodedInput.Evidence): Result = try {
         checked(nal, now, evidence)
@@ -192,6 +259,7 @@ internal class BlindAvcPictureAssembler(private val input: BlindEncodedInput, pr
                         if (!sps.containsKey(value.spsId) || activeConfig != null && pps[value.id]?.raw?.contentEquals(value.raw) != true) return reject()
                         pps[value.id] = value
                     }
+                    6 -> sei = sei.combine(BlindAvcPicture.observeSei(nal.bytes))
                     else -> Unit
                 }
             }
@@ -220,14 +288,16 @@ internal class BlindAvcPictureAssembler(private val input: BlindEncodedInput, pr
         val result = if (activeConfig != null || p.identity.idr) {
             if (activeConfig?.same(p.config) == false || sequence == Long.MAX_VALUE) throw BlindAvcPicture.Invalid()
             activeConfig = p.config
-            AccessUnit(ticket,pending.toByteArray(),oldest,p.identity.idr,p.config,sequence++)
+            AccessUnit(ticket,pending.toByteArray(),oldest,p.identity.idr,p.config,sequence++,sei.rawOrNull())
         } else null
         pending.reset(); oldest = -1; picture = null; aud = false; prefixCount = 0
+        sei = BlindAvcPicture.SeiObservation.Absent
         return result
     }
 
     fun close() {
         closed = true; pending = ByteArrayOutputStream(); sps.clear(); pps.clear(); picture = null; activeConfig = null
+        sei = BlindAvcPicture.SeiObservation.Absent
         input.close(ticket)
     }
     private fun reject(): Result { close(); return Result.Rejected }

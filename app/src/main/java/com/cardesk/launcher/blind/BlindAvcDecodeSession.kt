@@ -13,10 +13,13 @@ internal class BlindAvcDecodeSession private constructor(
         fun take(): Output?
     }
     data class Output(val ptsUs: Long, val decodedBytes: Int, val invalid: Boolean = false)
-    internal class Sample(val ticket: BlindEncodedInput.Ticket, val sequence: Long, val sampledAtMs: Long)
+    internal class Sample(val ticket: BlindEncodedInput.Ticket, val sequence: Long, val sampledAtMs: Long,
+        val untrustedOemSei: BlindAvcPicture.UntrustedOemSei?)
     class Decoded internal constructor(internal val sample: Sample, val decodedBytes: Int) {
         val sequence: Long get() = sample.sequence
         val sampledAtMs: Long get() = sample.sampledAtMs
+        /** Raw optional source metadata, not the verified sample clock or codec association token. */
+        val untrustedOemSei: BlindAvcPicture.UntrustedOemSei? get() = sample.untrustedOemSei
     }
     enum class Enqueue { Queued, Busy, Rejected }
     sealed class Drain {
@@ -81,7 +84,7 @@ internal class BlindAvcDecodeSession private constructor(
         if (pending.size >= 16) return Enqueue.Busy
         val token = (next + 1) * 1000L
         if (!requireNotNull(codec).queue(unit.annexB,token)) return Enqueue.Busy
-        pending[token] = Sample(unit.ticket,unit.sequence,unit.sampledAtMs)
+        pending[token] = Sample(unit.ticket,unit.sequence,unit.sampledAtMs,unit.untrustedOemSei)
         next++
         return Enqueue.Queued
     }

@@ -112,8 +112,9 @@ jobs:
       # No APK upload while the sole fused candidate remains HOLD.
 
   isolated-blind-dev-acceptance:
-    # One approved PR-specific development validation. No main/release/OTA/ordinary build lane.
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/blind-dex-merge' }}
+    # Historical one-off API 28 acceptance completed on f76efb64 (run 51771032532).
+    # New source HEADs require separate native approval; the normal CI/source guard stays mandatory.
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/blind-dex-merge' && github.event.pull_request.head.sha == 'f76efb64b42c72b19cc089e7f384c2776fbff11d' }}
     needs: build-and-test
     runs-on: ubuntu-latest
     timeout-minutes: 35
