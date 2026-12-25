@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Instrumentation-only internal host. No intent filter, no HOME replacement,
+         no exported component, no new permission, absent from release/system variants. -->
+    <application>
+        <activity
+            android:name="com.cardesk.launcher.DevSettingsAcceptanceActivity"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:theme="@style/AppTheme" />
+    </application>
+</manifest>

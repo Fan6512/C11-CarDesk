@@ -164,6 +164,7 @@ android {
         // 才有足够余量。堆开大不会拖慢正常用例 —— 用多少给多少。
         unitTests.all {
             it.maxHeapSize = "3g"
+            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
         }
     }
 }
@@ -209,4 +210,33 @@ dependencies {
     // 不引 espresso / ext:junit —— 少一个依赖就少一处版本冲突，
     // 而且版本必须压住：compileSdk 只有 29，太新的 androidx.test 会报 minCompileSdk 过高。
     androidTestImplementation("androidx.test:runner:1.3.0")
+}
+
+// 单 APK 融合是唯一对外交付目标；保留原 assembleDebug 等内部回归入口。
+// 尚无已审核、可授权集成的乐盯代码；不能把普通桌面 APK 标称为融合候选。
+tasks.register("assembleBlindFusionCandidate") {
+    group = "build"
+    description = "Build the sole distributable blind-assistant fused candidate after review."
+    doLast {
+        throw GradleException("HOLD: reviewed and authorized blind-assistant integration is missing; no fused candidate was produced.")
+    }
+}
+
+// Local opt-in only. Do not change release/system, the source-only CI or the delivery gate.
+providers.gradleProperty("ais839Input").orNull?.let { input ->
+    val apk = rootProject.file(input)
+    val script = rootProject.file("scripts/extract-ais839.py")
+    val staging = layout.buildDirectory.dir("generated/ais839/jni")
+    val extract = tasks.register<Exec>("stageAis839") {
+        inputs.files(apk, script)
+        outputs.dir(staging)
+        outputs.upToDateWhen { false }
+        doFirst { project.delete(staging.get().asFile) }
+        commandLine("python3", script, apk, staging.get().file("arm64-v8a/liblegacyais.so").asFile)
+    }
+    android.sourceSets.getByName("debug").apply {
+        manifest.srcFile("src/aisParked/AndroidManifest.xml")
+        jniLibs.srcDir(staging)
+    }
+    tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach { dependsOn(extract) }
 }

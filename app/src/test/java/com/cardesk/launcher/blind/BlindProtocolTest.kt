@@ -98,6 +98,23 @@ class BlindProtocolTest {
         assertNull(BlindProtocol.parseLpr1Header(bytes, 0))
     }
 
+    @Test
+    fun `bad offsets and non progressing input rejected`() {
+        val bytes = lpr1(1, byteArrayOf(1))
+        assertNull(BlindProtocol.parseLpr1Header(bytes, -1))
+        assertNull(BlindProtocol.parseLpr1Header(bytes, Int.MAX_VALUE))
+        val stalled = object : java.io.InputStream() {
+            override fun read(): Int = 0
+            override fun read(b: ByteArray, off: Int, len: Int): Int = 0
+        }
+        try {
+            BlindProtocol.readLpr1(stalled)
+            fail("non progressing input must not loop")
+        } catch (expected: java.io.IOException) {
+            assertTrue(expected.message!!.contains("no progress"))
+        }
+    }
+
     // ------------------------------------------------------------ OEM 封装帧
 
     private fun oem(payload: ByteArray): ByteArray {
@@ -184,6 +201,8 @@ class BlindProtocolTest {
 
         val flagged = BlindProtocol.parseRingHead(ringHead(7L, 1, 0))!!
         assertFalse(flagged.valid)
+        assertFalse(BlindProtocol.parseRingHead(ringHead(7L, 0, -1))!!.valid)
+        assertFalse(BlindProtocol.parseRingHead(ringHead(7L, 0, BlindProtocol.RING_SLOTS_AROUND))!!.valid)
     }
 
     @Test

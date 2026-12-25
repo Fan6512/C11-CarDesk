@@ -7,22 +7,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [BlindSourcePlan] 纯 JVM 单测：C11 固件指纹判定、后端选择、端口/侧别映射、属性计划与还原清单。
+ * [BlindSourcePlan] 纯 JVM 单测：C11 固件指纹判定、后端选择、端口/侧别映射、权限候选非就绪。
  */
 class BlindSourcePlanTest {
 
     private val fp955 = "qti/msmnile_gvmq/msmnile_gvmq:9/PQ1A.190105.004/05190955:user/test-keys"
     private val fp955NoBuildId = "qti/msmnile_gvmq/msmnile_gvmq:9/05190955:user/test-keys"
-    private val fpOther = "qti/msmnile_gvmq/msmnile_gvmq:9/PQ1A.190105.004/05190839:user/test-keys"
+    // Synthetic other C11 version, not evidence of a real supported build.
+    private val fpOther = "qti/msmnile_gvmq/msmnile_gvmq:9/PQ1A.190105.004/05191111:user/test-keys"
+    // Shared build observed on owner C11 BEV, not a unique vehicle identity.
+    private val fp839 = "qti/msmnile_gvmq/msmnile_gvmq:9/PQ1A.190105.004/05190839:user/test-keys"
 
     private fun c11(fingerprint: String, sdk: Int = 28, abis: List<String> = listOf("arm64-v8a")) =
-        BlindSourcePlan.DeviceInfo(sdk, fingerprint, abis)
+        BlindSourcePlan.DeviceInfo(sdk, fingerprint, abis, confirmedC11 = true)
 
     @Test
     fun `build segment extracts last path segment before user suffix`() {
         assertEquals("05190955", BlindSourcePlan.buildSegment(fp955))
-        assertEquals("05190955", BlindSourcePlan.buildSegment(fp955NoBuildId))
-        assertEquals("05190839", BlindSourcePlan.buildSegment(fpOther))
+        assertNull(BlindSourcePlan.buildSegment(fp955NoBuildId))
+        assertEquals("05191111", BlindSourcePlan.buildSegment(fpOther))
         assertNull(BlindSourcePlan.buildSegment("qti/msmnile_gvmq/msmnile_gvmq:11/abc:user/test-keys"))
         assertNull(BlindSourcePlan.buildSegment(""))
         assertNull(BlindSourcePlan.buildSegment("qti/msmnile_gvmq/msmnile_gvmq:9/"))
@@ -31,6 +34,10 @@ class BlindSourcePlanTest {
     @Test
     fun `legacy candidate requires android 9 arm64 and msmnile fingerprint`() {
         assertTrue(BlindSourcePlan.isLegacyCandidate(c11(fp955)))
+        assertFalse(BlindSourcePlan.isLegacyCandidate(c11(fp955NoBuildId)))
+        assertTrue(BlindSourcePlan.isLegacyCandidate(c11(fp839)))
+        assertFalse(BlindSourcePlan.isLegacyCandidate(c11(fp839).copy(confirmedC11 = false)))
+        assertFalse(BlindSourcePlan.isLegacyCandidate(c11(fp955).copy(confirmedC11 = false)))
         assertFalse(BlindSourcePlan.isLegacyCandidate(c11(fp955, sdk = 30)))
         assertFalse(BlindSourcePlan.isLegacyCandidate(c11(fp955, abis = listOf("armeabi-v7a"))))
         assertFalse(BlindSourcePlan.isLegacyCandidate(c11("qti/msmnile_gvmq/msmnile_gvmq:11/RQ3A.211001.001/2579:user/test-keys")))
@@ -40,66 +47,54 @@ class BlindSourcePlanTest {
     @Test
     fun `ring firmware is detected only for build 05190955`() {
         assertTrue(BlindSourcePlan.isRingFirmware(c11(fp955)))
-        assertTrue(BlindSourcePlan.isRingFirmware(c11(fp955NoBuildId)))
+        assertFalse(BlindSourcePlan.isRingFirmware(c11(fp955NoBuildId)))
         assertFalse(BlindSourcePlan.isRingFirmware(c11(fpOther)))
     }
 
     @Test
-    fun `auto on 955 firmware selects read only ring plan`() {
-        val plan = BlindSourcePlan.resolve(c11(fp955))
-        assertTrue(plan.supported)
+    fun `auto on 955 firmware selects only a not ready ring candidate`() {
+        val plan = BlindSourcePlan.resolve(c11(fp955), ringEnabled = true)
+        assertTrue(plan.matched)
+        assertFalse(plan.ready)
         assertEquals(BlindSourcePlan.Backend.C11_READ_ONLY_RING, plan.backend)
         assertEquals(BlindSourcePlan.SourceKind.C11_FOUR_IN_ONE, plan.kind)
-        assertTrue(plan.requiresLocalAdb)
-        assertTrue(plan.requiresFirmwareIdentity)
-        assertFalse(plan.requiresVpn)
-        assertTrue(plan.listenPorts.isEmpty())
-        assertTrue(plan.encoderProps.isEmpty())
-        assertTrue(plan.restoreProps.isEmpty())
-        assertNull(plan.leftPort)
-        assertNull(plan.rightPort)
-        assertEquals("", plan.reason)
+        assertTrue(plan.needsAuthorizedOemSource)
+        assertFalse(plan.needsVpnReview)
+        assertTrue(plan.reason.contains("不可启动"))
+        assertTrue(BlindSourcePlan.resolve(c11(fp955)).matched)
+        assertFalse(BlindSourcePlan.resolve(c11(fp955)).ready)
     }
 
     @Test
-    fun `auto on other android 9 build selects legacy push sides with props and ports`() {
+    fun `other confirmed C11 build selects only legacy protocol candidate`() {
         val plan = BlindSourcePlan.resolve(c11(fpOther))
-        assertTrue(plan.supported)
+        assertTrue(plan.matched)
+        assertFalse(plan.ready)
         assertEquals(BlindSourcePlan.Backend.LEGACY_PUSH_SIDES, plan.backend)
         assertEquals(BlindSourcePlan.SourceKind.PHYSICAL_SIDES, plan.kind)
-        assertTrue(plan.requiresVpn)
-        assertTrue(plan.requiresLocalAdb)
-        assertFalse(plan.requiresFirmwareIdentity)
-        assertEquals(listOf(8080, 8081, 8082, 8083, 8084, 8085, 8086), plan.listenPorts)
-        assertEquals(8083, plan.leftPort)
-        assertEquals(8082, plan.rightPort)
-        assertTrue(plan.encoderProps.contains(BlindSourcePlan.PROP_CAMSPUSH to "1"))
-        assertTrue(plan.encoderProps.contains(BlindSourcePlan.PROP_ENCODER_LEFT to "1"))
-        assertTrue(plan.encoderProps.contains(BlindSourcePlan.PROP_ENCODER_RIGHT to "1"))
-        BlindSourcePlan.OTHER_ENCODER_PROPS.forEach { prop ->
-            assertTrue(plan.encoderProps.contains(prop to "0"))
-        }
-        // 还原清单：属性名集合与启用清单完全一致，值全为 0
-        assertEquals(plan.encoderProps.map { it.first }, plan.restoreProps.map { it.first })
-        assertTrue(plan.restoreProps.all { it.second == "0" })
+        assertTrue(plan.needsVpnReview)
+        assertTrue(plan.needsAuthorizedOemSource)
+        assertFalse(BlindSourcePlan.resolve(c11(fp839).copy(confirmedC11 = false)).matched)
+        assertFalse(BlindSourcePlan.resolve(c11(fp955NoBuildId)).matched)
+        assertFalse(BlindSourcePlan.resolve(c11(fpOther).copy(confirmedC11 = false)).matched)
     }
 
     @Test
     fun `ring firmware refuses physical sides and non ring firmware refuses ring`() {
         val refusedSides = BlindSourcePlan.resolve(c11(fp955), BlindSourcePlan.SourceKind.PHYSICAL_SIDES)
-        assertFalse(refusedSides.supported)
+        assertFalse(refusedSides.matched)
         assertEquals(BlindSourcePlan.Backend.UNSUPPORTED, refusedSides.backend)
         assertTrue(refusedSides.reason.contains("原车 360"))
 
         val refusedRing = BlindSourcePlan.resolve(c11(fpOther), BlindSourcePlan.SourceKind.C11_FOUR_IN_ONE)
-        assertFalse(refusedRing.supported)
+        assertFalse(refusedRing.matched)
         assertTrue(refusedRing.reason.contains("05190955"))
     }
 
     @Test
     fun `ring can be disabled by setting and then 955 firmware reports unsupported`() {
         val plan = BlindSourcePlan.resolve(c11(fp955), ringEnabled = false)
-        assertFalse(plan.supported)
+        assertFalse(plan.matched)
         assertEquals(BlindSourcePlan.Backend.UNSUPPORTED, plan.backend)
         assertTrue(plan.reason.contains("关闭"))
     }
@@ -108,15 +103,76 @@ class BlindSourcePlanTest {
     fun `unported sources and other devices are unsupported with chinese reason`() {
         listOf(BlindSourcePlan.SourceKind.ORIGINAL_HD, BlindSourcePlan.SourceKind.FOUR_IN_ONE).forEach { kind ->
             val plan = BlindSourcePlan.resolve(c11(fpOther), kind)
-            assertFalse(plan.supported)
+            assertFalse(plan.matched)
             assertTrue(plan.reason.contains("暂未移植"))
         }
         val c10 = BlindSourcePlan.resolve(
             BlindSourcePlan.DeviceInfo(30, "qti/msmnile_gvmq/msmnile_gvmq:11/RQ3A.211001.001/2579:user/test-keys", listOf("arm64-v8a")),
         )
-        assertFalse(c10.supported)
-        assertTrue(c10.reason.contains("不在已移植的取流后端内"))
-        assertTrue(c10.reason.contains("SDK 30"))
+        assertFalse(c10.matched)
+        assertTrue(c10.reason.contains("车型或版本未核实"))
+    }
+
+    @Test
+    fun `public build observation distinguishes both original C11 route candidates without confirming identity`() {
+        val arm = listOf("arm64-v8a")
+        val ring = BlindSourcePlan.observeFirmware(28, fp955, "05190955", arm)
+        val sides = BlindSourcePlan.observeFirmware(28, fpOther, "05191111", arm)
+        assertEquals(BlindSourcePlan.FirmwareObservation.RING_CANDIDATE, ring)
+        assertEquals(BlindSourcePlan.FirmwareObservation.SIDES_CANDIDATE, sides)
+        assertTrue(ring.label.contains("车型待核实")); assertTrue(sides.label.contains("车型待核实"))
+        assertFalse(BlindSourcePlan.resolve(BlindSourcePlan.DeviceInfo(28, fp955, arm)).matched)
+        assertFalse(BlindSourcePlan.resolve(BlindSourcePlan.DeviceInfo(28, fpOther, arm)).matched)
+        assertFalse(BlindSourcePlan.resolve(c11(fp955)).ready)
+        assertFalse(BlindSourcePlan.resolve(c11(fpOther)).ready)
+    }
+
+    @Test
+    fun `public observation rejects incomplete conflicting and other architecture builds`() {
+        val arm = listOf("arm64-v8a")
+        val unknown = BlindSourcePlan.FirmwareObservation.UNKNOWN
+        for (fp in listOf(null, "", fp955NoBuildId, fp839, fp955 + "\n", "x".repeat(257))) {
+            assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp, "05190955", arm))
+        }
+        assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp839, "05190955", arm))
+        for (incremental in listOf(null, "", "unknown", "05191111")) {
+            assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp955, incremental, arm))
+        }
+        assertEquals(unknown, BlindSourcePlan.observeFirmware(30, fp955, "05190955", arm))
+        assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp955, "05190955", listOf("x86_64")))
+        assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp955, "05190955", null))
+    }
+
+    @Test
+    fun `observed shared 839 build is AIS candidate even without comparable incremental but not identity`() {
+        val arm = listOf("arm64-v8a")
+        for (incremental in listOf(null, "", "non-numeric", "05190839")) {
+            val candidate = BlindSourcePlan.observeFirmware(28, fp839, incremental, arm)
+            assertEquals(BlindSourcePlan.FirmwareObservation.AIS_CANDIDATE, candidate)
+            assertTrue(candidate.label.contains("车型待核实"))
+        }
+        assertEquals(BlindSourcePlan.FirmwareObservation.UNKNOWN, BlindSourcePlan.observeFirmware(28, fp839, "05190955", arm))
+        assertEquals(BlindSourcePlan.FirmwareObservation.UNKNOWN, BlindSourcePlan.observeFirmware(28, fpOther, "non-numeric", arm))
+        assertEquals(BlindSourcePlan.FirmwareObservation.UNKNOWN, BlindSourcePlan.observeFirmware(30, fp839, null, arm))
+        assertEquals(BlindSourcePlan.FirmwareObservation.UNKNOWN, BlindSourcePlan.observeFirmware(28, fp839, null, listOf("x86_64")))
+        assertFalse(BlindSourcePlan.resolve(c11(fp839).copy(confirmedC11 = false)).matched)
+        val plan = BlindSourcePlan.resolve(c11(fp839))
+        assertEquals(BlindSourcePlan.SourceKind.PHYSICAL_SIDES, plan.kind)
+        assertEquals(BlindSourcePlan.Backend.C11_AIS_PHYSICAL, plan.backend)
+        assertEquals(plan, BlindSourcePlan.resolve(c11(fp839), BlindSourcePlan.SourceKind.PHYSICAL_SIDES))
+        assertFalse(plan.needsVpnReview)
+        assertTrue(plan.needsAuthorizedOemSource)
+        assertFalse(plan.ready)
+        assertFalse(BlindSourcePlan.resolve(c11(fp839), BlindSourcePlan.SourceKind.C11_FOUR_IN_ONE).matched)
+    }
+
+    @Test
+    fun `839 raw frames cannot enter any encoded route even with valid evidence`() {
+        val plan = BlindSourcePlan.resolve(c11(fp839))
+        val evidence = BlindEncodedInput.Evidence(true, true, true, true)
+        for (route in BlindEncodedInput.Route.values()) {
+            assertNull(BlindEncodedInput().begin(plan, route, evidence, 100L, 50L))
+        }
     }
 
     @Test

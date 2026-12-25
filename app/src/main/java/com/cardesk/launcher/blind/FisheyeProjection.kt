@@ -86,6 +86,27 @@ object FisheyeProjection {
     fun projectScreen(u: Double, v: Double, zoom: Double = 1.0, aspect: Double = 1.0): Pixel =
         projectNdc(u * 2.0 - 1.0, v * 2.0 - 1.0, zoom, aspect)
 
+    /**
+     * Offline projection gate for the known 960×768 model, not a calibration process or render path.
+     * Unknown calibration / source geometry / nonfinite inputs cannot be substituted for a valid view.
+     */
+    fun projectVerifiedScreen(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        calibrationConfirmed: Boolean,
+        u: Double,
+        v: Double,
+        zoom: Double,
+        aspect: Double,
+    ): Pixel? {
+        if (!calibrationConfirmed || sourceWidth != SOURCE_WIDTH || sourceHeight != SOURCE_HEIGHT ||
+            !u.isFinite() || !v.isFinite() || u !in 0.0..1.0 || v !in 0.0..1.0 ||
+            !zoom.isFinite() || !aspect.isFinite() || zoom <= 0.0 || aspect <= 0.0
+        ) return null
+        // Extremely small/large values can still overflow even if the inputs were finite.
+        return projectScreen(u, v, zoom, aspect).takeIf { it.u.isFinite() && it.v.isFinite() }
+    }
+
     /** 极角 → 鱼眼源半径（像素）：`FOCAL * (theta + RADIAL_K * theta³)`。 */
     fun radiusPx(theta: Double): Double = FOCAL_PX * (theta + RADIAL_K * theta * theta * theta)
 

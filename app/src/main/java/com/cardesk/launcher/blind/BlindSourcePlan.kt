@@ -1,20 +1,9 @@
 package com.cardesk.launcher.blind
 
 /**
- * 环影补盲的**取流方案判定**（纯逻辑，无 Android 依赖，可 JVM 单测）。
- *
- * 对应《乐盯补盲助手》的 `SourcePlan`：同一套 APK 兼容多代车机，靠
- * `Build.VERSION.SDK_INT + ro.build.fingerprint + ABIS` 决定走哪条取流后端。
- * 本项目只移植**本车 C11（Android 9 / `msmnile_gvmq`）**的两条路径，其它车型明确返回不支持：
- *
- * - [BlindBackend.LEGACY_PUSH_SIDES]：本机 VPN 别名（`192.168.1.243/32`）接收原厂
- *   `lp_cams_push` 主动连入的左右两路 H.264 推流（左 `8083`、右 `8082`），
- *   需要先用本机 ADB shell 写 `persist.sys.lp.camspush=1` 与 `lp_enc_avml/avmr=1`，退出必须还原；
- * - [BlindBackend.C11_READ_ONLY_RING]：仅固件构建号 `05190955` 可用——经 ADB `run-as`
- *   启动只读 helper 读取 `/mnt/mmap/around_head.txt` + 槽数据，输出 LPR1 帧；
- * - 其余一律 [BlindBackend.UNSUPPORTED] 并给出中文原因（设置页直接展示）。
- *
- * 所有常数与规则来自反编译实证，详见 `docs/06-乐盯补盲助手解析与车机桌面集成方案.md` §3。
+ * C11 取流协议候选判定，不是运行准备度或授权判定。
+ * 839 物理直出使用 AIS 原始帧，与两种编码输入隔离；当前不接入 ADB、系统属性、OEM 私有进程或 VPN。
+ * 各路径均没有经过审核的合法取流接口，不能直接启用，也不自动互相回退。
  */
 object BlindSourcePlan {
 
@@ -24,28 +13,9 @@ object BlindSourcePlan {
     /** 允许环影只读缓冲的精确构建号段（指纹里 `:user` 之前最后一个路径段）。 */
     const val C11_RING_BUILD = "05190955"
 
-    /** 旧款推流旁路的本机 VPN 别名地址。 */
-    const val LEGACY_ALIAS_ADDRESS = "192.168.1.243"
-
     /** 左/右侧推流监听端口（`OemCaptureEndpoint.cameraForPort` 实证：8083→摄像头 1 左，8082→摄像头 3 右）。 */
     const val PORT_LEFT = 8083
     const val PORT_RIGHT = 8082
-
-    /** 原厂推流辅助端口：四合一合成流（本车 `sides` 计划不用，仅保留排空）。 */
-    const val PORT_GRID_AUX = 8086
-
-    /** 原厂推流监听端口范围（含排空端口，与对方一致取 8080~8086）。 */
-    val LISTEN_PORTS: List<Int> = (8080..8086).toList()
-
-    /** 推流总开关属性：置 1 时 `cams_push.rc` 启动 `lp_cams_push`，置 0 停止。 */
-    const val PROP_CAMSPUSH = "persist.sys.lp.camspush"
-
-    /** 左右编码器属性（`sides` 计划只开这两路）。 */
-    const val PROP_ENCODER_LEFT = "lp_enc_avml"
-    const val PROP_ENCODER_RIGHT = "lp_enc_avmr"
-
-    /** 其它编码器属性：`sides` 计划必须为 0（只有 `all` 计划才开）。 */
-    val OTHER_ENCODER_PROPS: List<String> = listOf("lp_enc_avmf", "lp_enc_avmb", "lp_enc_front_wide")
 
     /** 摄像头编号 → 侧别（`AssistantService.accept` 实证：1→左 side 0，3→右 side 1）。 */
     const val CAMERA_LEFT = 1
@@ -60,6 +30,8 @@ object BlindSourcePlan {
         val sdkInt: Int,
         val fingerprint: String,
         val abis: List<String>,
+        /** 由调用方独立核实车型身份；不能仅由通用平台指纹推断 C11。 */
+        val confirmedC11: Boolean = false,
     ) {
         val arm64: Boolean get() = abis.any { it == "arm64-v8a" }
     }
@@ -69,7 +41,10 @@ object BlindSourcePlan {
         /** 环影只读缓冲（仅 05190955 固件）。 */
         C11_READ_ONLY_RING,
 
-        /** 原厂推流旁路（本机 VPN 别名 + 8080~8086 监听）。 */
+        /** 839 自动/物理直出，原包 LegacyAisPipeline 交付原始帧。 */
+        C11_AIS_PHYSICAL,
+
+        /** 左右接流协议候选。 */
         LEGACY_PUSH_SIDES,
 
         /** 不在已移植范围。 */
@@ -85,37 +60,18 @@ object BlindSourcePlan {
         FOUR_IN_ONE("四合一"),
     }
 
-    /**
-     * 判定结果。
-     *
-     * @param supported 是否可用
-     * @param requiresVpn 是否需要申请 VPN（`VpnService.prepare`）接流
-     * @param requiresLocalAdb 是否需要本机 ADB（设属性 / `run-as`）
-     * @param requiresFirmwareIdentity 是否需要在取流前校验 OEM 应用身份与固件（环影路径）
-     * @param label 设置页展示的来源名
-     * @param reason 不可用或注意事项（可空串）
-     * @param listenPorts 需要在本机别名地址上监听的端口
-     * @param encoderProps 启用时写入的属性（`属性名 to 值`）
-     * @param restoreProps 退出时还原的属性（`属性名 to "0"`）
-     */
+    /** 计划仅能指导协议选择；不包含属性写入、还原或任何授权命令。 */
     data class Plan(
         val backend: Backend,
         val kind: SourceKind,
-        val supported: Boolean,
-        val requiresVpn: Boolean,
-        val requiresLocalAdb: Boolean,
-        val requiresFirmwareIdentity: Boolean,
         val label: String,
         val reason: String,
-        val listenPorts: List<Int>,
-        val encoderProps: List<Pair<String, String>>,
-        val restoreProps: List<Pair<String, String>>,
+        val needsVpnReview: Boolean,
+        val needsAuthorizedOemSource: Boolean,
     ) {
-        /** 左侧推流端口；仅推流旁路有值。 */
-        val leftPort: Int? get() = if (backend == Backend.LEGACY_PUSH_SIDES) PORT_LEFT else null
-
-        /** 右侧推流端口；仅推流旁路有值。 */
-        val rightPort: Int? get() = if (backend == Backend.LEGACY_PUSH_SIDES) PORT_RIGHT else null
+        val matched: Boolean get() = backend != Backend.UNSUPPORTED
+        /** 当前没有已审查的合法源适配器，所有候选均不能启动。 */
+        val ready: Boolean get() = false
     }
 
     // ------------------------------------------------------------ 端口 / 侧别映射
@@ -152,29 +108,47 @@ object BlindSourcePlan {
 
     // ------------------------------------------------------------ 指纹判定
 
-    /** 是否为 Android 9 旧款 C11（`sdk=28` + arm64 + 指纹前缀匹配）。 */
-    fun isLegacyCandidate(device: DeviceInfo): Boolean =
-        device.sdkInt == 28 &&
-            device.arm64 &&
-            device.fingerprint.startsWith(LEGACY_FINGERPRINT_PREFIX)
+    // 车主驻车实证：2023 C11 纯电也使用 05190839，原乐盯物理直出可用。
+    // 该构建号可能跨车型共用，不是车型或动力类型识别依据。
+    private const val OBSERVED_839_BUILD = "05190839"
+    private val eightDigitBuild = Regex("[0-9]{8}")
+    private val fingerprintPattern =
+        Regex("qti/msmnile_gvmq/msmnile_gvmq:9/[^\\s/:]+/([0-9]{8}):[^\\s/:]+/[^\\s/:]+")
 
-    /**
-     * 从指纹里取「构建号段」：`:9/` 之后到下一个 `:` 之前、最后一个 `/` 之后的那一段。
-     *
-     * 例：`qti/msmnile_gvmq/msmnile_gvmq:9/PQ1A.190105.004/05190955:user/test-keys` → `05190955`。
-     * 格式不符返回 `null`。
-     */
-    fun buildSegment(fingerprint: String): String? {
-        val marker = ":9/"
-        val markerAt = fingerprint.indexOf(marker)
-        if (markerAt < 0) return null
-        val start = markerAt + marker.length
-        val colon = fingerprint.indexOf(':', start)
-        if (colon <= start) return null
-        val slash = fingerprint.lastIndexOf('/', colon)
-        val from = if (slash < start) start else slash + 1
-        if (from >= colon) return null
-        return fingerprint.substring(from, colon)
+    /** 必须经过独立车型核实、平台和完整版本一致；仅证明候选匹配，不授予取流能力。 */
+    fun isLegacyCandidate(device: DeviceInfo): Boolean =
+        device.confirmedC11 && device.sdkInt == 28 && device.arm64 &&
+            device.fingerprint.length <= 256 && buildSegment(device.fingerprint) != null
+
+    /** 缺失构建 ID、构建号、后缀、异常格式均返回未知。 */
+    fun buildSegment(fingerprint: String): String? =
+        fingerprintPattern.matchEntire(fingerprint)?.groupValues?.get(1)
+
+    /** Public firmware observation: candidate only, never a confirmed vehicle or ready source. */
+    enum class FirmwareObservation(val label: String) {
+        RING_CANDIDATE("环影读取候选（车型待核实）"),
+        AIS_CANDIDATE("AIS 物理直出候选（车型待核实）"),
+        SIDES_CANDIDATE("侧视推流候选（车型待核实）"),
+        UNKNOWN("待核实"),
+    }
+
+    /** Match the original APK's legacy split, with stricter complete build agreement. Raw identity
+     * is transient, not exported, and does not set DeviceInfo.confirmedC11 or permit source access. */
+    fun observeFirmware(sdkInt: Int, fingerprint: String?, incremental: String?, abis: List<String>?): FirmwareObservation {
+        if (sdkInt != 28 || abis?.contains("arm64-v8a") != true || fingerprint == null || fingerprint.length > 256) {
+            return FirmwareObservation.UNKNOWN
+        }
+        val build = buildSegment(fingerprint) ?: return FirmwareObservation.UNKNOWN
+        // 839 的实车增量值非八位数字或缺失，不能假定存在可比较的数值。
+        // 仅对此已观察的完整指纹放行「协议候选」；有可比较而冲突的版本仍拒绝。
+        val observed839WithoutComparableIncremental = build == OBSERVED_839_BUILD &&
+            (incremental == null || !eightDigitBuild.matches(incremental))
+        if (incremental != build && !observed839WithoutComparableIncremental) return FirmwareObservation.UNKNOWN
+        return when (build) {
+            OBSERVED_839_BUILD -> FirmwareObservation.AIS_CANDIDATE
+            C11_RING_BUILD -> FirmwareObservation.RING_CANDIDATE
+            else -> FirmwareObservation.SIDES_CANDIDATE
+        }
     }
 
     /** 是否为允许环影只读缓冲的 `05190955` 构建。 */
@@ -187,7 +161,7 @@ object BlindSourcePlan {
      * 解析取流方案。
      *
      * @param requested 用户手动指定的来源；[SourceKind.AUTO] 表示按固件自动选择
-     * @param ringEnabled 环影只读缓冲（`21、22款四合一`）实验开关；关闭时 `05190955` 固件返回不支持
+     * @param ringEnabled 环影只读协议候选开关；仅决定候选是否显示，不代表授予真实取流权限
      */
     fun resolve(
         device: DeviceInfo,
@@ -197,8 +171,7 @@ object BlindSourcePlan {
         if (!isLegacyCandidate(device)) {
             return unsupported(
                 requested,
-                "当前车机（SDK ${device.sdkInt}，指纹前缀 ${fingerprintHead(device.fingerprint)}）不在已移植的取流后端内；" +
-                    "本项目目前只支持 C11（Android 9 / msmnile_gvmq）。",
+                "仅适配已独立确认的 C11（Android 9 / arm64 / 完整固件身份）；车型或版本未核实。",
             )
         }
         val ringFirmware = isRingFirmware(device)
@@ -224,6 +197,15 @@ object BlindSourcePlan {
                     effective,
                     "此车机版本的物理直出可能影响原车 360，暂不可用；请改用「21、22款四合一」。",
                 )
+            } else if (buildSegment(device.fingerprint) == OBSERVED_839_BUILD) {
+                Plan(
+                    backend = Backend.C11_AIS_PHYSICAL,
+                    kind = effective,
+                    label = "物理直出（AIS 原始帧候选）",
+                    reason = "原厂依赖版本、相机互斥与退出释放待核实，当前不可启动。",
+                    needsVpnReview = false,
+                    needsAuthorizedOemSource = true,
+                )
             } else {
                 pushSidesPlan()
             }
@@ -240,56 +222,27 @@ object BlindSourcePlan {
     private fun ringPlan(): Plan = Plan(
         backend = Backend.C11_READ_ONLY_RING,
         kind = SourceKind.C11_FOUR_IN_ONE,
-        supported = true,
-        requiresVpn = false,
-        requiresLocalAdb = true,
-        requiresFirmwareIdentity = true,
-        label = "21、22款四合一（环影缓冲只读）",
-        reason = "",
-        listenPorts = emptyList(),
-        encoderProps = emptyList(),
-        restoreProps = emptyList(),
+        label = "21、22款四合一（环影缓冲协议候选）",
+        reason = "适配协议候选；合法只读环影来源接口及固件兼容性待核实，当前不可启动。",
+        needsVpnReview = false,
+        needsAuthorizedOemSource = true,
     )
 
-    private fun pushSidesPlan(): Plan {
-        val enabled = buildList {
-            add(PROP_CAMSPUSH to "1")
-            add(PROP_ENCODER_LEFT to "1")
-            add(PROP_ENCODER_RIGHT to "1")
-            OTHER_ENCODER_PROPS.forEach { add(it to "0") }
-        }
-        return Plan(
-            backend = Backend.LEGACY_PUSH_SIDES,
-            kind = SourceKind.PHYSICAL_SIDES,
-            supported = true,
-            requiresVpn = true,
-            requiresLocalAdb = true,
-            requiresFirmwareIdentity = false,
-            label = "物理直出（原厂推流旁路）",
-            reason = "需要本机无线 ADB 写入推流属性并申请一次 VPN 授权；退出时会还原全部属性。",
-            listenPorts = LISTEN_PORTS,
-            encoderProps = enabled,
-            restoreProps = enabled.map { it.first to "0" },
-        )
-    }
+    private fun pushSidesPlan(): Plan = Plan(
+        backend = Backend.LEGACY_PUSH_SIDES,
+        kind = SourceKind.PHYSICAL_SIDES,
+        label = "物理直出（左右接流协议候选）",
+        reason = "适配协议候选；原厂视频共享接口、资源归属与特殊接流权限待审核，当前不可启动。",
+        needsVpnReview = true,
+        needsAuthorizedOemSource = true,
+    )
 
     private fun unsupported(kind: SourceKind, reason: String): Plan = Plan(
         backend = Backend.UNSUPPORTED,
         kind = kind,
-        supported = false,
-        requiresVpn = false,
-        requiresLocalAdb = false,
-        requiresFirmwareIdentity = false,
         label = kind.label,
         reason = reason,
-        listenPorts = emptyList(),
-        encoderProps = emptyList(),
-        restoreProps = emptyList(),
+        needsVpnReview = false,
+        needsAuthorizedOemSource = false,
     )
-
-    private fun fingerprintHead(fingerprint: String): String {
-        val cut = fingerprint.indexOf(':')
-        val head = if (cut > 0) fingerprint.substring(0, cut) else fingerprint
-        return if (head.length > 32) head.substring(0, 32) + "…" else head
-    }
 }

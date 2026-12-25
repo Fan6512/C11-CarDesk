@@ -63,3 +63,7 @@
 # 注：本应用刻意零运行时依赖（只有 Kotlin stdlib），不应出现 missing class warning。
 # 如果 R8 报某个类缺失，先确认它是否真的来自系统隐藏 API / 编译期提供的类，
 # 再只针对那一个类加 -dontwarn；不要用通配符把真正的缺失盖掉。
+
+# AIS JNI resolves the callback by name and descriptor.
+-keep interface com.leaplay.blindassistant.LegacyAisNative$FrameReceiver { *; }
+-keepclassmembers class * implements com.leaplay.blindassistant.LegacyAisNative$FrameReceiver { public void accept(int, java.nio.ByteBuffer); }

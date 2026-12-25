@@ -7,6 +7,26 @@ import org.junit.Test
 class LogAnalyzerTest {
 
     @Test
+    fun blindCandidateUsesExistingHealthReportWithoutClaimingSourceReady() {
+        val ring = com.cardesk.launcher.blind.BlindSourcePlan.FirmwareObservation.RING_CANDIDATE
+        val unknown = com.cardesk.launcher.blind.BlindSourcePlan.FirmwareObservation.UNKNOWN
+        val auto = com.cardesk.launcher.blind.BlindPreviewSettings.Source.AUTO
+        val section = DiagnosticProbe.blindSection(ring, auto)
+        val report = LogAnalyzer.analyze(emptyList(), nowMs = 0L,
+            runtimeSections = listOf("C11 补盲" to section)).toText()
+        assertTrue(report.contains("[C11 补盲]"))
+        assertTrue(report.contains("固件自动匹配：环影读取候选（车型待核实）"))
+        assertTrue(report.contains("视频来源预览偏好：自动识别"))
+        assertTrue(report.contains("真实取流：未接通"))
+        assertTrue(report.contains("原厂共享授权：待核实"))
+        assertTrue(report.contains("原厂资源归属：待核实"))
+        val missing = DiagnosticProbe.blindSection(unknown, null)
+        assertTrue(missing.contains("固件自动匹配：待核实"))
+        assertTrue(missing.contains("视频来源预览偏好：待核实"))
+        assertTrue(missing.contains("真实取流：未接通"))
+    }
+
+    @Test
     fun parseHeaderAndStackContinuation() {
         val lines = listOf(
             "12-24 08:00:01.123 I CarDesk/App : 启动完成 version=1",

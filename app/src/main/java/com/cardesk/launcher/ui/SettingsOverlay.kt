@@ -470,6 +470,7 @@ class SettingsOverlay(
                 NavItem("leapaccount", "零跑账号"),
                 NavItem("hotspot", "自动热点"),
                 NavItem("adb", "ADB 调试"),
+                NavItem("localcapability", "本机能力与诊断"),
             ),
         ),
         NavGroup(
@@ -1004,6 +1005,7 @@ class SettingsOverlay(
             "instrumentmask" -> pageInstrumentMask()
             "hotspot" -> pageHotspot()
             "adb" -> pageAdb()
+            "localcapability" -> pageLocalCapabilities()
             "desktoplyric" -> pageLyric()
             "clusterlyric" -> pageLyric()
             "carinfo" -> pageCarInfo()
@@ -2147,6 +2149,9 @@ class SettingsOverlay(
         unit: String = "",
         step: Int = 1,
         format: ((Int) -> String)? = null,
+        parent: LinearLayout = hostCol,
+        notifyApply: Boolean = true,
+        onSettled: (() -> Unit)? = null,
         onChange: (Int) -> Unit,
     ) {
         // 用**水平 LinearLayout + 权重**而不是 FrameLayout 叠放。
@@ -2216,7 +2221,7 @@ class SettingsOverlay(
                     }
                     if (fromUser) {
                         onChange(v)
-                        onApply?.invoke()
+                        if (notifyApply) onApply?.invoke()
                     }
                 }
 
@@ -2243,7 +2248,7 @@ class SettingsOverlay(
                     holder.requestDisallowInterceptTouchEvent(true)
                 }
 
-                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) { onSettled?.invoke() }
             })
         }
         holder.addView(bar, LinearLayout.LayoutParams(0, 40, 1f).also {
@@ -2252,9 +2257,9 @@ class SettingsOverlay(
             it.marginEnd = 16
         })
         holder.addView(readout, LinearLayout.LayoutParams(SLIDER_READOUT_W, -1))
-        hostCol.addView(holder, LinearLayout.LayoutParams(-1, 96))
+        parent.addView(holder, LinearLayout.LayoutParams(-1, 96))
         // 分割线统一走 [hairline]（1px `Skin.GLASS_STROKE`）。
-        hairline()
+        hairline(parent)
     }
 
     private fun bodyField(view: android.view.View, height: Int = 60) {
@@ -6965,11 +6970,29 @@ class SettingsOverlay(
         }
     }
 
-    /** 普通桌面不加载、启动、安装或代授权第三方补盲代码。 */
+    /** Global read-only local capability page, separate from OEM and log diagnostic tools. */
+    private fun pageLocalCapabilities() {
+        val page = LocalCapabilityPage(context,pal,hostCol,::sc,
+            { value,size,color,bold -> stext(value,size,color,bold) },
+            { value,primary -> makeButton(value,primary,danger=false,full=false) })
+        pageTeardown = page::dispose
+        page.attach()
+    }
+
+    /** Single-APK preview settings; lifecycle belongs to the existing settings overlay. */
     private fun pageBlind() {
-        section("乐盯补盲助手")
-        kvRow("融合状态", "暂未启用", ok = false)
-        noteRaw("乐盯单 APK 融合仍在独立实验中。当前桌面不会安装单独 APK 或代授权限，原厂环影不受此页影响。")
+        val page = BlindSettingsPage(
+            context, prefs, pal, this, hostCol, ::sc,
+            { value, size, color, bold -> stext(value, size, color, bold) },
+            { value, primary -> makeButton(value, primary, danger = false, full = false) },
+            { parent, label, value, min, max, unit, step, settled, changed ->
+                sliderRow(label, value, min, max, unit, step, parent = parent, notifyApply = false, onSettled = settled, onChange = changed)
+            },
+            bottomReserve.toInt(),
+            { com.cardesk.launcher.MainActivity.openPermissionCenter() },
+        )
+        pageTeardown = page::dispose
+        page.render()
     }
 
     /**
@@ -7939,7 +7962,7 @@ class SettingsOverlay(
  * 按下时也有反馈（[MotionSpec.PRESS_SCALE_ICON]），
  * 否则「点开关」和「点普通文字」手感一样。
  */
-private class BoardSwitch(context: Context) : View(context) {
+internal class BoardSwitch(context: Context) : View(context) {
 
     /** 开启时的强调色。 */
     var tint: Int = Skin.ACCENT

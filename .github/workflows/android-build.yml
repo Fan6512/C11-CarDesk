@@ -64,6 +64,7 @@ jobs:
             --tests "com.cardesk.launcher.vehicle.signal.*" \
             --tests "com.cardesk.launcher.core.perm.*" \
             --tests "com.cardesk.launcher.blind.*" \
+            --tests "com.cardesk.launcher.core.diagnostics.LocalCapabilitySnapshotTest" \
             --tests "com.cardesk.launcher.core.log.LogAnalyzerTest" \
             --tests "com.cardesk.launcher.energy.CloudSessionTest"
 
@@ -72,23 +73,29 @@ jobs:
         run: |
           ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest
 
-      - name: Assemble debug APK
-        run: ./gradlew --no-daemon :app:assembleDebug
-
-      - name: Verify no embedded blind-assistant APK
+      # Existing unit-test tasks compile the application. Do not package an unfused APK.
+      - name: Verify fusion input remains isolated (source-only candidate)
         run: |
           python3 - <<'PY_CHECK'
           from pathlib import Path
-          from zipfile import ZipFile
 
-          artifacts = list(Path("app/build/outputs/apk/debug").glob("*.apk"))
-          if not artifacts:
-              raise SystemExit("No debug APK to inspect")
-          for artifact in artifacts:
-              with ZipFile(artifact) as apk:
-                  if any(n.lower().startswith("assets/blind/") and n.lower().endswith(".apk")
-                         for n in apk.namelist()):
-                      raise SystemExit("Embedded third-party blind assistant is not allowed")
+          app = Path("app/src")
+          for manifest in app.rglob("AndroidManifest.xml"):
+              content = manifest.read_text(encoding="utf-8").lower()
+              for vendor in ("com.leaplay.blindassistant", "com.leapstare.adbui",
+                             "com.leaplay.camera.permission.coordinate"):
+                  if vendor in content:
+                      raise SystemExit("Unreviewed blind-assistant manifest declaration")
+          forbidden = {"liblegacyais.so", "c10-sdk-grid-bridge", "c10-sdk-physical-sides-bridge",
+                       "blindassistant.kt", "blindassistantpolicy.kt"}
+          for path in app.rglob("*"):
+              if path.is_file() and (path.name.lower() in forbidden or
+                                     path.suffix.lower() in {".apk", ".dex", ".jar"} or
+                                     "/assets/blind/" in path.as_posix().lower()):
+                  raise SystemExit("Unreviewed binary input or blind-assistant provisioning path")
+          if Path("scripts/fuse-blind-dex.py").exists():
+              raise SystemExit("Unreviewed dex fusion script restored")
+          print("SOURCE_ONLY: no third-party fusion input activated; fused APK NOT RUN")
           PY_CHECK
 
       - name: Upload unit test reports
@@ -102,11 +109,35 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Upload debug APK
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      # No APK upload while the sole fused candidate remains HOLD.
+
+  isolated-blind-dev-acceptance:
+    # Historical one-off API 28 acceptance completed on f76efb64 (run 51771032532).
+    # New source HEADs require separate native approval; the normal CI/source guard stays mandatory.
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/blind-dex-merge' && github.event.pull_request.head.sha == 'f76efb64b42c72b19cc089e7f384c2776fbff11d' }}
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out exact reviewed PR source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Isolated debug APK and native API 28 emulator acceptance
+        env:
+          C11_REVIEWED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/validate-blind-dev-emulator.sh
+      - name: Upload only development acceptance evidence (not APK)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: C11EVDesk-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
+          name: isolated-blind-dev-evidence
+          path: ${{ runner.temp }}/c11-dev-evidence/
+          if-no-files-found: warn
+          retention-days: 7
