@@ -122,6 +122,35 @@
     <uses-permission android:name="android.permission.STATUS_BAR_SERVICE" />
     <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
 
+    <!-- ================= 乐盯补盲助手（dex 融合）=================
+         以下声明来自车友分享的「乐盯补盲助手 0.84-MOD92」原包清单，
+         融合构建会把乐盯的 dex 作为 classesN.dex 打进本 APK（见
+         scripts/fuse-blind-dex.py 与 docs/07-乐盯dex融合评估.md）。
+
+         说明：
+         - 未声明乐盯原包的 `com.leaplay.blindassistant.permission.WINDOW_BRIDGE`：
+           融合后 LegacyWindowBridge.required() 已被补丁为 false，不再需要
+           windowbridge 伴随包；不声明也能避免与独立安装的乐盯发生
+           「重复自定义权限（签名不同）」安装冲突。
+         - provider authority 统一加 `${applicationId}.blind.` 前缀，
+           避免与独立安装的乐盯冲突（INSTALL_FAILED_CONFLICTING_PROVIDER）；
+           融合脚本会同步改写 dex 里的 authority 常量。 -->
+    <uses-permission android:name="com.leapmotor.hmiutils.HMI_UTILS_SERVICE" />
+    <uses-permission android:name="android.car.permission.CAR_POWERTRAIN" />
+    <uses-permission android:name="com.leaplay.camera.permission.COORDINATE" />
+
+    <queries>
+        <package android:name="com.leapmotor.cameraaround" />
+        <package android:name="com.android.car.settings" />
+        <package android:name="com.leapmotor.phone" />
+        <package android:name="com.leapmotor.system" />
+        <package android:name="com.leapmotor.hmiutils" />
+        <package android:name="com.leapmotor.carcontrol" />
+        <package android:name="com.leapmotor.leapstare.windowbridge" />
+        <package android:name="com.leaplay.stare" />
+        <provider android:authorities="com.leaplay.stare.camera-lease" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:hardwareAccelerated="true"
@@ -132,6 +161,167 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme" android:usesCleartextTraffic="true"
         android:networkSecurityConfig="@xml/network_security_config">
+
+        <!-- ============ 乐盯补盲助手（dex 融合）组件 ============
+             组件类名保持乐盯原包全限定名（com.leaplay.blindassistant.* /
+             com.leapstare.adbui.*），它们由融合脚本注入的 classesN.dex 提供。
+             未融合的普通构建里这些类不存在，组件只是惰性声明、不会被拉起
+             （MainActivity 去掉了 LAUNCHER intent-filter，桌面里由
+             「设置 → 盲区补盲」显式启动）。
+             进程名统一改为 `:` 私有进程，避免与独立安装的乐盯抢占同名进程。 -->
+        <uses-library
+            android:name="android.car"
+            android:required="false" />
+
+        <receiver
+            android:name="com.leaplay.blindassistant.BootStartReceiver"
+            android:enabled="false"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name="com.leapstare.adbui.WifiAdbAccessibilityService"
+            android:directBootAware="true"
+            android:exported="true"
+            android:label="停车后恢复 WiFiADB（单次）"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/wifi_adb_accessibility" />
+        </service>
+
+        <provider
+            android:name="com.leaplay.blindassistant.HdControlSurfaceProvider"
+            android:authorities="${applicationId}.blind.hd-control-surface"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
+        <provider
+            android:name="com.leaplay.blindassistant.CameraLeaseProvider"
+            android:authorities="${applicationId}.blind.camera-lease"
+            android:exported="true"
+            android:permission="com.leaplay.camera.permission.COORDINATE" />
+
+        <provider
+            android:name="com.leaplay.blindassistant.C23DiagnosticProvider"
+            android:authorities="${applicationId}.blind.c23-diagnostics"
+            android:enabled="false"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:process=":c23diagnostics" />
+
+        <receiver
+            android:name="com.leaplay.blindassistant.BootDockTraceReceiver"
+            android:directBootAware="true"
+            android:enabled="false"
+            android:exported="false"
+            android:process=":c23diagnostics">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name="com.leaplay.blindassistant.BootDockTraceService"
+            android:directBootAware="true"
+            android:enabled="false"
+            android:exported="false"
+            android:process=":c23diagnostics" />
+
+        <service
+            android:name="com.leaplay.blindassistant.OemHdCaptureService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="com.leaplay.blindassistant.LegacyAisCaptureService"
+            android:exported="false"
+            android:process=":legacyais" />
+
+        <service
+            android:name="com.leaplay.blindassistant.AssistantService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <service
+            android:name="com.leaplay.blindassistant.HmiBlindBridgeService"
+            android:exported="false"
+            android:process=":hmi" />
+
+        <service
+            android:name="com.leaplay.blindassistant.RainLeftHmiBridgeService"
+            android:exported="false"
+            android:process=":hmi" />
+
+        <service
+            android:name="com.leaplay.blindassistant.RainRightHmiBridgeService"
+            android:exported="false"
+            android:process=":rainright" />
+
+        <service
+            android:name="com.leaplay.blindassistant.RainLeft2HmiBridgeService"
+            android:exported="false"
+            android:process=":rainleft2" />
+
+        <service
+            android:name="com.leaplay.blindassistant.RainRight2HmiBridgeService"
+            android:exported="false"
+            android:process=":rainright2" />
+
+        <!-- 乐盯主界面：去掉 LAUNCHER intent-filter（不在桌面多出一个应用图标），
+             由「设置 → 盲区补盲」用显式 ComponentName 启动。 -->
+        <activity
+            android:name="com.leaplay.blindassistant.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <receiver
+            android:name="com.leaplay.blindassistant.ReadOnlyOemServiceReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:process=":readonlyoemservice" />
+
+        <activity
+            android:name="com.leaplay.blindassistant.D19OemReceiverProbeActivity"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:permission="android.permission.DUMP" />
+
+        <activity
+            android:name="com.leaplay.blindassistant.ReadOnlySurfaceActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:process=":readonlysurface" />
+
+        <activity
+            android:name="com.leaplay.blindassistant.ClusterProbeActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="${applicationId}.blind.clusterprobe"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar.Fullscreen" />
+
+        <activity
+            android:name="com.leaplay.blindassistant.ClusterVideoActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="${applicationId}.blind.clustervideo"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar.Fullscreen" />
 
         <activity
             android:name=".MainActivity"

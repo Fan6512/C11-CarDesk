@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  乐盯补盲助手（dex 融合）的主题样式：名字与乐盯原包一致，
+  融合脚本会把乐盯 dex 里 R$style 的字段值改成本工程编译出的资源 ID。
+-->
+<resources>
+    <style name="AssistantDark" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#ff0d1511</item>
+        <item name="android:colorAccent">#ffbdd5ac</item>
+        <item name="android:statusBarColor">#ff0d1511</item>
+        <item name="android:navigationBarColor">#ff0d1511</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <style name="AssistantLight" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#fff4f5f0</item>
+        <item name="android:colorAccent">#ff275b40</item>
+        <item name="android:statusBarColor">#fff4f5f0</item>
+        <item name="android:navigationBarColor">#fff4f5f0</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>
