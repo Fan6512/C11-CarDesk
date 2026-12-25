@@ -70,6 +70,16 @@ jobs:
       - name: Assemble debug APK
         run: ./gradlew --no-daemon :app:assembleDebug
 
+      # 乐盯补盲助手 dex 融合（B 方案）：把乐盯原包 dex 补丁后作为 classesN.dex
+      # 打进桌面 APK 并重签名，产物单独上传；普通 app-debug.apk 不受影响。
+      # 脚本细节见 scripts/fuse-blind-dex.py 与 docs/07-乐盯dex融合评估.md。
+      - name: Fuse Leding blind-assistant dex into debug APK
+        run: |
+          python3 scripts/fuse-blind-dex.py \
+            --car-apk app/build/outputs/apk/debug/app-debug.apk \
+            --leding-apk app/src/main/assets/blind/leding.apk \
+            --out app/build/outputs/blind-fused/CarDesk-debug-blindfused.apk
+
       - name: Upload unit test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -86,5 +96,13 @@ jobs:
         with:
           name: C11EVDesk-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload fused debug APK (blind assistant merged)
+        uses: actions/upload-artifact@v4
+        with:
+          name: C11EVDesk-debug-blindfused-apk
+          path: app/build/outputs/blind-fused/*.apk
           if-no-files-found: error
           retention-days: 14
