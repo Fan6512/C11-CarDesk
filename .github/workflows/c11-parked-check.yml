@@ -32,7 +32,7 @@ jobs:
           aapt="$sdk/build-tools/30.0.3/aapt"
           "$aapt" dump badging "$apk" | tee "$RUNNER_TEMP/parked/badging.txt"
           "$aapt" dump xmltree "$apk" AndroidManifest.xml | tee "$RUNNER_TEMP/parked/manifest.txt"
-          grep -Fq "package: name='com.cardesk.parked'" "$RUNNER_TEMP/parked/badging.txt"
+          grep -Fq "package: name='com.cardesk.parked.r2'" "$RUNNER_TEMP/parked/badging.txt"
           grep -q 'application-debuggable' "$RUNNER_TEMP/parked/badging.txt"
           if grep -Eq 'uses-permission|sharedUserId|android.intent.category.HOME|E: (service|receiver|provider|activity-alias)' "$RUNNER_TEMP/parked/manifest.txt"; then exit 1; fi
           test "$(grep -c 'E: activity (' "$RUNNER_TEMP/parked/manifest.txt")" = 1

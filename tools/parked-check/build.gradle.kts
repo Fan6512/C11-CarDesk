@@ -13,11 +13,11 @@ android {
     namespace = "com.cardesk.parked"
     compileSdk = 30
     defaultConfig {
-        applicationId = "com.cardesk.parked"
+        applicationId = "com.cardesk.parked.r2"
         minSdk = 26
         targetSdk = 29
-        versionCode = 1
-        versionName = "0.1-parked-readonly"
+        versionCode = 2
+        versionName = "0.2-parked-readonly"
     }
     sourceSets.getByName("main").java.srcDir(reused)
     compileOptions { sourceCompatibility = JavaVersion.VERSION_1_8; targetCompatibility = JavaVersion.VERSION_1_8 }

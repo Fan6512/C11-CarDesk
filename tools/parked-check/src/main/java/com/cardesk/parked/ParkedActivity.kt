@@ -12,6 +12,7 @@ import android.os.Build
 import android.view.View
 import android.widget.*
 import com.cardesk.launcher.blind.BlindPreviewSettings as Config
+import com.cardesk.launcher.blind.BlindSourcePlan
 import com.cardesk.launcher.core.diagnostics.BlindFirmwareReader
 
 /** Separate, permission-free parked diagnostics. Never starts a desktop or a vehicle source. */
@@ -22,9 +23,31 @@ class ParkedActivity : Activity() {
     private lateinit var sketch: View
     private var pendingReport: String? = null
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    // Only report fixed match reasons and an eight-digit public build segment, never the raw fingerprint.
+    private fun firmwareDetail(): String {
+        val fp = Build.FINGERPRINT.orEmpty()
+        val inc = Build.VERSION.INCREMENTAL.orEmpty()
+        val segment = BlindSourcePlan.buildSegment(fp.takeIf { it.length <= 256 }.orEmpty())
+        val prefix = fp.startsWith(BlindSourcePlan.LEGACY_FINGERPRINT_PREFIX)
+        val eightDigits = Regex("[0-9]{8}")
+        val visibleInc = if (eightDigits.matches(inc)) inc else "非八位数字或缺失"
+        val reason = when {
+            Build.VERSION.SDK_INT != 28 -> "Android 非 API28"
+            Build.SUPPORTED_ABIS?.contains("arm64-v8a") != true -> "ARM64 未确认"
+            fp.isBlank() -> "指纹缺失"
+            fp.length > 256 -> "指纹长度超限"
+            !prefix -> "平台指纹前缀不匹配"
+            segment == null -> "完整指纹格式不匹配"
+            inc != segment -> "增量版本与指纹构建号不一致"
+            BlindFirmwareReader.observe() == BlindSourcePlan.FirmwareObservation.UNKNOWN -> "该构建号未纳入 C11 候选"
+            else -> "候选规则匹配（非车型或视频源证明）"
+        }
+        return "匹配说明：$reason\n指纹构建号：${segment ?: "未识别"}\n增量构建号：$visibleInc"
+    }
     private fun report() = listOf(
-        "C11 驻车只读验收 0.1 · 9853fa7 来源模型",
+        "C11 驻车只读验收 0.2 · 9853fa7 来源模型",
         "固件自动匹配：${BlindFirmwareReader.observe().label}",
+        firmwareDetail(),
         "Android API：${Build.VERSION.SDK_INT}",
         "ARM64：${if (Build.SUPPORTED_ABIS?.contains("arm64-v8a") == true) "是" else "否"}",
         "视频来源预览偏好：${config.source.label}",
