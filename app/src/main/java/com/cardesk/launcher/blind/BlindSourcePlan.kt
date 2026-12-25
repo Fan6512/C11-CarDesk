@@ -105,15 +105,17 @@ object BlindSourcePlan {
 
     // ------------------------------------------------------------ 指纹判定
 
-    // 原文档中 05190839 属另一车型；不能归入 C11 物理直出。
-    private const val EXCLUDED_C23_BUILD = "05190839"
+    // 车主驻车实证：2023 C11 纯电也使用 05190839，原乐盯物理直出可用。
+    // 该构建号可能跨车型共用，不是车型或动力类型识别依据。
+    private const val OBSERVED_SHARED_SIDES_BUILD = "05190839"
+    private val eightDigitBuild = Regex("[0-9]{8}")
     private val fingerprintPattern =
         Regex("qti/msmnile_gvmq/msmnile_gvmq:9/[^\\s/:]+/([0-9]{8}):[^\\s/:]+/[^\\s/:]+")
 
     /** 必须经过独立车型核实、平台和完整版本一致；仅证明候选匹配，不授予取流能力。 */
     fun isLegacyCandidate(device: DeviceInfo): Boolean =
         device.confirmedC11 && device.sdkInt == 28 && device.arm64 &&
-            buildSegment(device.fingerprint)?.let { it != EXCLUDED_C23_BUILD } == true
+            device.fingerprint.length <= 256 && buildSegment(device.fingerprint) != null
 
     /** 缺失构建 ID、构建号、后缀、异常格式均返回未知。 */
     fun buildSegment(fingerprint: String): String? =
@@ -133,7 +135,11 @@ object BlindSourcePlan {
             return FirmwareObservation.UNKNOWN
         }
         val build = buildSegment(fingerprint) ?: return FirmwareObservation.UNKNOWN
-        if (incremental != build || build == EXCLUDED_C23_BUILD) return FirmwareObservation.UNKNOWN
+        // 839 的实车增量值非八位数字或缺失，不能假定存在可比较的数值。
+        // 仅对此已观察的完整指纹放行「协议候选」；有可比较而冲突的版本仍拒绝。
+        val observed839WithoutComparableIncremental = build == OBSERVED_SHARED_SIDES_BUILD &&
+            (incremental == null || !eightDigitBuild.matches(incremental))
+        if (incremental != build && !observed839WithoutComparableIncremental) return FirmwareObservation.UNKNOWN
         return if (build == C11_RING_BUILD) FirmwareObservation.RING_CANDIDATE else FirmwareObservation.SIDES_CANDIDATE
     }
 

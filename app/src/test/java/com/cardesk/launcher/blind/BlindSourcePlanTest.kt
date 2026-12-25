@@ -15,7 +15,8 @@ class BlindSourcePlanTest {
     private val fp955NoBuildId = "qti/msmnile_gvmq/msmnile_gvmq:9/05190955:user/test-keys"
     // Synthetic other C11 version, not evidence of a real supported build.
     private val fpOther = "qti/msmnile_gvmq/msmnile_gvmq:9/PQ1A.190105.004/05191111:user/test-keys"
-    private val fpC23 = "qti/msmnile_gvmq/msmnile_gvmq:9/PQ1A.190105.004/05190839:user/test-keys"
+    // Shared build observed on owner C11 BEV, not a unique vehicle identity.
+    private val fp839 = "qti/msmnile_gvmq/msmnile_gvmq:9/PQ1A.190105.004/05190839:user/test-keys"
 
     private fun c11(fingerprint: String, sdk: Int = 28, abis: List<String> = listOf("arm64-v8a")) =
         BlindSourcePlan.DeviceInfo(sdk, fingerprint, abis, confirmedC11 = true)
@@ -34,7 +35,8 @@ class BlindSourcePlanTest {
     fun `legacy candidate requires android 9 arm64 and msmnile fingerprint`() {
         assertTrue(BlindSourcePlan.isLegacyCandidate(c11(fp955)))
         assertFalse(BlindSourcePlan.isLegacyCandidate(c11(fp955NoBuildId)))
-        assertFalse(BlindSourcePlan.isLegacyCandidate(c11(fpC23)))
+        assertTrue(BlindSourcePlan.isLegacyCandidate(c11(fp839)))
+        assertFalse(BlindSourcePlan.isLegacyCandidate(c11(fp839).copy(confirmedC11 = false)))
         assertFalse(BlindSourcePlan.isLegacyCandidate(c11(fp955).copy(confirmedC11 = false)))
         assertFalse(BlindSourcePlan.isLegacyCandidate(c11(fp955, sdk = 30)))
         assertFalse(BlindSourcePlan.isLegacyCandidate(c11(fp955, abis = listOf("armeabi-v7a"))))
@@ -72,7 +74,7 @@ class BlindSourcePlanTest {
         assertEquals(BlindSourcePlan.SourceKind.PHYSICAL_SIDES, plan.kind)
         assertTrue(plan.needsVpnReview)
         assertTrue(plan.needsAuthorizedOemSource)
-        assertFalse(BlindSourcePlan.resolve(c11(fpC23)).matched)
+        assertFalse(BlindSourcePlan.resolve(c11(fp839).copy(confirmedC11 = false)).matched)
         assertFalse(BlindSourcePlan.resolve(c11(fp955NoBuildId)).matched)
         assertFalse(BlindSourcePlan.resolve(c11(fpOther).copy(confirmedC11 = false)).matched)
     }
@@ -129,16 +131,37 @@ class BlindSourcePlanTest {
     fun `public observation rejects incomplete conflicting and other architecture builds`() {
         val arm = listOf("arm64-v8a")
         val unknown = BlindSourcePlan.FirmwareObservation.UNKNOWN
-        for (fp in listOf(null, "", fp955NoBuildId, fpC23, fp955 + "\n", "x".repeat(257))) {
+        for (fp in listOf(null, "", fp955NoBuildId, fp839, fp955 + "\n", "x".repeat(257))) {
             assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp, "05190955", arm))
         }
-        assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fpC23, "05190839", arm))
+        assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp839, "05190955", arm))
         for (incremental in listOf(null, "", "unknown", "05191111")) {
             assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp955, incremental, arm))
         }
         assertEquals(unknown, BlindSourcePlan.observeFirmware(30, fp955, "05190955", arm))
         assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp955, "05190955", listOf("x86_64")))
         assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp955, "05190955", null))
+    }
+
+    @Test
+    fun `observed shared 839 build is sides candidate even without comparable incremental but not identity`() {
+        val arm = listOf("arm64-v8a")
+        for (incremental in listOf(null, "", "non-numeric", "05190839")) {
+            val candidate = BlindSourcePlan.observeFirmware(28, fp839, incremental, arm)
+            assertEquals(BlindSourcePlan.FirmwareObservation.SIDES_CANDIDATE, candidate)
+            assertTrue(candidate.label.contains("车型待核实"))
+        }
+        assertEquals(BlindSourcePlan.FirmwareObservation.UNKNOWN, BlindSourcePlan.observeFirmware(28, fp839, "05190955", arm))
+        assertEquals(BlindSourcePlan.FirmwareObservation.UNKNOWN, BlindSourcePlan.observeFirmware(28, fpOther, "non-numeric", arm))
+        assertEquals(BlindSourcePlan.FirmwareObservation.UNKNOWN, BlindSourcePlan.observeFirmware(30, fp839, null, arm))
+        assertEquals(BlindSourcePlan.FirmwareObservation.UNKNOWN, BlindSourcePlan.observeFirmware(28, fp839, null, listOf("x86_64")))
+        assertFalse(BlindSourcePlan.resolve(c11(fp839).copy(confirmedC11 = false)).matched)
+        val plan = BlindSourcePlan.resolve(c11(fp839))
+        assertEquals(BlindSourcePlan.SourceKind.PHYSICAL_SIDES, plan.kind)
+        assertEquals(BlindSourcePlan.Backend.LEGACY_PUSH_SIDES, plan.backend)
+        assertTrue(plan.needsAuthorizedOemSource)
+        assertFalse(plan.ready)
+        assertFalse(BlindSourcePlan.resolve(c11(fp839), BlindSourcePlan.SourceKind.C11_FOUR_IN_ONE).matched)
     }
 
     @Test
