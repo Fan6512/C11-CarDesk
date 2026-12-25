@@ -253,10 +253,12 @@ class HomePage(context: Context, private val pal: Palette) : FrameLayout(context
         }
         subtitle.text = "欢迎回来 · $source"
 
-        gearChip.bind("${info.gear} 挡", info.gear == "P")
-        setValue(rangeValue, if (info.rangeKm >= 0) info.rangeKm.toString() else "--")
+        val gear = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.gear()
+        gearChip.bind(gear?.let { "$it 挡" } ?: "--", gear == "P")
+        setValue(rangeValue, com.cardesk.launcher.vehicle.signal.VehicleSignalHub.rangeEvKm()?.toString() ?: "--")
         ambientValue.text = fmtTemp(info.ambientTemp)
-        speedValue.text = "${info.speedKmh} km/h"
+        val speedText = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.speedKmh()?.let { "$it km/h" } ?: "--"
+        speedValue.text = speedText
         odometerValue.text = if (info.odometerKm >= 0) "${info.odometerKm} km" else "--"
         // 上面的 kv 行是 build 阶段生成的，这里按顺序改第二列文本
         val card = getChildAt(1) as? LinearLayout
@@ -270,7 +272,7 @@ class HomePage(context: Context, private val pal: Palette) : FrameLayout(context
                         val value = row.getChildAt(row.childCount - 1) as? TextView ?: continue
                         when (key) {
                             "车外温度" -> value.text = fmtTemp(info.ambientTemp)
-                            "车速" -> value.text = "${info.speedKmh} km/h"
+                            "车速" -> value.text = speedText
                             "总里程" -> value.text = if (info.odometerKm >= 0) "${info.odometerKm} km" else "--"
                         }
                     }

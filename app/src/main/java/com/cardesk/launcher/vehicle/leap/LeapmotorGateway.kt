@@ -146,13 +146,16 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
                 }
 
                 // ── UDS 兜底（2.0.33）：logcat 读不到电量时直接问 BMS ──────
-                if (state.socPercent == null && System.currentTimeMillis() - lastUdsAt >= UDS_INTERVAL_MS) {
+                // Only the existing read-only UDS fallback, with its original 60s throttle.
+                // A historical raw SOC must not permanently suppress it.
+                if (state.freshObservation(com.cardesk.launcher.vehicle.signal.SignalKey.SOC_PERCENT, nowMs) == null &&
+                    nowMs - lastUdsAt >= UDS_INTERVAL_MS) {
                     lastUdsAt = System.currentTimeMillis()
                     val soc = UdsBms.soc()
                     if (soc != null) {
                         val v = soc.toInt().coerceIn(0, 100)
                         // 存进独立的 socUds：不占 logcat 那一格，避免把 SOC 冻在 UDS 的旧值上
-                        state = state.copy(socUds = v)
+                        state = state.copy(socUds = v, udsObservedAt = System.currentTimeMillis())
                         pushChanges(state)
                         Logx.i(LogTags.VEHICLE, "电量取自 UDS（BMS 0x722 / DID 0x01F0）", "soc" to v)
                     }

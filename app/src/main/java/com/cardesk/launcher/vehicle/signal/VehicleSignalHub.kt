@@ -88,10 +88,7 @@ object VehicleSignalHub {
     fun sampleLocalOnce(context: Context) {
         val now = System.currentTimeMillis()
         val gateway = runCatching { VehicleController.gateway }.getOrNull()
-        var dataPathAlive = true
         val leapState: LeapState? = if (gateway is LeapmotorGateway) {
-            // 数据通路（车机日志/ADB）断开时不能把旧快照一直当新鲜值重打时间戳，否则本地信号永不过期。
-            dataPathAlive = runCatching { gateway.isServiceConnected() }.getOrDefault(true)
             gateway.state
         } else {
             // 网关不是零跑通道时，自己增量读日志文件兜底（不与网关抢同一偏移）
@@ -102,28 +99,15 @@ object VehicleSignalHub {
                 val (next, _) = LeapSignals.merge(fallbackState, lines, now)
                 fallbackState = next
             }
-            dataPathAlive = hasNew
             fallbackState.takeIf { it.updatedAt > 0L }
         }
         lastLeapState = leapState
 
         if (leapState != null) {
-            // `updatedAt` 是「最后一次有字段变化」的时间（LeapSignals.merge 仅在 touched 时更新），
-            // 不能当「最后观测时间」用：车停着 SOC/续航不变超过 15s 会被误判过期而回落到云端/--。
-            // 数据通路在线时用本次观测时刻 now 作为新鲜度时间戳；通路断开时退回 updatedAt 让旧值自然过期。
-            val ts = if (dataPathAlive) now else leapState.updatedAt.takeIf { it > 0L } ?: 0L
-            if (ts > 0L) {
-                engine.offer(SignalKey.SOC_PERCENT, leapState.socPercent, SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.RANGE_EV_KM, leapState.rangeKm, SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.FUEL_PERCENT, leapState.fuelPercent, SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.AVG_OIL_L100, leapState.avgOilL100, SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.AVG_KWH, leapState.avgKwh, SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.CHARGING, leapState.charging, SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.GEAR, leapState.gear?.toString(), SignalOrigin.LOCAL_LOG, ts)
-                engine.offer(SignalKey.SPEED_KMH, leapState.speedKmh, SignalOrigin.LOCAL_LOG, ts)
+            for ((key, observation) in leapState.observations) {
+                engine.offer(key, observation.value, observation.source, observation.timestampMs)
             }
-            // UDS 单独来源与 logcat 分存：tierRank 低，只有 logcat 缺失/过期才生效
-            engine.offer(SignalKey.SOC_PERCENT, leapState.socUds, SignalOrigin.UDS_BMS, now)
+            engine.offer(SignalKey.SOC_PERCENT, leapState.socUds, SignalOrigin.UDS_BMS, leapState.udsObservedAt)
         }
 
         // Settings.Global 直读（无需权限）
@@ -238,6 +222,18 @@ object VehicleSignalHub {
 
     fun charging(nowMs: Long = System.currentTimeMillis()): Boolean? =
         engine.resolveBool(SignalKey.CHARGING, nowMs)?.value
+
+    fun gear(nowMs: Long = System.currentTimeMillis()): String? =
+        engine.resolve(SignalKey.GEAR, nowMs)?.value as? String
+
+    fun speedKmh(nowMs: Long = System.currentTimeMillis()): Int? =
+        engine.resolveFloat(SignalKey.SPEED_KMH, nowMs)?.value?.toInt()
+
+    fun avgOilL100(nowMs: Long = System.currentTimeMillis()): Float? =
+        engine.resolveFloat(SignalKey.AVG_OIL_L100, nowMs)?.value
+
+    fun avgKwh(nowMs: Long = System.currentTimeMillis()): Float? =
+        engine.resolveFloat(SignalKey.AVG_KWH, nowMs)?.value
 
     fun describe(nowMs: Long = System.currentTimeMillis()): String = buildString {
         append("循环最近运行: ").append(if (lastLoopAtMs > 0) "${nowMs - lastLoopAtMs}ms 前" else "未运行").append('\n')

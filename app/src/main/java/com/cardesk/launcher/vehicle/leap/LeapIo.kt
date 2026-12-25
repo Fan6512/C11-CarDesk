@@ -392,7 +392,7 @@ object LeapIo {
             return ""
         }
         val out = LeapLink.shell(
-            "logcat -d -b all -v brief -t ${LeapSpec.LOG_TAIL} -s ${LeapSpec.LOG_TAGS}",
+            "logcat -d -b all -v epoch -t ${LeapSpec.LOG_TAIL} -s ${LeapSpec.LOG_TAGS}",
             8_000,
         )
         logPath = if (out.isBlank()) Path.NONE else Path.ADB
@@ -423,7 +423,7 @@ object LeapIo {
         }
         if (!LeapLink.connected()) return ""
         val out = LeapLink.shell(
-            "logcat -d -b all -v brief -t ${LeapSpec.LOG_TAIL_DEEP} -s ${LeapSpec.LOG_TAGS_DEEP}",
+            "logcat -d -b all -v epoch -t ${LeapSpec.LOG_TAIL_DEEP} -s ${LeapSpec.LOG_TAGS_DEEP}",
             15_000,
         )
         return out
@@ -480,7 +480,7 @@ object LeapIo {
             cmd.add("-b")
             cmd.add("all")
             cmd.add("-v")
-            cmd.add("brief")
+            cmd.add("epoch")
             cmd.add("-t")
             cmd.add(tail.toString())
             tags.split(' ').filter { it.isNotBlank() }.forEach {

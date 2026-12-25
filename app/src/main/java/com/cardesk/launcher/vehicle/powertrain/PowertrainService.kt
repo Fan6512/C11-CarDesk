@@ -13,6 +13,7 @@ import com.cardesk.launcher.vehicle.leap.LeapSpec
 import com.cardesk.launcher.vehicle.leap.LeapState
 import com.cardesk.launcher.vehicle.leap.LeapmotorGateway
 import com.cardesk.launcher.vehicle.signal.VehicleSignalHub
+import com.cardesk.launcher.vehicle.signal.SignalKey
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -37,9 +38,6 @@ object PowertrainService {
     @Volatile
     private var appContext: Context? = null
 
-    @Volatile
-    private var stateCache: PowertrainState = PowertrainState.UNKNOWN
-
     private val localSampling = AtomicBoolean(false)
     private val cloudSampling = AtomicBoolean(false)
 
@@ -61,7 +59,7 @@ object PowertrainService {
     fun attach(context: Context): PowertrainState {
         appContext = context.applicationContext
         val existing = store
-        if (existing != null) return stateCache
+        if (existing != null) return existing.current()
         val p = Prefs(context.applicationContext)
         val kv = object : PowertrainStore.KeyValue {
             override fun getString(key: String, def: String): String = p.stringValue(key, def)
@@ -71,8 +69,6 @@ object PowertrainService {
         }
         val s = PowertrainStore(kv)
         val loaded = s.current()
-        // 先写 stateCache 再发布 store 引用，保证任何线程看到 store != null 时 stateCache 已是最新。
-        stateCache = loaded
         store = s
         attached.set(true)
         Logx.i(LogTags.VEHICLE, "PowertrainService 已加载", "type" to loaded.type.name, "source" to loaded.source.storageId)
@@ -80,10 +76,9 @@ object PowertrainService {
     }
 
     fun current(context: Context? = null): PowertrainState {
-        if (stateCache.type != PowertrainType.UNKNOWN || stateCache.source != PowertrainSource.NONE) return stateCache
         val ctx = context ?: appContext
         if (ctx != null && store == null) attach(ctx)
-        return stateCache
+        return store?.current() ?: PowertrainState.UNKNOWN
     }
 
     fun capabilities(context: Context? = null): PowertrainCapabilities =
@@ -142,6 +137,7 @@ object PowertrainService {
             onFinished?.let { cb -> main.post { cb(PowertrainDecision(PowertrainType.UNKNOWN, PowertrainSource.LOCAL_AUTO, 0, System.currentTimeMillis(), "", "上一次本地采集仍在进行，请稍候"), current(app)) } }
             return
         }
+        val expectedRevision = st.revision()
         Thread({
             val acc = PowertrainEvidence.Accumulator()
             val startAt = System.currentTimeMillis()
@@ -156,11 +152,13 @@ object PowertrainService {
                 }
                 val localDecision = PowertrainDetector.decideLocal(acc.build(), System.currentTimeMillis(), PowertrainSource.LOCAL_AUTO)
                 // 本地判出 BEV 时，用云端原始 signalMap 交叉校验，防静止增程车无低频燃油事件被误判纯电。
-                val rawCloud = runCatching { EnergyCloud.rawSignalMap() }.getOrNull()
+                val rawCloud = runCatching {
+                    val age = System.currentTimeMillis() - EnergyCloud.rawSignalMapAtMs()
+                    if (EnergyCloud.isLoggedIn() && age in 0L..300_000L) EnergyCloud.rawSignalMap() else null
+                }.getOrNull()
                 val decision = PowertrainDetector.crossCheckBevWithCloud(localDecision, rawCloud)
                 lastLocalDecisionReason = decision.reason + "（" + decision.evidenceSummary + "）"
-                val applied = st.applyAuto(decision, userInitiated = userInitiated)
-                val effective = if (applied != current(app)) publish(applied) else applied
+                val effective = applyDecision(st, decision, userInitiated, expectedRevision)
                 Logx.i(
                     LogTags.VEHICLE, "本地动力类型窗口判型完成",
                     "type" to decision.type.name, "score" to decision.score,
@@ -197,6 +195,7 @@ object PowertrainService {
             onResult?.let { cb -> main.post { cb(PowertrainDecision(PowertrainType.UNKNOWN, PowertrainSource.CLOUD_AUTO, 0, System.currentTimeMillis(), "", "云端识别正在请求中，请稍候"), current(app)) } }
             return
         }
+        val expectedRevision = st.revision()
         Thread({
             try {
                 if (!runCatching { EnergyCloud.isLoggedIn() }.getOrDefault(false)) {
@@ -212,11 +211,9 @@ object PowertrainService {
                 } else {
                     d.reason
                 }
-                val applied = st.applyAuto(d, userInitiated = true)
-                val effective = if (applied != current(app)) publish(applied) else applied
+                applyDecision(st, d, true, expectedRevision)
                 Logx.i(LogTags.VEHICLE, "云端辅助动力类型判型", "type" to d.type.name, "reason" to d.reason, "summary" to d.evidenceSummary)
-                val finalState = current(app)
-                onResult?.let { cb -> main.post { cb(d, finalState) } }
+                onResult?.let { cb -> main.post { cb(d, current(app)) } }
             } catch (t: Throwable) {
                 val d = PowertrainDecision(PowertrainType.UNKNOWN, PowertrainSource.CLOUD_AUTO, 0, System.currentTimeMillis(), "", "云端请求失败：${t.message}")
                 lastCloudDecisionReason = d.reason
@@ -228,11 +225,12 @@ object PowertrainService {
     }
 
     /** 用户手动指定纯电 / 增程（最高优先级，立即生效）。 */
+    @Synchronized
     fun setManual(context: Context, type: PowertrainType): PowertrainState {
         val app = context.applicationContext
         attach(app)
         val next = store?.setManual(type, System.currentTimeMillis(), "用户手动选择${type.label}") ?: current(app)
-        publish(next)
+        publishCurrent()
         Logx.event(LogTags.SETTING, "手动指定动力类型", "type" to next.type.name)
         return next
     }
@@ -241,6 +239,7 @@ object PowertrainService {
      * 清除判型结果并重置为未判定（设置页调试 / 实车验证首启流程用）。
      * 同时清空最近判型说明并恢复首启确认卡弹出资格；不改动其它设置。
      */
+    @Synchronized
     fun resetToUnknown(context: Context): PowertrainState {
         val app = context.applicationContext
         attach(app)
@@ -254,38 +253,44 @@ object PowertrainService {
         lastLocalDecisionReason = ""
         lastCloudDecisionReason = ""
         cardDismissedThisProcess = false
-        publish(next)
+        publishCurrent()
         Logx.event(LogTags.SETTING, "动力类型已重置为未判定")
         return next
     }
 
-    /** 只把有效裁决更新到内存缓存并通知主线程监听者（持久化已在 store 完成）。 */
-    private fun publish(next: PowertrainState): PowertrainState {
-        stateCache = next
-        val snapshot = next
-        main.post { for (l in listeners) runCatching { l(snapshot) } }
-        return next
+    @Synchronized
+    private fun applyDecision(st: PowertrainStore, decision: PowertrainDecision, userInitiated: Boolean, expectedRevision: Long): PowertrainState {
+        val before = st.current()
+        val after = st.applyAuto(decision, userInitiated, expectedRevision)
+        if (before != after) publishCurrent()
+        return after
+    }
+
+    /** Read the single owner at delivery time, not a stale background snapshot. */
+    private fun publishCurrent() {
+        main.post { for (l in listeners) runCatching { l(current()) } }
     }
 
     private fun feedEvidenceSample(app: Context, acc: PowertrainEvidence.Accumulator) {
         val ls: LeapState? = VehicleSignalHub.currentLeapState()
             ?: (runCatching { VehicleController.gateway }.getOrNull() as? LeapmotorGateway)?.state
+        val now = System.currentTimeMillis()
+        fun local(key: SignalKey): Any? = ls?.freshObservation(key, now)?.value
         val cr = app.contentResolver
         val powerMode = runCatching { Settings.Global.getInt(cr, LeapSpec.ST_POWER_MODE, -999) }.getOrDefault(-999)
             .takeIf { it in 0..2 }
         val forceCharge = runCatching { Settings.Global.getInt(cr, LeapSpec.ST_FORCE_CHARGE, -999) }.getOrDefault(-999)
             .takeIf { it == 0 || it == 1 }
         acc.addSample(
-            fuelPercent = ls?.fuelPercent,
-            avgOilL100 = ls?.avgOilL100,
+            fuelPercent = (local(SignalKey.FUEL_PERCENT) as? Number)?.toInt(),
+            avgOilL100 = (local(SignalKey.AVG_OIL_L100) as? Number)?.toFloat(),
             powerMode = powerMode,
             forceCharge = forceCharge,
-            socPercent = ls?.socPercent ?: VehicleSignalHub.socPercent(),
-            rangeEvKm = ls?.rangeKm ?: VehicleSignalHub.rangeEvKm(),
+            socPercent = (local(SignalKey.SOC_PERCENT) as? Number)?.toInt(),
+            rangeEvKm = (local(SignalKey.RANGE_EV_KM) as? Number)?.toInt(),
             observedKeys = buildList {
-                ls?.gear?.let { add("gear") }
-                ls?.speedKmh?.let { add("speedKmh") }
-                ls?.outsideTempC?.let { add("outsideTemp") }
+                local(SignalKey.GEAR)?.let { add("gear") }
+                local(SignalKey.SPEED_KMH)?.let { add("speedKmh") }
             },
         )
     }

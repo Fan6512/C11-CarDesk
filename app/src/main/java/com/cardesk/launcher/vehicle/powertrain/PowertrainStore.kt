@@ -22,12 +22,18 @@ class PowertrainStore(private val kv: KeyValue) {
     @Volatile
     private var cached: PowertrainState = loadFromKv()
 
+    private var revision = 0L
+
+    @Synchronized
+    fun revision(): Long = revision
+
     @Synchronized
     fun current(): PowertrainState = cached
 
     @Synchronized
     fun reload(): PowertrainState {
         cached = loadFromKv()
+        revision++
         return cached
     }
 
@@ -60,8 +66,9 @@ class PowertrainStore(private val kv: KeyValue) {
      * @return 实际生效的状态（若结果被规则忽略，返回原状态）。
      */
     @Synchronized
-    fun applyAuto(decision: PowertrainDecision, userInitiated: Boolean): PowertrainState {
+    fun applyAuto(decision: PowertrainDecision, userInitiated: Boolean, expectedRevision: Long = revision): PowertrainState {
         val cur = cached
+        if (expectedRevision != revision) return cur
         if (!decision.isDecisive) return cur
         if (decision.source != PowertrainSource.LOCAL_AUTO && decision.source != PowertrainSource.CLOUD_AUTO) {
             return cur
@@ -82,6 +89,7 @@ class PowertrainStore(private val kv: KeyValue) {
 
     private fun save(next: PowertrainState): PowertrainState {
         cached = next
+        revision++
         kv.putString(KEY_TYPE, next.type.storageId)
         kv.putString(KEY_SOURCE, next.source.storageId)
         kv.putLong(KEY_DECIDED_AT, next.decidedAtMs)

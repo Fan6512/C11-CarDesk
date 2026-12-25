@@ -86,6 +86,18 @@ class PowertrainDetectorTest {
     }
 
     @Test
+    fun `in flight explicit auto cannot overwrite newer manual or reset`() {
+        val store = PowertrainStore(MemoryKv())
+        val revision = store.revision()
+        store.setManual(PowertrainType.BEV, 10L)
+        val reev = PowertrainDetector.decideLocal(PowertrainEvidence.of(fuelPercent = 80), 20L)
+        assertEquals(PowertrainSource.MANUAL, store.applyAuto(reev, true, revision).source)
+        val secondRevision = store.revision()
+        store.resetToUnknown(30L)
+        assertEquals(PowertrainType.UNKNOWN, store.applyAuto(reev, true, secondRevision).type)
+    }
+
+    @Test
     fun `unknown result never overwrites existing known state`() {
         val store = PowertrainStore(MemoryKv())
         store.applyAuto(PowertrainDetector.decideLocal(PowertrainEvidence.of(fuelPercent = 40), 10L), false)

@@ -874,8 +874,14 @@ class ScenePage(context: Context) : View(context) {
                 (a.windowsOpen != null && b.windowsOpen != null && a.windowsOpen.contentEquals(b.windowsOpen)))
     }
 
+    // Pure-memory display projection, bound every UI refresh. Expiry must invalidate
+    // this card even when the underlying historical VehicleInfo has not changed.
+    private var rangeCardAvgOil: Float? = null
+
     fun bind(info: VehicleInfo, state: HvacState, wallpaper: Int) {
-        val infoChanged = !sameVehicleInfo(this.info, info)
+        val currentAvgOil = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.avgOilL100()
+        val infoChanged = !sameVehicleInfo(this.info, info) || rangeCardAvgOil != currentAvgOil
+        rangeCardAvgOil = currentAvgOil
         val stateChanged = this.state != state
         val wallpaperChanged = wallpaperIndex != wallpaper
         this.info = info
@@ -3945,7 +3951,7 @@ class ScenePage(context: Context) : View(context) {
      * 三点说明：
      * - 标题原来叫「续航」、大字是剩余续航。2.0.36 起续航挪到**状态栏**（那里空间更紧、
      *   天天看），这张卡改成用户点名的「百公里油耗」—— 数据来自车况同一路信号
-     *   （[com.cardesk.launcher.vehicle.VehicleInfo.avgFuelConsumption]），不另编。
+     *   （有采样时间证据的融合油耗），不另编。
      * - 底部原来是「燃料剩余 · 34.1 L · 62%」，现在改「本程 · 12.3 km」；
      *   油量信息没丢，仍在上面那条进度条上（按 [fuelPercent] 填充）。
      * - 「本程」= [com.cardesk.launcher.vehicle.VehicleInfo.tripSinceBootKm]，
@@ -3972,12 +3978,8 @@ class ScenePage(context: Context) : View(context) {
 
         // 数值 + 单位 `L/100km`（单位比 `km` 长，按实际宽度降字号，确保不压右边缘）
         //
-        // 数据源与车况卡底部那格「平均油耗」**同一条链**：先 `avgFuelConsumption`
-        // （ITripData 平均值 → 行程反解 → 日志 `RE_AVERAGE_OIL_CONSUME`），
-        // 再退 `trip1AvgFuel`（VHAL `TS_TripAverageConsumption`）——
-        // 免得车况卡有 6.8、这张卡却是 `--`。
-        val fuel = (info?.avgFuelConsumption ?: info?.trip1AvgFuel)
-            ?.takeIf { it.isFinite() && it >= 0.0 }
+        // 与车况卡使用同一带时间证据的融合值；历史油耗/行程值不能补成实时值。
+        val fuel = rangeCardAvgOil
         val shown = if (fuel != null) String.format(java.util.Locale.US, "%.1f", fuel) else "--"
         var valueSp = (56f * k).coerceIn(30f, 56f)
         val unitSp = (16f * k).coerceIn(11f, 16f)

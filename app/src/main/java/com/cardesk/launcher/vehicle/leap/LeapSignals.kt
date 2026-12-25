@@ -1,5 +1,10 @@
 package com.cardesk.launcher.vehicle.leap
 
+import com.cardesk.launcher.vehicle.signal.SignalKey
+import com.cardesk.launcher.vehicle.signal.SignalOrigin
+import com.cardesk.launcher.vehicle.signal.SignalValue
+import com.cardesk.launcher.vehicle.signal.SignalFusionEngine
+
 /**
  * 零跑 C11 的一帧车辆快照。字段全部可空：**只填日志里真的出现过的信号**，
  * 没读到就保持 null —— 桌面据此显示 `--`，绝不回填假数据。
@@ -102,7 +107,15 @@ data class LeapState(
     /** 副驾座椅加热档位 0..3（日志 `FrontSeat02`）。 */
     val seatHeatPassenger: Int? = null,
     val updatedAt: Long = 0L,
+    // Evidence belongs to each observed value, never to an entire snapshot.
+    val observations: Map<SignalKey, SignalValue<Any>> = emptyMap(),
+    val udsObservedAt: Long = 0L,
+    val observationRanks: Map<SignalKey, Int> = emptyMap(),
 ) {
+    /** A cached raw field is not evidence of a currently sampled value. */
+    fun freshObservation(key: SignalKey, now: Long): SignalValue<Any>? =
+        observations[key]?.takeIf { it.timestampMs in 1L..now && now - it.timestampMs <= key.staleMs }
+
     /** 有没有真的读到过东西。 */
     val known: Boolean
         get() = gear != null || speedKmh != null || !doorsOpen.isNullOrEmpty() || acOn != null ||
@@ -221,6 +234,55 @@ object LeapSignals {
 
     /** 一次解析：返回新快照与「这次变了吗」。 */
     fun merge(into: LeapState, lines: List<String>, now: Long): Pair<LeapState, Boolean> {
+        val (legacy, changed) = mergeValues(into, lines, now)
+        val samples = into.observations.toMutableMap()
+        val ranks = into.observationRanks.toMutableMap()
+        for (line in lines) {
+            val timestamp = observedAt(line, now) ?: continue
+            // Parse each actual event independently, including repeated equal values. A cached
+            // sibling field never gets a timestamp just because this line was read.
+            val (sample, _) = mergeValues(LeapState(), listOf(line), timestamp)
+            val eventId = (EVENT.find(line) ?: EVENT_MSG.find(line))?.groupValues?.get(1)?.toIntOrNull()
+            fun observe(key: SignalKey, value: Any?) {
+                if (value == null || !SignalFusionEngine.isValid(key, value)) return
+                val previous = samples[key]
+                if (timestamp <= (previous?.timestampMs ?: 0L)) return
+                val rank = when {
+                    key == SignalKey.SOC_PERCENT && eventId == 3160 -> 2
+                    key == SignalKey.SPEED_KMH && eventId == 10104 -> 2
+                    else -> 1
+                }
+                if (previous != null && timestamp - previous.timestampMs <= key.staleMs && rank < (ranks[key] ?: 0)) return
+                samples[key] = SignalValue(value, SignalOrigin.LOCAL_LOG, timestamp)
+                ranks[key] = rank
+            }
+            observe(SignalKey.SOC_PERCENT, sample.socPercent)
+            observe(SignalKey.RANGE_EV_KM, sample.rangeKm)
+            observe(SignalKey.FUEL_PERCENT, sample.fuelPercent)
+            observe(SignalKey.AVG_OIL_L100, sample.avgOilL100)
+            observe(SignalKey.AVG_KWH, sample.avgKwh)
+            observe(SignalKey.CHARGING, sample.charging)
+            observe(SignalKey.GEAR, sample.gear?.toString())
+            observe(SignalKey.SPEED_KMH, sample.speedKmh)
+        }
+        return legacy.copy(observations = samples.toMap(), observationRanks = ranks.toMap()) to (changed || samples != into.observations)
+    }
+
+    private val EPOCH = Regex("""^\s*(\d{10})\.(\d{3,6})\s""")
+    private val ISO_TIME = Regex("""^\s*(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\.\d{3}(?:Z|[+-]\d{2}:\d{2}))\s""")
+    private fun observedAt(line: String, now: Long): Long? {
+        val explicit = ISO_TIME.find(line)?.groupValues?.get(1)
+        if (explicit != null) {
+            return runCatching { java.time.OffsetDateTime.parse(explicit.replace(' ', 'T')).toInstant().toEpochMilli() }
+                .getOrNull()?.takeIf { it in 1L..now }
+        }
+        val match = EPOCH.find(line) ?: return null
+        val seconds = match.groupValues[1].toLongOrNull() ?: return null
+        val ms = match.groupValues[2].take(3).toLongOrNull() ?: return null
+        return (seconds * 1000L + ms).takeIf { it > 0L && it <= now }
+    }
+
+    private fun mergeValues(into: LeapState, lines: List<String>, now: Long): Pair<LeapState, Boolean> {
         var s = into
         var touched = false
         for (raw in lines) {
