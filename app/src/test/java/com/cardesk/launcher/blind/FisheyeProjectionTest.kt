@@ -32,11 +32,13 @@ class FisheyeProjectionTest {
         val down = FisheyeProjection.projectNdc(0.0, 0.5)
 
         assertTrue(right.u > 480.0)
-        assertEquals(480.0, right.v, eps)
+        // 水平方向 ndcY = 0 → 落在主点纵坐标 CENTER_Y = 384 上
+        assertEquals(FisheyeProjection.CENTER_Y, right.v, eps)
         assertEquals(960.0 - right.u, left.u, 1e-9)
-        assertEquals(480.0, left.v, eps)
+        assertEquals(FisheyeProjection.CENTER_Y, left.v, eps)
         assertTrue(down.v > 384.0)
-        assertEquals(480.0, down.u, eps)
+        // 垂直方向 ndcX = 0 → 落在主点横坐标 CENTER_X = 480 上
+        assertEquals(FisheyeProjection.CENTER_X, down.u, eps)
 
         // 越靠外半径越大
         val near = FisheyeProjection.projectNdc(0.2, 0.0)

@@ -411,6 +411,9 @@ class SettingsOverlay(
     /** 当前选中的页（导航树和页面内容都跟着它走）。 */
     private var selectedKey = "boot"
 
+    /** 盲区补盲页「最近操作」的提示（打开 / 安装乐盯补盲助手的结果）。 */
+    private var blindActionText = ""
+
     /** 离开当前页时要做的清理（挂过监听 / 定时器的页要在这里退订）。 */
     private var pageTeardown: (() -> Unit)? = null
 
@@ -460,6 +463,7 @@ class SettingsOverlay(
             listOf(
                 NavItem("carctl", "车控快捷键"),
                 NavItem("carinfo", "车辆信息"),
+                NavItem("blind", "盲区补盲"),
             ),
         ),
         NavGroup(
@@ -1018,6 +1022,7 @@ class SettingsOverlay(
             "diagnostics" -> pageDiagnostics()
             "logs" -> pageLogs()
             "carctl" -> pageCarControl()
+            "blind" -> pageBlind()
         }
         // 这一页建好了：补上刚才那次「圆点鼓一下」。
         //
@@ -7020,6 +7025,111 @@ class SettingsOverlay(
             }
         }
     }
+
+    /**
+     * 「盲区补盲」（乐盯补盲助手）。
+     *
+     * 车友公开分享的 APK 已实测好用，桌面**直接复用**：随包附带安装包、一键安装/更新、
+     * 一键打开对方主界面，并展示本机取流方案（[com.cardesk.launcher.blind.BlindSourcePlan]）
+     * 与安装状态。转向灯联动、鱼眼矫正、窗口位置等参数都在乐盯自己的主页里设置，
+     * 这里不重复造开关（避免出现写了没人读的假设置项）。
+     *
+     * 文案统一走 [noteRaw]：说明文字不在 `SettingsCopyTest` 白名单里。
+     */
+    private fun pageBlind() {
+        val blind = com.cardesk.launcher.blind.BlindAssistant
+        val status = blind.status(context)
+        val bundled = blind.hasBundledApk(context)
+
+        section("乐盯补盲助手")
+        kvRow("安装状态", status.summary, ok = status.installed)
+        kvRow(
+            "版本号",
+            if (status.installed) "${status.versionName.ifEmpty { "?" }}（${status.versionCode}）" else "—",
+            ok = status.installed,
+        )
+        kvRow("内置安装包", if (bundled) "已内置 · ${blind.BUNDLED_LABEL}" else "未内置", ok = bundled)
+        actionPair(
+            "打开乐盯补盲助手",
+            "安装 / 更新",
+            leftPrimary = true,
+            onLeft = {
+                val opened = blind.open(context)
+                blindActionText = if (opened) "已打开乐盯补盲助手" else "打开失败：请先安装乐盯补盲助手"
+                Logx.event(
+                    LogTags.CAM360,
+                    "盲区补盲：打开乐盯补盲助手",
+                    "opened" to opened,
+                    "installed" to status.installed,
+                )
+                if (!opened) {
+                    Toast.makeText(context, "请先点「安装 / 更新」装上乐盯补盲助手", Toast.LENGTH_SHORT).show()
+                }
+                select(selectedKey)
+            },
+            onRight = {
+                if (!bundled) {
+                    Toast.makeText(context, "当前桌面包里没有内置乐盯安装包", Toast.LENGTH_SHORT).show()
+                    return@actionPair
+                }
+                blindActionText = "正在安装乐盯补盲助手…"
+                select(selectedKey)
+                Thread({
+                    val msg = blind.describeInstallResult(blind.installBundled(context.applicationContext))
+                    Logx.i(LogTags.CAM360, "盲区补盲：安装乐盯补盲助手", "result" to msg)
+                    post {
+                        blindActionText = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        if (selectedKey == "blind") select("blind")
+                    }
+                }, "blind-install").apply { isDaemon = true }.start()
+            },
+        )
+        if (blindActionText.isNotEmpty()) {
+            kvRow("最近操作", blindActionText, ok = !blindActionText.contains("失败"))
+        }
+
+        val plan = com.cardesk.launcher.blind.BlindSourcePlan.resolve(
+            com.cardesk.launcher.blind.BlindSourcePlan.DeviceInfo(
+                sdkInt = android.os.Build.VERSION.SDK_INT,
+                fingerprint = android.os.Build.FINGERPRINT.orEmpty(),
+                abis = android.os.Build.SUPPORTED_ABIS.toList(),
+            ),
+        )
+        section("本机取流方案")
+        kvRow("是否支持", if (plan.supported) "支持" else "不支持", ok = plan.supported)
+        kvRow("视频来源", plan.label, ok = plan.supported)
+        if (plan.supported) {
+            kvRow("取流后端", blindBackendLabel(plan.backend), ok = true)
+            kvRow("本机 ADB", if (plan.requiresLocalAdb) "需要" else "不需要", ok = true)
+            kvRow("VPN 授权", if (plan.requiresVpn) "需要" else "不需要", ok = true)
+            if (plan.listenPorts.isNotEmpty()) {
+                kvRow("监听端口", plan.listenPorts.joinToString("、"), ok = true)
+            }
+            if (plan.encoderProps.isNotEmpty()) {
+                kvRow(
+                    "推流属性",
+                    plan.encoderProps.joinToString(" ") { "${it.first}=${it.second}" },
+                    ok = true,
+                )
+            }
+        }
+        if (plan.reason.isNotEmpty()) noteRaw(plan.reason)
+
+        section("使用说明")
+        noteRaw(
+            "乐盯补盲助手为车友公开分享的独立应用，桌面直接复用：随包附带安装包，一键安装并打开；" +
+                "转向灯联动、鱼眼矫正、窗口位置等参数在乐盯主页内设置。",
+        )
+        noteRaw("首次使用需在乐盯内完成悬浮窗、无线 ADB 等授权；内置版本更新后点「安装 / 更新」覆盖安装即可。")
+    }
+
+    private fun blindBackendLabel(backend: com.cardesk.launcher.blind.BlindSourcePlan.Backend): String =
+        when (backend) {
+            com.cardesk.launcher.blind.BlindSourcePlan.Backend.C11_READ_ONLY_RING -> "环影只读缓冲"
+            com.cardesk.launcher.blind.BlindSourcePlan.Backend.LEGACY_PUSH_SIDES -> "原厂推流旁路"
+            com.cardesk.launcher.blind.BlindSourcePlan.Backend.UNSUPPORTED -> "不支持"
+        }
 
     /**
      * 「锁车音效」（P3）。
