@@ -597,7 +597,7 @@ object LeapIo {
         val ctx = app
         val perm = if (ctx == null) "权限未知" else {
             "权限 " + (if (PermGrant.logGranted(ctx)) "日志✓" else "日志✗") +
-                (if (PermGrant.secureGranted(ctx)) " 设置✓" else " 设置✗")
+                (if (PermGrant.secureGranted(ctx)) " 设置✓" else " 设置待确认")
         }
         return "$perm · 日志 " + name(logPath) + " · 设置 " + name(settingsPath) +
             " · 广播 " + name(broadcastPath) +

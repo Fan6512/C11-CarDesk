@@ -2742,6 +2742,7 @@ class SettingsOverlay(
 
         // 拨开「启用按键增强」后立即原地展开下方配置区，无需切页再切回，
         // 且不重建顶行开关本身，避免开关动画被打断或跳动。
+        note("仅支持系统输入和受信任的按键信号。独立版已停用外部方控广播。")
         switchRow("启用按键增强", prefs.keysEnhanced, height = KEY_SWITCH_ROW_H) {
             val from = prefs.keysEnhanced
             prefs.keysEnhanced = it
@@ -4708,6 +4709,7 @@ class SettingsOverlay(
         // 第337轮：显示方式补一行只读状态（内嵌已删，固定悬浮）—— 以前这行下拉被删后
         // 整页只剩说明文字，用户以为「地图卡显示」坏了。
         kvRow("显示方式", "悬浮地图", true)
+        note("需要跨屏搬移地图时，请先在设置中手动连接 ADB。")
         note("地图应用把自己的悬浮窗按卡片矩形贴上来，浮在桌面之上；不需要 ADB。点卡片空白处会拉起地图应用并立刻回桌面。")
         note("地图应用不限于高德：百度地图、车机版、悬浮版……已装的地图都能在下面选。")
         note("认 showmap 悬浮协议、能贴到卡片上的：高德系、百度车机导航悬浮版（20.13.2，com.baidu.naviauto）、百度 CarLife 车机版（设置里打开「悬浮(配合桌面使用)」并给「显示悬浮窗」权限）；普通手机百度地图没有这套桥。")
@@ -5794,7 +5796,7 @@ class SettingsOverlay(
         if (missing.isEmpty()) {
             note("已授权：车控写入与车辆数据都走直连，不再需要 ADB。")
         } else {
-            note("还差「" + missing.joinToString("、") + "」。点下面授一次，以后开机不会再弹 USB 授权。")
+            note("需复核或授权：" + missing.joinToString("、") + "。只读检查无法确认时，可手动授权。")
             // 2026-12-11：这里必须说实话 —— 没授到权限 ≠ 车控不能用。
             // 没授权时写 `strCar*` 会借已连的静默 ADB shell 代劳，一样能生效。
             if (com.cardesk.launcher.vehicle.leap.LeapLink.connected()) {
@@ -6869,48 +6871,7 @@ class SettingsOverlay(
         twoColumns(VOICE_LEFT_W) { left, right ->
             inColumn(left) {
                 section("语音输入")
-                switchRow("语音流转总开关", prefs.leapVoiceOn) {
-                    val from = prefs.leapVoiceOn
-                    prefs.leapVoiceOn = it
-                    logSetting("leap_voice_on", "语音流转总开关", from, it, LogTags.KEYS)
-                    if (it) {
-                        com.cardesk.launcher.core.voice.VoiceRuntime.install(context)
-                    } else {
-                        com.cardesk.launcher.core.voice.VoiceRuntime.syncLog()
-                    }
-                    select(selectedKey)
-                }
-                if (!prefs.leapVoiceOn) {
-                    noteRaw("打开后接住零听（讯飞）的语音结果，把「导航去 X / 播放 X / 下一首」交给第三方地图和音乐。")
-                } else {
-                    kvRow("广播通道", if (com.cardesk.launcher.core.voice.VoiceRuntime.rxCount >= 0) "已注册" else "—", ok = true)
-                    kvRow("最近一条", com.cardesk.launcher.core.voice.VoiceRuntime.lastText.ifEmpty { "还没收到" }, ok = com.cardesk.launcher.core.voice.VoiceRuntime.lastText.isNotEmpty())
-                    kvRow("处理结果", com.cardesk.launcher.core.voice.VoiceRuntime.lastResult, ok = true)
-                    switchRow("启用日志兜底通道", prefs.leapVoiceLog) {
-                        prefs.leapVoiceLog = it
-                        logSetting("leap_voice_log", "日志通道", !it, it, LogTags.KEYS)
-                        com.cardesk.launcher.core.voice.VoiceRuntime.syncLog()
-                        select(selectedKey)
-                    }
-                    kvRow(
-                        "日志通道",
-                        com.cardesk.launcher.core.voice.VoiceRuntime.logState,
-                        ok = com.cardesk.launcher.core.voice.VoiceRuntime.logState == "已连",
-                    )
-                    textRow("自定义提取正则", prefs.leapVoiceRegex, "留空 = 只用内置四条") { v ->
-                        prefs.leapVoiceRegex = v
-                    }
-                    actionButton("授权日志通道（ADB）") {
-                        grantReadLogs()
-                    }
-                    noteRaw("日志通道要 READ_LOGS：点上面那枚按钮会走本机 ADB 自动 grant；失败时可在电脑上执行 " +
-                        "adb shell pm grant " + (context.packageName) + " android.permission.READ_LOGS")
-                    textRow("试运行一句话", "", "例如 导航去人民广场") { v ->
-                        if (v.isEmpty()) return@textRow
-                        val r = com.cardesk.launcher.core.voice.VoiceRuntime.test(context, v)
-                        kvRow("试运行结果", r, ok = !r.contains("未处理"))
-                    }
-                }
+                noteRaw("独立版已停用外部语音广播和日志触发。下方配置仅用于手动测试或受信任输入。")
             }
 
             inColumn(right) {

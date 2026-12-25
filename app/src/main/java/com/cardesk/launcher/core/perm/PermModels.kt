@@ -67,6 +67,8 @@ data class PermItemStatus(
     val granted: Boolean,
     /** 人类可读的实测依据（例如「权限与 AppOps 均已放行」或「AppOps 为 ignore」）。 */
     val detail: String = "",
+    // Remains actionable in the manual panel, but must not be called a denial.
+    val unconfirmed: Boolean = false,
 )
 
 /** 一组需要**串行**发起的系统运行时权限申请。 */
@@ -173,7 +175,7 @@ object PermCatalog {
      * 仅 `OPTIONAL`（如氛围灯录音）缺失时不弹面板，避免用户没开频谱却被弹窗挡视线。
      */
     fun shouldPromptStartupDialog(statuses: List<PermItemStatus>): Boolean =
-        statuses.any { !it.granted && spec(it.id).tier != PermTier.OPTIONAL }
+        statuses.any { !it.granted && !it.unconfirmed && spec(it.id).tier != PermTier.OPTIONAL }
 
     /** 缺失的权限 ID（可指定只看某个档位）。 */
     fun missingIds(statuses: List<PermItemStatus>, tier: PermTier? = null): List<PermId> =

@@ -236,6 +236,7 @@ class PermissionPanelView(
         grantAllBtn.text = when {
             granting -> "正在自动开通并授权…"
             missingIdsAll().isEmpty() -> "权限已全部就绪"
+            statuses.any { it.unconfirmed } -> "手动复核与授权"
             else -> "一键授权全部缺失（${missingIdsAll().size} 项）"
         }
     }
@@ -299,7 +300,7 @@ class PermissionPanelView(
 
         val statusPill = Ui.text(
             context,
-            if (st.granted) "已授权" else "未授予",
+            if (st.granted) "已授权" else if (st.unconfirmed) "待确认" else "未授予",
             20f,
             if (st.granted) pal.ok else pal.warn,
             bold = true,

@@ -41,26 +41,7 @@ object PermGrant {
 
     fun logGranted(context: Context): Boolean = granted(context, READ_LOGS)
 
-    /**
-     * `WRITE_SECURE_SETTINGS` 到底有没有？
-     *
-     * ## 为什么不能用 `checkSelfPermission`
-     *
-     * 这是系统级权限，不在应用清单的运行时校验范围里：**授了也返回 DENIED**
-     * （车友 `C11CarTool` 的 v0.3.31 也踩过同一个坑，结论逐字相同）。
-     * 之前设置页永远显示「还差：写车控设置」，用户点多少次「一次性授权」
-     * 都没用 —— 一半原因就在这个假阴性。
-     *
-     * ## 改成「无害写入试探」
-     *
-     * 往 `Settings.Global` 写一个**只有我们会用的探针键**（`cardesk_perm_probe`），
-     * 写完立刻删掉。不动任何车控键，不改变任何状态：
-     * - 抛 `SecurityException` ⇒ 没权限
-     * - 写成功 ⇒ 有权限
-     *
-     * 结果缓存 4 秒：设置页一次刷新会问两三遍，没必要每次都写一遍 settings。
-     */
-    // 只读判定；没有可验证权限时保持拒绝，不通过写入尝试确认。
+    /** 部分固件只读检测可能假阴性。未确认时不声明已授权，也不写探针。 */
     fun secureGranted(context: Context): Boolean = granted(context, WRITE_SECURE)
 
     /** 保留旧调用接口；只读检查不再缓存写入探针。 */
@@ -73,7 +54,7 @@ object PermGrant {
     fun missing(context: Context): List<String> {
         val out = ArrayList<String>(2)
         if (!logGranted(context)) out.add("读车辆日志")
-        if (!secureGranted(context)) out.add("写车控设置")
+        if (!secureGranted(context)) out.add("写车控设置（待确认）")
         return out
     }
 

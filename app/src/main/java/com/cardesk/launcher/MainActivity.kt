@@ -927,27 +927,19 @@ class MainActivity : Activity() {
         handleGlobalDockIntent(intent)
     }
 
-    /**
-     * 把 [EXTRA_ACTION] 转给 [LauncherView.handleGlobalDockAction]。
-     *
-     * 为什么要 `post`：`onNewIntent` 可能在 `onPause→onResume` 之前到达，
-     * 那时抽屉 / 空调浮层的容器状态还没稳；排到消息队列末尾保证
-     * 「桌面已经在前台且完成一帧」后再动页面，动画才不会跳。
-     *
-     * 第九十三轮：桌面可能还没构造（启动页阶段），此时先排队，首帧后执行。
-     */
+    /** HOME only restores the UI. A one-shot nonce correlates an internal launch
+     * with an in-memory action; external extras are never interpreted. */
     private fun handleGlobalDockIntent(intent: Intent?) {
-        // 对外 HOME 仅恢复桌面界面。不接受任何额外参数，也不推断双击或内部动作。
-        val noExtras = runCatching { intent?.extras?.isEmpty != false }.getOrDefault(false)
-        if (!noExtras) {
-            intent?.removeExtra(EXTRA_ACTION)
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
+            pendingInternalDockAction.set(null)
+            runExternalHome()
             return
         }
-        val pending = pendingInternalDockAction.getAndSet(null)
-        if (pending != null) {
-            runDockAction(pending, fromIntent = false)
-        } else if (intent?.action == Intent.ACTION_MAIN && intent?.categories?.contains(Intent.CATEGORY_HOME) == true) {
-            runExternalHome()
+        val pending = pendingInternalDockAction.get() ?: return
+        if (intent.action != pending.nonce || !pendingInternalDockAction.compareAndSet(pending, null)) return
+        if (android.os.SystemClock.elapsedRealtime() - pending.at in 0L..5_000L) {
+            runDockAction(pending.action, fromIntent = false)
         }
     }
 
@@ -1472,15 +1464,18 @@ class MainActivity : Activity() {
 
     companion object {
         // 只由同进程、用户主动操作的 Dock/悬浮球路径写入，绝不从外部 Intent 填充。
-        private val pendingInternalDockAction = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        private data class PendingDock(val action: String, val nonce: String, val at: Long)
+        private val pendingInternalDockAction = java.util.concurrent.atomic.AtomicReference<PendingDock?>(null)
 
         fun launchInternalDockAction(context: android.content.Context, action: String) {
-            pendingInternalDockAction.set(action)
+            val pending = PendingDock(action, java.util.UUID.randomUUID().toString(), android.os.SystemClock.elapsedRealtime())
+            pendingInternalDockAction.set(pending)
             val intent = Intent(context, MainActivity::class.java).apply {
+                this.action = pending.nonce
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             runCatching { context.startActivity(intent) }.onFailure {
-                pendingInternalDockAction.compareAndSet(action, null)
+                pendingInternalDockAction.compareAndSet(pending, null)
                 Logx.w(LogTags.DOCK, "内部 Dock 动作未能打开桌面", it)
             }
         }

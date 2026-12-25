@@ -32,7 +32,7 @@ import com.cardesk.launcher.vehicle.leap.PrivilegeBridge
  * 2. **`MODE_ERRORED` 不等于没权限**：App 没有 `GET_APP_OPS_STATS` 时 `unsafeCheckOpNoThrow` 会返回
  *    `MODE_ERRORED(2)`（上游 `appOpsModeName` 注释已指出）。因此只有明确的 `MODE_IGNORED(1)` 才判「AppOps 拦截」，
  *    读不到（ERRORED / 异常 / null）时退回 permission grant 结果，避免制造永远授不掉的假阴性。
- * 3. **`WRITE_SECURE_SETTINGS` 用写删探针**：复用 [PermGrant.secureGranted]（`checkSelfPermission` 对该权限假阴性）。
+ * 3. [PermGrant.secureGranted] 只读检查可能假阴性，未确认项仅供手动复核。
  * 4. **本类绝不主动弹 USB 调试框**：`grantViaShellBlocking` 只借用**已经连上**的 `LeapLink` 或底座 `/api/exec`。
  *    无线 ADB 开启与有边界的一次性「允许 USB 调试」授权框由 [AutoAdbPermissioner] 统一编排（用户已确认允许该框按边界弹出）。
  *
@@ -98,7 +98,8 @@ object PermissionCenter {
                 val ok = PermGrant.secureGranted(app)
                 PermItemStatus(
                     id, ok,
-                    if (ok) "系统报告权限已授予（只读自查）" else "未确认系统权限，保持只读",
+                    if (ok) "系统报告权限已授予（只读自查）" else "只读检查无法确认，请手动复核",
+                    unconfirmed = !ok,
                 )
             }
             PermId.READ_LOGS -> {

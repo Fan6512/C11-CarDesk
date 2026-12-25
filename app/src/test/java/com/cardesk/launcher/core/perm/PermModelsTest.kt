@@ -12,6 +12,12 @@ import org.junit.Test
  * 不依赖 Android 框架，可在任意 JRE 下直接跑。
  */
 class PermModelsTest {
+    @Test fun uncertainSecureSettingIsNotADenialOrGrant() {
+        val states = listOf(PermItemStatus(PermId.SECURE_SETTINGS, false, unconfirmed = true))
+        assertFalse(PermCatalog.shouldPromptStartupDialog(states))
+        assertTrue(PermId.SECURE_SETTINGS in PermCatalog.missingIds(states))
+        assertTrue(PermCatalog.shouldPromptStartupDialog(states + PermItemStatus(PermId.READ_LOGS, false)))
+    }
 
     private fun snapshot(vararg denied: PermId): List<PermItemStatus> =
         PermCatalog.ALL.map { PermItemStatus(it.id, granted = it.id !in denied, detail = "") }

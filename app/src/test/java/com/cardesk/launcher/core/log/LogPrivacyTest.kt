@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LogPrivacyTest {
+    @Test fun preservesFixedFailureClassWithoutExceptionText() {
+        val msg = LogPrivacy.format("CarDesk/App", "secret", emptyArray(), SecurityException("secret"))
+        assertTrue(msg.contains("kind=permission"))
+        assertFalse(msg.contains("secret"))
+        assertTrue(LogPrivacy.format("CarDesk/App", "[EVT] secret", emptyArray()).contains("kind=action"))
+    }
     @Test fun sensitiveMessagesAndFieldsAreNotPersisted() {
         val privateText = "私人内容123"
         assertFalse(LogPrivacy.format("CarDesk/Keys","语音 $privateText", emptyArray()).contains(privateText))

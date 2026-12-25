@@ -20,8 +20,17 @@ object LogPrivacy {
             key in safeFields && (value is Int || value is Long || value is Float || value is Double ||
                 value is Byte || value is Short || value is Boolean)
         }.toTypedArray() else emptyArray()
+        val category = when (error) {
+            is SecurityException -> "permission"
+            is java.io.IOException -> "io"
+            is IllegalArgumentException -> "argument"
+            null -> if (message.startsWith("[EVT]")) "action" else "event"
+            else -> "exception"
+        }
+        val site = error?.stackTrace?.firstOrNull { it.className.startsWith("com.cardesk.launcher.") }
+        val location = site?.let { " site=" + (it.className + "#" + it.methodName + "#" + it.lineNumber).hashCode() }.orEmpty()
         return LogFormat.message(
-            if (issues.isEmpty()) "[事件]" else "[事件] $issues",
+            ("[事件] kind=$category$location $issues").trimEnd(),
             safe,
         )
     }
