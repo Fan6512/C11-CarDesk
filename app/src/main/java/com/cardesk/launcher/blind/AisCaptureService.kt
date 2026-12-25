@@ -19,7 +19,7 @@ class AisCaptureService : Service() {
     // Android can recreate the Service in the same process before an old worker exits.
     // Main-looper confinement makes registration and watchdog identity checks atomic.
     private companion object {
-        var owner: Capture? = null
+        val owner = AisWorkerSlot<Capture>()
     }
     private var current: Capture? = null
     private val endpoint = Messenger(Handler(Looper.getMainLooper()) { m ->
@@ -44,23 +44,25 @@ class AisCaptureService : Service() {
         if (m.what == START) {
             val memory = m.data.getParcelable<SharedMemory>("buffer") ?: return
             val until = m.data.getLong("deadline")
-            if (owner != null || memory.size != AisFrames.BYTES ||
+            val remaining = AisWire.remaining(until, SystemClock.elapsedRealtime())
+            if (owner.current != null || memory.size != AisFrames.BYTES ||
                 m.data.getLong("visibility") != AisWire.BOTH ||
-                until - SystemClock.elapsedRealtime() !in 1L..AisWire.LIMIT ||
+                remaining == null ||
                 !File(noBackupFilesDir, "ais.pending").isFile) {
                 memory.close()
                 return
             }
             val capture = Capture(peer, memory, until)
-            owner = capture
+            check(owner.reserve(capture))
             current = capture
             try {
                 peer.binder.linkToDeath(capture, 0)
-                main.postDelayed({ if (current === capture) capture.stop() }, AisWire.LIMIT)
+                main.postDelayed({ if (owner.current === capture) capture.stop() },
+                    (until - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
                 Thread(capture, "ais839-read").start()
             } catch (_: Exception) {
                 memory.close()
-                owner = null
+                owner.finish(capture, clean = true) // thread did not start
                 current = null
             }
             return
@@ -84,7 +86,7 @@ class AisCaptureService : Service() {
             stopped = true
             acks.offer(-1 to -1L)
             main.postDelayed({
-                if (owner === this && Application.getProcessName() == "$packageName:ais839") {
+                if (owner.current === this && Application.getProcessName() == "$packageName:ais839") {
                     Process.killProcess(Process.myPid())
                 }
             }, AisWire.STOP_LIMIT)
@@ -139,17 +141,20 @@ class AisCaptureService : Service() {
                 runCatching { send(AisWire.FAILED) }
             } finally {
                 if (handle != 0L) result = runCatching { LegacyAisNative.nativeClose(handle) }.getOrDefault(-1)
-                memory.close()
-                val clean = safe && result == 0
+                val memoryClosed = runCatching { memory.close() }.isSuccess
+                val clean = safe && result == 0 && memoryClosed
                 main.post {
-                    if (owner !== this) return@post
+                    if (!owner.finish(this, clean)) return@post
                     runCatching { peer.binder.unlinkToDeath(this, 0) }
                     current = null
-                    owner = null
                     runCatching {
                         send(AisWire.RELEASE, result)
                         send(AisWire.FINISHED, if (clean) 1 else 0)
                     }
+                    // No new worker may enter this process after an uncertain native exit.
+                    // The existing watchdog tears down only :ais839; the parent's durable
+                    // marker is retained even after process death.
+                    if (!clean) stop()
                 }
             }
         }

@@ -23,12 +23,18 @@ internal enum class AroundObservation {
 internal data class AisParkedEvidence(
     val epoch: Long, val oldestMs: Long, val newestMs: Long,
     val confirmedGear: Char?,
-    val around: AroundObservation, val recorderIdle: Boolean?
+    val around: AroundObservation, val recorderIdle: Boolean?,
+    val parkedSinceMs: Long, val gearObservedMs: Long
 ) {
-    companion object { const val MAX_AGE_MS = 500L }
+    companion object {
+        const val MAX_AGE_MS = 500L
+        const val PARK_STABLE_MS = 700L // MOD92 requires multiple stable observations
+    }
     fun allows(now: Long): Boolean =
         epoch >= 0 && oldestMs >= 0 && oldestMs <= newestMs && newestMs <= now &&
             now - oldestMs <= MAX_AGE_MS && confirmedGear == 'P' &&
+            parkedSinceMs >= 0 && gearObservedMs in oldestMs..newestMs &&
+            gearObservedMs - parkedSinceMs >= PARK_STABLE_MS &&
             around == AroundObservation.HIDDEN && recorderIdle == true
 }
 
@@ -37,6 +43,7 @@ internal data class AisParkedEvidence(
  * poll can prove exclusive access; this feed only supplies vetoes to a real reservation. */
 internal class AisParkedObservations(private val now: () -> Long) {
     private var gear: Char? = null
+    private var parkedSince = -1L
     private var around = AroundObservation.UNKNOWN
     private var recorder: Boolean? = null
     private var epoch = 0L
@@ -48,6 +55,7 @@ internal class AisParkedObservations(private val now: () -> Long) {
         epoch++
         resetAt = maxOf(resetAt, now())
         current.fill(false)
+        parkedSince = -1L
         // Retain high-water marks: a replay from before disconnect cannot restore evidence.
     }
 
@@ -73,8 +81,12 @@ internal class AisParkedObservations(private val now: () -> Long) {
     /** verified is a trusted, normalized OEM profile reading. A second available source can
      * veto it; R always vetoes. Never infer P from ACTIVE, display strings or a missing channel. */
     @Synchronized fun gear(verified: Char?, corroborating: Char?, stamp: Long) {
-        if (update(0, stamp, verified == 'P' && (corroborating == null || corroborating == 'P')))
-            gear = verified
+        val before = epoch
+        val wasParked = current[0]
+        val accepted = update(0, stamp, verified == 'P' && (corroborating == null || corroborating == 'P'))
+        if (accepted) gear = verified
+        if (!current[0]) parkedSince = -1L
+        else if (accepted && (!wasParked || before != epoch)) parkedSince = stamp
     }
 
     @Synchronized fun around(marker: String?, focused: String?, resumed: String?, stamp: Long) {
@@ -87,8 +99,10 @@ internal class AisParkedObservations(private val now: () -> Long) {
     }
 
     @Synchronized fun snapshot(): AisParkedEvidence? {
-        if (!current.all { it }) return null
-        return AisParkedEvidence(epoch, stamps.min(), stamps.max(), gear, around, recorder)
+        if (!current.all { it } || parkedSince < 0 ||
+            stamps[0] - parkedSince < AisParkedEvidence.PARK_STABLE_MS) return null
+        return AisParkedEvidence(epoch, stamps.min(), stamps.max(), gear, around, recorder,
+            parkedSince, stamps[0])
     }
 }
 

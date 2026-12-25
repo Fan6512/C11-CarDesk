@@ -11,7 +11,7 @@ class AisParkedAccessTest {
     @get:Rule val folder = TemporaryFolder()
     private var now = 1000L
     private var target = true
-    private var evidence = AisParkedEvidence(7, 850, 990, 'P', AroundObservation.HIDDEN, true)
+    private var evidence = AisParkedEvidence(7, 850, 990, 'P', AroundObservation.HIDDEN, true, 200, 980)
     private var calls = 0
     private var returns = 0
     private var owns = true
@@ -40,19 +40,28 @@ class AisParkedAccessTest {
         assertEquals(AroundObservation.UNKNOWN, AroundObservation.fromComponents(null, ui, ui))
     }
 
+    private fun stablePark(feed: AisParkedObservations) {
+        val ui = "com.cardesk.launcher/.Main"
+        repeat(3) { i ->
+            if (i > 0) now += 350
+            feed.gear('P', 'P', now)
+            feed.around("0", ui, ui, now)
+            feed.recorder(true, now)
+        }
+    }
+
     @Test fun eventFeedRemembersBriefReverseAndIgnoresReplayedClear() {
         val feed = AisParkedObservations { now }
         val ui = "com.cardesk.launcher/.Main"
-        feed.gear('P', null, now)
-        feed.around("0", ui, ui, now)
-        feed.recorder(true, now)
+        stablePark(feed)
         val lease = AisParkedAccess.verified({ true }, feed::snapshot, { now }, authority)!!.newLease()
         assertTrue(lease.acquire())
         assertTrue(lease.parkedAndClear())
         feed.gear('P', 'R', ++now) // R vetoes the otherwise credible P
         feed.gear('P', null, now) // cannot undo same-stamp veto
         assertNull(feed.snapshot())
-        feed.gear('P', null, ++now)
+        ++now
+        stablePark(feed)
         assertNotNull(feed.snapshot())
         assertFalse(lease.parkedAndClear()) // ABA occurred entirely between lease polls
         assertTrue(lease.releaseConfirmed())
@@ -64,12 +73,11 @@ class AisParkedAccessTest {
     @Test fun eventFeedDoesNotBridgeSilentGapsWithNewSamples() {
         val feed = AisParkedObservations { now }
         val ui = "com.cardesk.launcher/.Main"
-        fun sample() { feed.gear('P', 'P', now); feed.around("0", ui, ui, now); feed.recorder(true, now) }
-        sample()
+        stablePark(feed)
         val first = feed.snapshot()!!
         now += AisParkedEvidence.MAX_AGE_MS + 1
         assertFalse(first.allows(now))
-        sample()
+        stablePark(feed)
         val second = feed.snapshot()!!
         assertTrue(second.allows(now))
         assertNotEquals(first.epoch, second.epoch)
@@ -83,15 +91,37 @@ class AisParkedAccessTest {
         fun sample(stamp: Long) {
             feed.gear('P', null, stamp); feed.around("0", ui, ui, stamp); feed.recorder(true, stamp)
         }
-        sample(now)
+        stablePark(feed)
         val first = feed.snapshot()!!
         now += 501
         sample(now - 100) // new evidence, but the previous one already expired at receipt
+        assertNull(feed.snapshot())
+        stablePark(feed)
         assertNotEquals(first.epoch, feed.snapshot()!!.epoch)
         feed.invalidate()
         sample(now - 1) // collected before disconnection, delivered afterwards
         assertNull(feed.snapshot())
-        sample(++now)
+        ++now
+        stablePark(feed)
+        assertTrue(feed.snapshot()!!.allows(now))
+    }
+
+    @Test fun singleParkSampleOrStaticCacheIsNotStablePark() {
+        val feed = AisParkedObservations { now }
+        val ui = "com.cardesk.launcher/.Main"
+        val first = now
+        fun sample(stamp: Long) {
+            feed.gear('P', 'P', stamp); feed.around("0", ui, ui, stamp); feed.recorder(true, stamp)
+        }
+        sample(first)
+        assertNull(feed.snapshot())
+        now += 350
+        sample(first)
+        assertNull(feed.snapshot())
+        sample(now)
+        assertNull(feed.snapshot())
+        now += 350
+        sample(now)
         assertTrue(feed.snapshot()!!.allows(now))
     }
 
@@ -131,7 +161,7 @@ class AisParkedAccessTest {
                 good.copy(recorderIdle = null), good.copy(recorderIdle = false),
                 good.copy(around = AroundObservation.UNKNOWN), good.copy(around = AroundObservation.VISIBLE),
                 good.copy(oldestMs = 499), good.copy(newestMs = 1001),
-                good.copy(oldestMs = 991), good.copy(epoch = -1))) {
+                good.copy(oldestMs = 991), good.copy(epoch = -1), good.copy(parkedSinceMs = 281), good.copy(gearObservedMs = 1001))) {
             evidence = bad
             assertFalse(access()!!.newLease().acquire())
         }

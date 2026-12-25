@@ -12,6 +12,32 @@ internal object AisWire {
     const val BOTH = 0x1aL
     const val LIMIT = 15_000L
     const val STOP_LIMIT = 4_500L
+
+    fun remaining(deadline: Long, now: Long): Long? {
+        if (now < 0 || deadline <= now) return null
+        return (deadline - now).takeIf { it <= LIMIT }
+    }
+}
+
+/** Main-looper-only ownership within :ais839; not an OEM resource reservation.
+ * An ambiguous close quarantines this whole process, not just a Service instance. */
+internal class AisWorkerSlot<T : Any> {
+    var current: T? = null
+        private set
+
+    private var quarantined = false
+
+    fun reserve(worker: T): Boolean {
+        if (current != null) return false
+        current = worker
+        return true
+    }
+
+    fun finish(worker: T, clean: Boolean): Boolean {
+        if (current !== worker || quarantined) return false
+        if (clean) current = null else quarantined = true
+        return true
+    }
 }
 
 /** One instance per private reply Binder. Death or timeout cannot synthesize either receipt. */

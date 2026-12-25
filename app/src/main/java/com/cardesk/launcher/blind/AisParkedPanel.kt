@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -21,6 +22,7 @@ internal class AisParkedPanel(
     private val live = AtomicBoolean(true)
     private val main = Handler(Looper.getMainLooper())
     private val views = List(2) { TextureView(context) }
+    private val expiresAt = SystemClock.elapsedRealtime() + AisWire.LIMIT
     private val deadline = Runnable { cancel() }
     private var started = false
 
@@ -51,7 +53,7 @@ internal class AisParkedPanel(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        main.postDelayed(deadline, AisWire.LIMIT)
+        main.postDelayed(deadline, (expiresAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
@@ -86,7 +88,7 @@ internal class AisParkedPanel(
         Thread({
             val result = try {
                 AisParkedPreview.run(context, access.confirmedC11(), access.newLease(), left, right,
-                    live::get) { main.post { cancel() } }
+                    expiresAt, live::get) { main.post { cancel() } }
             } catch (_: Exception) {
                 AisSession.End.UNCONFIRMED
             } finally {

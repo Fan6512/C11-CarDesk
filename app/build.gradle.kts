@@ -226,17 +226,28 @@ tasks.register("assembleBlindFusionCandidate") {
 providers.gradleProperty("ais839Input").orNull?.let { input ->
     val apk = rootProject.file(input)
     val script = rootProject.file("scripts/extract-ais839.py")
+    val python = providers.gradleProperty("ais839Python").orElse(
+        if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3")
     val staging = layout.buildDirectory.dir("generated/ais839/jni")
+    android.packaging.jniLibs.keepDebugSymbols.add("**/liblegacyais.so")
     val extract = tasks.register<Exec>("stageAis839") {
         inputs.files(apk, script)
         outputs.dir(staging)
         outputs.upToDateWhen { false }
         doFirst { project.delete(staging.get().asFile) }
-        commandLine("python3", script, apk, staging.get().file("arm64-v8a/liblegacyais.so").asFile)
+        commandLine(python.get(), script, apk, staging.get().file("arm64-v8a/liblegacyais.so").asFile)
     }
     android.sourceSets.getByName("debug").apply {
         manifest.srcFile("src/aisParked/AndroidManifest.xml")
         jniLibs.srcDir(staging)
     }
     tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach { dependsOn(extract) }
+
+    tasks.register<Exec>("verifyAis839DebugPackage") {
+        group = "verification"
+        description = "Build and verify the local opt-in debug APK archive (not for distribution)."
+        dependsOn("assembleDebug")
+        commandLine(python.get(), script, "--verify-debug-output",
+            layout.buildDirectory.dir("outputs/apk/debug").get().asFile)
+    }
 }

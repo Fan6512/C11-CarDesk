@@ -15,9 +15,11 @@ import com.cardesk.launcher.vehicle.leap.LeapLink
 internal object AisParkedPreview {
     private const val VENDOR = "ca7816aa80efdf252baf8bbcddb0411d7297f03878afe6559acced8162b1738c"
     fun run(context: Context, confirmedC11: Boolean, lease: AisSession.Lease,
-            left: Surface, right: Surface, foreground: () -> Boolean, withdraw: () -> Unit): AisSession.End {
+            left: Surface, right: Surface, deadline: Long,
+            foreground: () -> Boolean, withdraw: () -> Unit): AisSession.End {
         val fp = Build.FINGERPRINT
         if (!confirmedC11 || !foreground() || left === right ||
+            AisWire.remaining(deadline, SystemClock.elapsedRealtime()) == null ||
             BlindSourcePlan.observeFirmware(Build.VERSION.SDK_INT, fp, Build.VERSION.INCREMENTAL,
                 Build.SUPPORTED_ABIS.toList()) != BlindSourcePlan.FirmwareObservation.AIS_CANDIDATE
         ) return AisSession.End.BLOCKED
@@ -26,7 +28,7 @@ internal object AisParkedPreview {
             !Regex(VENDOR + "\\s+/vendor/lib64/libuhab\\.so").matches(
                 link.shell("sha256sum /vendor/lib64/libuhab.so", 2000L).trim())
         ) return AisSession.End.BLOCKED
-        val deadline = SystemClock.elapsedRealtime() + AisWire.LIMIT
+        // The original click owns the deadline, including the read-only preflight.
         fun active() = foreground() && left.isValid && right.isValid &&
             LeapLink.link() === link && SystemClock.elapsedRealtime() < deadline &&
             Settings.Global.getString(context.contentResolver, "driverecord_state") == "0"

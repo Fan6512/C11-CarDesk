@@ -4,6 +4,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AisReceiptsTest {
+    @Test fun lateServiceStartCannotResetUserDeadline() {
+        assertEquals(1L, AisWire.remaining(15_000L, 14_999L))
+        assertEquals(15_000L, AisWire.remaining(15_000L, 0L))
+        assertNull(AisWire.remaining(15_000L, 15_000L))
+        assertNull(AisWire.remaining(15_001L, 0L))
+        assertNull(AisWire.remaining(Long.MIN_VALUE, 10L))
+        assertNull(AisWire.remaining(Long.MAX_VALUE, -1L))
+    }
+
+    @Test fun failedCleanupQuarantinesWorkerAcrossServiceRecreation() {
+        val slot = AisWorkerSlot<Any>()
+        val old = Any()
+        val next = Any()
+        assertTrue(slot.reserve(old))
+        assertFalse(slot.reserve(next))
+        assertTrue(slot.finish(old, clean = true))
+        assertTrue(slot.reserve(next))
+        assertFalse(slot.finish(old, clean = true)) // old callback cannot release next
+        assertTrue(slot.finish(next, clean = false))
+        assertFalse(slot.finish(next, clean = true)) // no later success can erase uncertainty
+        assertSame(next, slot.current)
+        assertFalse(slot.reserve(Any()))
+    }
+
     @Test fun cleanFinishNeedsSuccessfulReleaseFirst() {
         val r = AisReceipts()
         assertFalse(r.confirmed)
