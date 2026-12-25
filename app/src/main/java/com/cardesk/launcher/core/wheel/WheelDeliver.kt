@@ -59,6 +59,16 @@ object WheelDeliver {
             .filter { it.isNotEmpty() }
             .toSet()
 
+    // The marker only declines local handling. It never grants permission.
+    internal const val EXTRA_FORWARDED = "com.cardesk.launcher.extra.FORWARDED_MEDIA"
+
+    private fun currentPackage(): String = MusicController.get().track?.pkg
+        ?: runCatching { MusicSessionTracker.get().boundController()?.packageName }.getOrNull()
+        ?: ""
+
+    internal fun bypassed(bypass: Set<String>, target: String = currentPackage()): Boolean =
+        target.isNotEmpty() && bypass.any { target == it || target.startsWith("$it.") }
+
     /**
      * 投递一次按键。
      *
@@ -70,11 +80,9 @@ object WheelDeliver {
         val keyCode = WheelProtocol.keyCodeOf(act)
         if (keyCode == 0) return Result(false, "无按键", "")
         val tracker = MusicSessionTracker.get()
-        val target = MusicController.get().track?.pkg
-            ?: runCatching { tracker.boundController()?.packageName }.getOrNull()
-            ?: ""
+        val target = currentPackage()
 
-        if (target.isNotEmpty() && bypass.any { target == it || target.startsWith("$it.") }) {
+        if (bypassed(bypass, target)) {
             Logx.i(LogTags.KEYS, "方控投递：命中不流转名单，放行", "act" to WheelProtocol.nameOf(act), "pkg" to target)
             return Result(false, "放行($target)", target)
         }
@@ -135,7 +143,9 @@ object WheelDeliver {
         val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
         val up = KeyEvent(down.downTime, down.eventTime + 16, KeyEvent.ACTION_UP, keyCode, 0)
         val base = Intent(Intent.ACTION_MEDIA_BUTTON).addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+        if (target == context.packageName) return false
         if (target.isNotEmpty()) base.setPackage(target)
+        else base.putExtra(EXTRA_FORWARDED, true)
         val probe = Intent(base).putExtra(Intent.EXTRA_KEY_EVENT, down)
         val receivers = runCatching { context.packageManager.queryBroadcastReceivers(probe, 0).size }
             .getOrDefault(0)

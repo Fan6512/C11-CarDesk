@@ -373,6 +373,10 @@ object VehicleController {
      * @param onResult `(ok, message)`，message 可直接展示给用户
      */
     fun setDriveMode(value: Int, onResult: (Boolean, String) -> Unit) {
+        if (!com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(appContext()).allowDriveModeWrite) {
+            onResult(false, "动力类型未确认，暂不允许切换驾驶模式")
+            return
+        }
         if (!initialized || !::gateway.isInitialized) {
             Logx.w(LogTags.VEHICLE, "切换驾驶模式被忽略（车控未初始化）", "value" to value)
             onResult(false, "车控还没连接好，稍后再试")
@@ -381,6 +385,10 @@ object VehicleController {
         val gw = gateway
         val mock = gw.id == "mock"
         Thread {
+            if (!com.cardesk.launcher.vehicle.powertrain.PowertrainService.capabilities(appContext()).allowDriveModeWrite) {
+                main.post { onResult(false, "动力类型未确认，暂不允许切换驾驶模式") }
+                return@Thread
+            }
             val label = DriveMode.fullLabel(value)
             // 两参优先 + zone 降级（与对标 App DriveModeController.writeDriveModeAdaptApi 一致）。
             var written = DriveModeSwitch.write(gw, value)
@@ -843,6 +851,9 @@ object VehicleController {
 
     // ------------------------------------------------------------ 360
 
+    private val camera360Writes = java.util.concurrent.atomic.AtomicLong()
+    internal fun camera360WriteVersion(): Long = camera360Writes.get()
+
     fun set360(on: Boolean): Boolean {
         if (!initialized) {
             Logx.w(LogTags.CAM360, "360 操作被忽略（车控未初始化）", "on" to on)
@@ -863,6 +874,7 @@ object VehicleController {
             )
         } else {
             // 第218轮：写成功了就把状态记住 —— 按键增强要「切换」360，得知道当前值。
+            camera360Writes.incrementAndGet()
             is360On = on
             Logx.event(
                 LogTags.CAM360,

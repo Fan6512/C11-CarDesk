@@ -111,13 +111,11 @@ object LeapLink {
     fun connected(): Boolean = state == State.READY && link?.isAlive == true
 
     /** 连接掉线后（被别的客户端挤掉 / adbd 重启）由调用方踢一下后台重连，不阻塞。 */
-    fun revive() {
-        if (connected() || authorizing) return
-        appRef?.let { start(it) }
-    }
+    // 读写调用方不自动重新建立调试连接；请在设置中主动操作。
+    fun revive() = Unit
 
     /** 后台静默连接（不弹授权框、不阻塞调用方；并发调用只跑一份）。 */
-    fun start(context: Context) {
+    private fun start(context: Context) {
         val app = context.applicationContext
         appRef = app
         if (connected() || authorizing) return
@@ -159,7 +157,7 @@ object LeapLink {
      *
      * @param timeoutMs 最多等多久
      */
-    fun ensure(context: Context, timeoutMs: Long = 40_000): Boolean {
+    internal fun ensureForManualRequest(context: Context, timeoutMs: Long = 40_000): Boolean {
         if (connected()) return true
         start(context)
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
@@ -249,7 +247,7 @@ object LeapLink {
                                 lastFailAt = 0L
                                 lastQuietError = ""
                                 ok = true
-                                msg = "授权成功：以后开机自动静默连接（uid $uid）"
+                                msg = "授权成功：本次连接已建立（uid $uid）"
                                 Log.i(TAG, "静默 ADB 已连接 uid=$uid")
                                 Logx.i(LogTags.VEHICLE, "静默 ADB 已连接", "uid" to uid, "via" to "授权")
                             }
@@ -264,11 +262,7 @@ object LeapLink {
             }
             if (!ok) lastFailAt = SystemClock.elapsedRealtime()
             onDone(ok, msg)
-            if (ok) {
-                // 顺手把 READ_LOGS / WRITE_SECURE_SETTINGS 补上（新装/换机时一次到位）。
-                runCatching { LeapIo.trySelfGrant() }
-                runCatching { LeapIo.refreshChannelLocks() }
-            }
+            if (ok) runCatching { LeapIo.refreshChannelLocks() }
         }, "leap-adb-auth")
         worker.isDaemon = true
         worker.start()

@@ -99,8 +99,29 @@ object LeapA11y {
     }
 
     internal fun detach(s: LeapA11yService) {
-        if (service === s) service = null
+        if (service === s) {
+            service = null
+            job = null
+            main.removeCallbacks(tick)
+            shieldUntil = 0L
+        }
         Logx.i(LogTags.KEYS, "无障碍：服务已断开")
+    }
+
+    // Both the active window and the action target must still belong to the
+    // selected application. An accessibility event may describe a previous window.
+    internal fun matchesTarget(expected: String, active: CharSequence?, target: CharSequence?): Boolean =
+        expected.isNotBlank() && expected == active?.toString() && expected == target?.toString()
+
+    private fun canGoBack(s: LeapA11yService, pkg: String, prefs: Prefs): Boolean {
+        if (service !== s || !inWindow() || !prefs.leapVoiceOn || !prefs.leapShieldOn ||
+            pkg == s.packageName) return false
+        val selected = prefs.leapShieldMusic.split(',', '，').any {
+            val item = it.trim()
+            // Legacy default used "kugou" instead of a package name.
+            item == pkg || (item == "kugou" && "kugou" in pkg.split('.'))
+        }
+        return selected && matchesTarget(pkg, runCatching { s.rootInActiveWindow?.packageName }.getOrNull(), pkg)
     }
 
     /** 打开一个拦截窗口（说完话后调用）。 */
@@ -122,13 +143,7 @@ object LeapA11y {
         if (!inWindow()) return
         val ctx = s.applicationContext
         val prefs = Prefs(ctx)
-        if (!prefs.leapShieldOn) return
-        val list = prefs.leapShieldMusic.split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }
-        if (list.isEmpty()) return
-        // 别拦自己
-        if (pkg == ctx.packageName) return
-        val hit = list.any { pkg.contains(it) }
-        if (!hit) return
+        if (!canGoBack(s, pkg, prefs)) return
         val now = System.currentTimeMillis()
         // 同一个包 2 秒内只处理一次（车机会连发一串窗口事件）
         if (pkg == lastShieldPkg && now - lastShieldAt < 2_000L) return
@@ -138,7 +153,9 @@ object LeapA11y {
         // 两次返回：有的音乐 App 有二级页（列表 → 详情），一次退不干净
         s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
         main.postDelayed({
-            runCatching { s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
+            if (canGoBack(s, pkg, prefs)) {
+                runCatching { s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) }
+            }
         }, 380)
     }
 
@@ -149,6 +166,7 @@ object LeapA11y {
         val pkg: String,
         val keyword: String,
         val deadline: Long,
+        var enteredTarget: Boolean = false,
         var typed: Boolean = false,
         var clicked: Boolean = false,
     )
@@ -191,20 +209,30 @@ object LeapA11y {
                 return
             }
             val root = runCatching { s.rootInActiveWindow }.getOrNull()
-            if (root == null) {
-                main.postDelayed(this, 700)
+            if (root == null || root.packageName?.toString() != current.pkg) {
+                // Allow the initial app launch, but never resume a stale search
+                // after the driver has switched to a different application.
+                if (current.enteredTarget && root != null) {
+                    if (job === current) job = null
+                } else main.postDelayed(this, 700)
                 return
+            }
+            current.enteredTarget = true
+            fun validTarget(node: AccessibilityNodeInfo): Boolean {
+                val active = runCatching { s.rootInActiveWindow }.getOrNull() ?: return false
+                return job === current && service === s && node.windowId == active.windowId &&
+                    matchesTarget(current.pkg, active.packageName, node.packageName)
             }
             if (!current.typed) {
                 val input = findEditable(root, depth = 0)
-                if (input != null) {
+                if (input != null && !input.isPassword && validTarget(input)) {
                     val ok = fillText(input, current.keyword)
                     current.typed = ok
                     Logx.i(LogTags.KEYS, "无障碍：搜索框已填", "kw" to current.keyword, "ok" to ok)
                 }
             } else {
                 val row = findClickableByText(root, current.keyword, depth = 0)
-                if (row != null) {
+                if (row != null && validTarget(row)) {
                     val ok = runCatching {
                         row.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                     }.getOrDefault(false)

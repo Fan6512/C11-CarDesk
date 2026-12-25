@@ -76,7 +76,7 @@ object VehicleSignalHub {
                 } catch (_: InterruptedException) {
                     return@Thread
                 } catch (t: Throwable) {
-                    Logx.w(LogTags.SIGNAL, "VehicleSignalHub 采集异常", "err" to "${t.javaClass.simpleName}: ${t.message}")
+                    Logx.w(LogTags.SIGNAL, "VehicleSignalHub 采集异常", t, "phase" to "READ")
                     try { Thread.sleep(2_000L) } catch (_: InterruptedException) { return@Thread }
                 }
             }

@@ -86,12 +86,7 @@ internal object OverlayActions {
     /** 把动作带回桌面（进程内直调优先，和全局 Dock 一致）。 */
     private fun toLauncher(svc: AccessibilityService, action: String) {
         if (MainActivity.dispatchDockAction(action)) return
-        val intent = Intent(svc, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(MainActivity.EXTRA_ACTION, action)
-        }
-        runCatching { svc.startActivity(intent) }
-            .onFailure { Logx.w(LogTags.SYS, "悬浮球：拉起桌面失败", it, "action" to action) }
+        MainActivity.launchInternalDockAction(svc, action)
     }
 
     private fun global(svc: AccessibilityService, action: Int): Boolean =

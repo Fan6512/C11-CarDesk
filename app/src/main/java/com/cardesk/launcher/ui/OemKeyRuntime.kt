@@ -186,14 +186,13 @@ object OemKeyRuntime {
         if (source == "input") {
             lastRawInputAt = now
         }
-        lastRawVoiceAt = now
         val app = context.applicationContext ?: context
         val prefs = attachedPrefs ?: Prefs(app)
         if (!prefs.keysEnhanced) return
         val executor = attached ?: headless(app, prefs)
         val action = if (down) android.view.KeyEvent.ACTION_DOWN else android.view.KeyEvent.ACTION_UP
         mainHandler.post {
-            executor.onKeyEvent(android.view.KeyEvent(action, keyCode), now)
+            if (executor.onKeyEvent(android.view.KeyEvent(action, keyCode), now)) lastRawVoiceAt = now
         }
     }
 

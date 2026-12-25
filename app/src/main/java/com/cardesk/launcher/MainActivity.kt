@@ -650,22 +650,15 @@ class MainActivity : Activity() {
      *
      * ## 现在
      *
-     * 崩溃时先把**线程名 + 完整堆栈**落进文件日志，再交给系统原来的处理流程
-     * （系统该弹框还是弹框、该杀进程还是杀进程 —— 我们不改变系统的行为，
-     * 只是**在进程消失之前把证据留下来**）。
+     * 开发日志模式保留有界异常类与项目代码栈帧，再交给系统原来的处理流程。
+     * 不把原始异常消息、线程名或完整系统栈写进应用日志。
      */
     private fun installCrashHandler() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching {
-                val trace = error.stackTraceToString().replace("\n", " <- ")
-                Logx.e(
-                    LogTags.APP,
-                    "未捕获异常（进程即将退出）",
-                    error,
-                    "thread" to thread.name,
-                    "stack" to trace,
-                )
+                Logx.e(LogTags.APP, "未捕获异常（进程即将退出）", error)
+                Logx.flush(timeoutMs = 250L)
             }
             previous?.uncaughtException(thread, error)
         }
@@ -675,9 +668,8 @@ class MainActivity : Activity() {
      * 统一启动权限自查（替代旧的三套分散逻辑：存储只问一次 / 定位单独弹框 / 通知使用权直接跳设置页）。
      *
      * - 延后 [STARTUP_PERM_CHECK_DELAY_MS] 等启动页淡出、首帧稳定后再跑，判定全在后台线程；
-     * - 先做系统特权 AppOps 自授（平台签名 system app 无感放行），再做权限 grant + AppOps 双层自查；
-     * - 缺「必需」或「推荐」权限且用户开着自动提醒 → 弹出统一权限面板并自动开通无线 ADB / 一次性授权补齐（`autoProvision = true`）；
-     *   面板自动模式只弹至多一次「允许 USB 调试」框，不连环弹运行时权限框，全部就绪自动收起；
+     * - 只读检查 grant 与 AppOps；缺必需或推荐权限时仅提示。
+     * - 不自动打开权限面板、开 ADB、安装或授权。
      * - 仅「可选」权限（录音频谱）缺失 → 只记日志不弹窗，绝不把桌面顶去系统设置页。
      */
     private fun scheduleStartupPermissionAudit(view: LauncherView) {
@@ -686,9 +678,6 @@ class MainActivity : Activity() {
         view.postDelayed({
             if (isFinishing || isDestroyed) return@postDelayed
             Thread({
-                runCatching {
-                    com.cardesk.launcher.core.perm.PermissionCenter.tryPrivilegedSelfGrant(applicationContext)
-                }
                 val snapshot = runCatching {
                     com.cardesk.launcher.core.perm.PermissionCenter.checkAll(applicationContext)
                 }.getOrDefault(emptyList())
@@ -696,6 +685,10 @@ class MainActivity : Activity() {
                     if (isFinishing || isDestroyed) return@post
                     val autoCheck = com.cardesk.launcher.core.perm.PermissionCenter.isAutoCheckEnabled(applicationContext)
                     val missing = com.cardesk.launcher.core.perm.PermCatalog.missingIds(snapshot)
+                    if (snapshot.isEmpty()) {
+                        Logx.w(LogTags.APP, "启动权限自查失败，不推断授权成功")
+                        return@post
+                    }
                     if (missing.isEmpty()) {
                         Logx.i(LogTags.APP, "启动权限自查：全部权限已具备")
                         return@post
@@ -703,18 +696,13 @@ class MainActivity : Activity() {
                     Logx.event(LogTags.APP, "启动权限自查发现缺失", "missing" to missing.joinToString(","))
                     if (!autoCheck) return@post
                     if (com.cardesk.launcher.core.perm.PermCatalog.shouldPromptStartupDialog(snapshot)) {
-                        // 必需/推荐权限缺失 → 弹出权限面板并自动走「无线 ADB 开通 → 有界一次授权框 → shell 批量补齐」（每次启动最多一次）
-                        view.showPermissionCenter(snapshot, autoProvision = true)
+                        // 仅提示：授权流程须由用户从设置页主动发起。
+                        android.widget.Toast.makeText(this, "部分权限未授予，可在设置中手动检查和授权", android.widget.Toast.LENGTH_LONG).show()
                     } else {
                         // 仅可选权限（如录音）缺失 → 不打断首屏，用户开对应功能时会再要
                         Logx.i(LogTags.APP, "启动权限自查：仅可选权限未授予，不弹窗", "missing" to missing.joinToString(","))
                     }
                 }
-                // 盲区补盲：随包内置的乐盯补盲助手首启自动静默安装 + 代授权限（每个内置版本只自动做一次）
-                runCatching {
-                    val note = com.cardesk.launcher.blind.BlindAssistant.ensureProvisioned(applicationContext)
-                    if (note.isNotEmpty()) Logx.i(LogTags.APP, "盲区补盲自动准备完成", "detail" to note)
-                }.onFailure { Logx.w(LogTags.APP, "盲区补盲自动准备失败", it) }
             }, "cardesk-perm-startup-audit").apply { isDaemon = true }.start()
         }, STARTUP_PERM_CHECK_DELAY_MS)
     }
@@ -931,50 +919,20 @@ class MainActivity : Activity() {
         handleGlobalDockIntent(intent)
     }
 
-    /**
-     * 把 [EXTRA_ACTION] 转给 [LauncherView.handleGlobalDockAction]。
-     *
-     * 为什么要 `post`：`onNewIntent` 可能在 `onPause→onResume` 之前到达，
-     * 那时抽屉 / 空调浮层的容器状态还没稳；排到消息队列末尾保证
-     * 「桌面已经在前台且完成一帧」后再动页面，动画才不会跳。
-     *
-     * 第九十三轮：桌面可能还没构造（启动页阶段），此时先排队，首帧后执行。
-     */
+    /** HOME only restores the UI. A one-shot nonce correlates an internal launch
+     * with an in-memory action; external extras are never interpreted. */
     private fun handleGlobalDockIntent(intent: Intent?) {
-        val action = intent?.getStringExtra(EXTRA_ACTION)
-        if (action == null) {
-            // 没有 EXTRA_ACTION、但带 CATEGORY_HOME → 全局 Dock 的主页键 / 系统 HOME 键。
-            //
-            // 这条路以前什么都不做：HOME intent 只是把桌面拉到前台。
-            // 画中画全屏时全屏层盖住整个屏幕，**不还原用户眼前就没变化** ——
-            // 真机表现就是「全屏下 home 键没反应」。
-            // 非全屏时保持老行为（只拉前台、不动页号）。
-            val isHome = intent?.categories?.contains(Intent.CATEGORY_HOME) == true
-            if (isHome) {
-                // 第三百一十七轮：先过一次 Home 手势判定（双击 → 本项目最近任务）。
-                // 这条是兜底路径：车机 Input 通道拦不到 Home 时，系统每次按压都会把
-                // 桌面拉起来并给一条 CATEGORY_HOME 的 intent，就在这里数按压次数。
-                val homeAction = runCatching {
-                    com.cardesk.launcher.core.HomeKeyRuntime.onHomeIntent(
-                        applicationContext,
-                        com.cardesk.launcher.core.Prefs(applicationContext),
-                    )
-                }.getOrElse {
-                    Logx.w(LogTags.HOME, "Home 手势判定失败", it)
-                    com.cardesk.launcher.core.HomeKeyPolicy.Action.NONE
-                }
-                Logx.event(LogTags.DOCK, "外部 HOME intent", "homeAction" to homeAction.name)
-                if (homeAction == com.cardesk.launcher.core.HomeKeyPolicy.Action.SHOW_RECENTS) {
-                    runExternalHomeDouble()
-                } else {
-                    runExternalHome()
-                }
-            }
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
+            pendingInternalDockAction.set(null)
+            runExternalHome()
             return
         }
-        // 动作是一次性的：同一个 Intent 再被系统复用时不该重复执行。
-        runCatching { intent.removeExtra(EXTRA_ACTION) }
-        runDockAction(action, fromIntent = true)
+        val pending = pendingInternalDockAction.get() ?: return
+        if (intent.action != pending.nonce || !pendingInternalDockAction.compareAndSet(pending, null)) return
+        if (android.os.SystemClock.elapsedRealtime() - pending.at in 0L..5_000L) {
+            runDockAction(pending.action, fromIntent = false)
+        }
     }
 
     /**
@@ -1497,6 +1455,23 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        // 只由同进程、用户主动操作的 Dock/悬浮球路径写入，绝不从外部 Intent 填充。
+        private data class PendingDock(val action: String, val nonce: String, val at: Long)
+        private val pendingInternalDockAction = java.util.concurrent.atomic.AtomicReference<PendingDock?>(null)
+
+        fun launchInternalDockAction(context: android.content.Context, action: String) {
+            val pending = PendingDock(action, java.util.UUID.randomUUID().toString(), android.os.SystemClock.elapsedRealtime())
+            pendingInternalDockAction.set(pending)
+            val intent = Intent(context, MainActivity::class.java).apply {
+                this.action = pending.nonce
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(intent) }.onFailure {
+                pendingInternalDockAction.compareAndSet(pending, null)
+                Logx.w(LogTags.DOCK, "内部 Dock 动作未能打开桌面", it)
+            }
+        }
+
         /** 系统相册选壁纸的请求码（第 105 轮）。 */
         private const val REQ_WALLPAPER = 0x5101
 

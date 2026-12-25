@@ -97,6 +97,9 @@ class DriveModePanelTest {
         val label = find(dialog, "运动模式")
         assertTrue("面板里应该找得到「运动模式」这张卡", label != null)
         (label!!.parent as View).performClick()
+        assertEquals(-1, picked)
+        assertTrue(texts(dialog).any { it.contains("请再次点击") })
+        (label.parent as View).performClick()
         assertEquals(DriveMode.SELECTION_SPORT, picked)
         assertTrue(texts(dialog).any { it.contains("正在切换") })
 
@@ -133,6 +136,8 @@ class DriveModePanelTest {
         val customLabel = find(dialog, "个性化模式")
         assertTrue("面板里应找到「个性化模式」卡片", customLabel != null)
         (customLabel!!.parent as View).performClick()
+        assertEquals(-1, picked)
+        (customLabel.parent as View).performClick()
         assertEquals(DriveMode.SELECTION_CUSTOM, picked)
     }
 }
