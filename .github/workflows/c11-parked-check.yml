@@ -1,0 +1,52 @@
+name: C11 Parked Read-only Check
+on:
+  push:
+    branches: ["test/c11-parked-readonly"]
+permissions:
+  contents: read
+jobs:
+  parked-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build isolated APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmanager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -1)"
+          "$sdkmanager" 'platforms;android-30' 'build-tools;30.0.3'
+          chmod +x gradlew
+          ./gradlew -p tools/parked-check --no-daemon assembleDebug
+          apk=tools/parked-check/build/outputs/apk/debug/parked-check-debug.apk
+          if [[ ! -f "$apk" ]]; then apk="$(find tools/parked-check/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"; fi
+          test -f "$apk"
+          mkdir -p "$RUNNER_TEMP/parked"
+          aapt="$sdk/build-tools/30.0.3/aapt"
+          "$aapt" dump badging "$apk" | tee "$RUNNER_TEMP/parked/badging.txt"
+          "$aapt" dump xmltree "$apk" AndroidManifest.xml | tee "$RUNNER_TEMP/parked/manifest.txt"
+          grep -Fq "package: name='com.cardesk.parked'" "$RUNNER_TEMP/parked/badging.txt"
+          grep -q 'application-debuggable' "$RUNNER_TEMP/parked/badging.txt"
+          if grep -Eq 'uses-permission|sharedUserId|android.intent.category.HOME|E: (service|receiver|provider|activity-alias)' "$RUNNER_TEMP/parked/manifest.txt"; then exit 1; fi
+          test "$(grep -c 'E: activity (' "$RUNNER_TEMP/parked/manifest.txt")" = 1
+          "$sdk/build-tools/30.0.3/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/parked/signature.txt"
+          grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/parked/signature.txt"
+          grep -Fq 'Number of signers: 1' "$RUNNER_TEMP/parked/signature.txt"
+          cp "$apk" "$RUNNER_TEMP/parked/C11-parked-readonly.apk"
+          cp LICENSE "$RUNNER_TEMP/parked/LICENSE"
+          cp tools/parked-check/README.md "$RUNNER_TEMP/parked/README.md"
+          git rev-parse HEAD > "$RUNNER_TEMP/parked/source-sha.txt"
+          (cd "$RUNNER_TEMP/parked"; sha256sum C11-parked-readonly.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: C11-parked-readonly
+          path: ${{ runner.temp }}/parked/
+          if-no-files-found: error
+          retention-days: 7
