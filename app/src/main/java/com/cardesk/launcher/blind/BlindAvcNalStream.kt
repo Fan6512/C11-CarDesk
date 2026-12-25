@@ -4,7 +4,7 @@ import java.io.ByteArrayOutputStream
 
 /**
  * Normalize complete AVC NALs from accepted in-memory transport records. Ring payloads can split
- * a prefix or NAL at any byte; side payloads already contain one raw NAL. Neither path emits a
+ * a prefix or NAL at any byte; side records contain one or more complete Annex-B NALs. Neither path emits a
  * decoded picture. The oldest byte in a unit retains its actual sample evidence, not the arrival
  * time of the next delimiter. This object belongs to one ticket and is discarded on any failure.
  */
@@ -45,9 +45,14 @@ internal class BlindAvcNalStream(
         if (chunk.bytes.isEmpty() || chunk.bytes.size > limit) return reject()
         ordinal = chunk.ordinal
         if (ticket.route != BlindEncodedInput.Route.RING_GRID) {
-            if (!validHeader(chunk.bytes)) return reject()
-            val nal = numbered(chunk.bytes.copyOf(), chunk.sampledAtMs) ?: return reject()
-            return Result.Units(listOf(nal))
+            val nals = chunk.oemNals ?: return reject()
+            if (nals.isEmpty() || nals.size > 1024) return reject()
+            val units = ArrayList<Nal>(nals.size)
+            for (raw in nals) {
+                if (!validHeader(raw)) return reject()
+                units.add(numbered(raw.copyOf(),chunk.sampledAtMs) ?: return reject())
+            }
+            return Result.Units(units)
         }
 
         if (oldestAt >= 0 && !input.sampleCurrent(ticket, oldestAt, nowMs, evidence)) return reject()

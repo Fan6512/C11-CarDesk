@@ -31,8 +31,9 @@ internal class BlindEncodedInput {
     }
 
     sealed class Result {
-        // LPR1 data may span NAL boundaries; OEM payload is one NAL, not one decoded frame.
-        class Encoded internal constructor(val ticket: Ticket, val bytes: ByteArray, val sampledAtMs: Long, val ordinal: Long) : Result()
+        // LPR1 data may span NAL boundaries; OEM payload contains prefixed NALs, not a decoded frame.
+        class Encoded internal constructor(val ticket: Ticket, val bytes: ByteArray, val sampledAtMs: Long,
+            val ordinal: Long, internal val oemNals: List<ByteArray>? = null) : Result()
         object End : Result()
         object StaleSession : Result()
         object Rejected : Result()
@@ -129,6 +130,7 @@ internal class BlindEncodedInput {
         if (record.isEmpty() || record.size > maxSize) return reject()
 
         val input = ByteArrayInputStream(record)
+        var oemNals: List<ByteArray>? = null
         val payload = try {
             when (route) {
                 Route.RING_GRID -> when (val frame = BlindProtocol.readLpr1(input)) {
@@ -141,11 +143,9 @@ internal class BlindEncodedInput {
                     else -> return reject()
                 }
                 else -> {
-                    val nal = BlindProtocol.readOemEnvelope(input) ?: return reject()
-                    val header = nal[0].toInt() and 0xff
-                    // Single AVC NAL only: no forbidden bit or RTP aggregation/fragment envelope.
-                    if ((header and 0x80) != 0 || (header and 0x1f) !in 1..23) return reject()
-                    nal
+                    val framed = BlindProtocol.readOemEnvelope(input) ?: return reject()
+                    oemNals = BlindOemAnnexB.split(framed) ?: return reject()
+                    framed
                 }
             }
         } catch (_: IOException) {
@@ -156,7 +156,7 @@ internal class BlindEncodedInput {
         lastCheckedMs = nowMs
         lastSampleMs = sampledAtMs
         lastOrdinal = ordinal
-        return Result.Encoded(ticket, payload, sampledAtMs, ordinal)
+        return Result.Encoded(ticket, payload, sampledAtMs, ordinal, oemNals)
     }
 
     private fun reject(): Result {

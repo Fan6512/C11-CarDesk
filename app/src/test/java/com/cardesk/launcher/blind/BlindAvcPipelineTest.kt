@@ -27,7 +27,11 @@ class BlindAvcPipelineTest {
 
     private val proof = BlindEncodedInput.Evidence(true, true, true, true)
 
-    private fun record(route: BlindEncodedInput.Route, bytes: ByteArray, terminal: Boolean = false): ByteArray {
+    // Prior synthetic bare-NAL fixtures are explicitly enveloped with an authentic 4-byte prefix.
+    private fun record(route: BlindEncodedInput.Route, bytes: ByteArray, terminal: Boolean = false): ByteArray =
+        wireRecord(route,if (route == BlindEncodedInput.Route.RING_GRID) bytes else byteArrayOf(0,0,0,1)+bytes,terminal)
+
+    private fun wireRecord(route: BlindEncodedInput.Route, bytes: ByteArray, terminal: Boolean = false): ByteArray {
         val n = bytes.size
         if (route == BlindEncodedInput.Route.RING_GRID) {
             return byteArrayOf(76, 80, 82, 49, (if (terminal) 2 else 1).toByte(),
@@ -307,6 +311,72 @@ class BlindAvcPipelineTest {
         assertEquals(BlindAvcDecodeSession.Enqueue.Queued,closing.submit(closingUnits[0],20,proof))
         closing.close()
         assertEquals(1,uncertain.closes); assertFalse(closing.decoderCleanupConfirmed()); assertFalse(closing.alive(21,proof))
+    }
+
+
+    @Test
+    fun `authentic OEM multi NAL envelopes preserve each packet proof and picture identity`() {
+        val nals = BlindProtocol.splitAnnexB(multiSlice)
+        val groups = listOf(nals.take(2),nals.subList(2,5),nals.subList(5,8),nals.drop(8))
+        for (side in listOf(BlindEncodedInput.Route.LEFT_SIDE, BlindEncodedInput.Route.RIGHT_SIDE)) {
+            val pipeline = BlindAvcPipeline.open(plan(side),side,0,proof,1000)!!
+            val output = mutableListOf<BlindAvcPictureAssembler.AccessUnit>()
+            groups.forEachIndexed { ordinal,group ->
+                val sample = 10L*(ordinal+1)
+                val bytes = group.foldIndexed(byteArrayOf()) { i,out,nal ->
+                    out + (if (i%2 == 0) byteArrayOf(0,0,1) else byteArrayOf(0,0,0,1)) + nal
+                }
+                val envelope = wireRecord(side,bytes)
+                envelope.asList().chunked(2).forEachIndexed { i,part ->
+                    val proofs = if (i == 0) listOf(BlindAvcPipeline.SampleProof(ordinal.toLong(),sample)) else emptyList()
+                    val r = pipeline.feed(part.toByteArray(),100+sample,proof,proofs)
+                    assertTrue(r is BlindAvcPipeline.Result.Candidates)
+                    output.addAll((r as BlindAvcPipeline.Result.Candidates).units)
+                }
+            }
+            val expected = listOf(nals.take(4)) + nals.drop(4).chunked(2).take(3)
+            assertEquals(4,output.size)
+            assertEquals(listOf(0L,1L,2L,3L),output.map { it.sequence })
+            assertEquals(listOf(10L,20L,30L,40L),output.map { it.sampledAtMs })
+            output.forEachIndexed { i,u ->
+                assertArrayEquals(expected[i].fold(byteArrayOf()) { all,nal -> all+byteArrayOf(0,0,0,1)+nal },u.annexB)
+            }
+            assertTrue(output.all { pipeline.current(it,150,proof) })
+            // Packet ordinal, not NAL ordinal, is the wire proof: replaying packet 3 revokes all output.
+            val replay = wireRecord(side,byteArrayOf(0,0,1)+byteArrayOf(9,0x10))
+            assertSame(BlindAvcPipeline.Result.Rejected,pipeline.feed(replay,151,proof,listOf(BlindAvcPipeline.SampleProof(3,151))))
+            assertFalse(pipeline.current(output[0],152,proof))
+        }
+    }
+
+    @Test
+    fun `OEM packet end is a complete NAL boundary and malformed packets cannot borrow next bytes`() {
+        val side = BlindEncodedInput.Route.RIGHT_SIDE
+        val input = BlindEncodedInput()
+        val ticket = input.begin(plan(side),side,proof,0,1000)!!
+        val normalizer = BlindAvcNalStream(input,ticket)
+        val payload = byteArrayOf(0,0,1,9,0x10,0,0,0,1,0x65,0x11)
+        val chunk = input.accept(ticket,side,7,10,20,proof,wireRecord(side,payload)) as BlindEncodedInput.Result.Encoded
+        val units = (normalizer.offer(chunk,20,proof) as BlindAvcNalStream.Result.Units).units
+        assertEquals(listOf(0L,1L),units.map { it.number })
+        assertEquals(listOf(10L,10L),units.map { it.sampledAtMs })
+        assertArrayEquals(byteArrayOf(0x65,0x11),units[1].bytes) // complete last NAL without later prefix
+        assertSame(BlindAvcNalStream.Result.Rejected,normalizer.offer(chunk,21,proof))
+        assertFalse(input.current(ticket,21,proof))
+
+        for (bad in listOf(byteArrayOf(0,0),byteArrayOf(0,0,1,9),byteArrayOf(9,0x10),
+            payload+byteArrayOf(0,0,1))) {
+            val p = BlindAvcPipeline.open(plan(side),side,0,proof,1000)!!
+            assertSame(BlindAvcPipeline.Result.Rejected,p.feed(wireRecord(side,bad),10,proof,listOf(BlindAvcPipeline.SampleProof(0,1))))
+            assertSame(BlindAvcPipeline.Result.Rejected,p.feed(wireRecord(side,payload),11,proof,listOf(BlindAvcPipeline.SampleProof(1,2))))
+            assertFalse(p.alive(11,proof))
+        }
+        val p = BlindAvcPipeline.open(plan(side),side,0,proof,1000)!!
+        val envelope = wireRecord(side,payload)
+        assertTrue(p.feed(envelope.copyOf(3),10,proof,listOf(BlindAvcPipeline.SampleProof(0,1))) is BlindAvcPipeline.Result.Candidates)
+        assertSame(BlindAvcPipeline.Result.Rejected,p.feed(envelope.copyOfRange(3,envelope.size),11,
+            proof.copy(sourceLeaseConfirmed=false)))
+        assertFalse(p.alive(12,proof))
     }
 
 }

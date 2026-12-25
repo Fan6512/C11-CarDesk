@@ -42,7 +42,7 @@ class BlindEncodedInputTest {
 
         for (side in listOf(BlindEncodedInput.Route.LEFT_SIDE, BlindEncodedInput.Route.RIGHT_SIDE)) {
             val ticket = decoder.begin(sides, side, proof, 200, 250)!!
-            val nal = byteArrayOf(0x65, 0x12, 0x34)
+            val nal = byteArrayOf(0, 0, 1, 0x65, 0x12, 0x34)
             val part = decoder.accept(ticket, side, 0, 201, 202, proof, oem(nal)) as BlindEncodedInput.Result.Encoded
             assertArrayEquals(nal, part.bytes)
             decoder.close(ticket)
@@ -86,7 +86,7 @@ class BlindEncodedInputTest {
     fun `old callbacks duplicate ordinals and stale or revoked evidence fail closed`() {
         val decoder = BlindEncodedInput()
         val route = BlindEncodedInput.Route.LEFT_SIDE
-        val nal = oem(byteArrayOf(0x65))
+        val nal = oem(byteArrayOf(0, 0, 0, 1, 0x65, 0x12))
         val old = decoder.begin(sides, route, proof, 100, 250)!!
         val ticket = decoder.begin(sides, route, proof, 101, 250)!!
         assertSame(BlindEncodedInput.Result.StaleSession,
