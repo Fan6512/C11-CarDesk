@@ -41,6 +41,22 @@ internal class BlindAvcDecodeSession private constructor(
     }
 
     @Synchronized
+    fun feedFromSource(bytes: ByteArray, now: Long, evidence: BlindEncodedInput.Evidence,
+        source: BlindAvcPipeline.SourceProofs): BlindAvcPipeline.Result {
+        if (!alive(now,evidence)) return BlindAvcPipeline.Result.Rejected
+        val result = pipeline.feedFromSource(bytes,now,evidence,source)
+        if (result !is BlindAvcPipeline.Result.Candidates) close()
+        return result
+    }
+
+    /** Cancel producer input without waiting on native codec ownership; the worker closes the codec. */
+    internal fun invalidateInput() { pipeline.close() }
+
+    @Synchronized
+    internal fun currentEncoded(unit: BlindAvcPictureAssembler.AccessUnit, now: Long,
+        evidence: BlindEncodedInput.Evidence): Boolean = alive(now,evidence) && pipeline.current(unit,now,evidence)
+
+    @Synchronized
     fun eof(): BlindAvcPipeline.Result {
         val result = pipeline.eof()
         close()

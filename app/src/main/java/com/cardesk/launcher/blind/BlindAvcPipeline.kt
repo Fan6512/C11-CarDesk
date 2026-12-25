@@ -17,6 +17,13 @@ internal class BlindAvcPipeline private constructor(
 ) : AutoCloseable {
     data class SampleProof(val ordinal: Long, val sampledAtMs: Long)
 
+    /** Independently evidenced producer metadata; synchronous, bounded and nonblocking. The record
+     * is read-only to this adapter; take must identify its genuine sample, not timestamp receipt. */
+    interface SourceProofs {
+        fun take(route: BlindEncodedInput.Route, record: ByteArray): SampleProof?
+        fun empty(): Boolean
+    }
+
     sealed class Result {
         class Candidates(val units: List<BlindAvcPictureAssembler.AccessUnit>) : Result()
         object Ended : Result()
@@ -28,6 +35,8 @@ internal class BlindAvcPipeline private constructor(
     private val aus = BlindAvcPictureAssembler(input, ticket)
     private val samples = ArrayDeque<SampleProof>()
     private var closed = false
+    private var queuedMode = false
+    private var trustedSource: SourceProofs? = null
 
     /** Offer independently sampled proofs before or alongside their data, never based on receipt time. */
     @Synchronized
@@ -37,10 +46,23 @@ internal class BlindAvcPipeline private constructor(
         evidence: BlindEncodedInput.Evidence,
         proofs: List<SampleProof> = emptyList(),
     ): Result = try {
-        feedChecked(bytes, nowMs, evidence, proofs)
+        if (trustedSource != null) reject() else {
+            queuedMode = true
+            feedChecked(bytes, nowMs, evidence, proofs)
+        }
     } catch (_: Exception) {
         reject()
     }
+
+    /** Direct record-bound proof consumption for the owned input pump. Never mix queued/supplier modes. */
+    @Synchronized
+    fun feedFromSource(bytes: ByteArray, nowMs: Long, evidence: BlindEncodedInput.Evidence,
+        source: SourceProofs): Result = try {
+        if (closed || queuedMode || trustedSource != null && trustedSource !== source) reject() else {
+            trustedSource = source
+            feedChecked(bytes,nowMs,evidence,emptyList())
+        }
+    } catch (_: Exception) { reject() }
 
     private fun feedChecked(
         bytes: ByteArray,
@@ -59,11 +81,12 @@ internal class BlindAvcPipeline private constructor(
                 BlindProtocol.parseLpr1Header(record)?.type == BlindProtocol.LPR1_TYPE_END
             ) {
                 // Framer already validated END and absence of trailing bytes in this feed.
-                if (samples.isNotEmpty()) return reject()
+                if (!proofsEmpty()) return reject()
                 close()
                 return Result.Ended // Discard even earlier candidates in this terminal batch.
             }
-            val sample = samples.pollFirst() ?: return reject()
+            val source = trustedSource
+            val sample = (if (source != null) source.take(route,record.copyOf()) else samples.pollFirst()) ?: return reject()
             val payload = input.accept(ticket, route, sample.ordinal, sample.sampledAtMs, nowMs,
                 evidence, record) as? BlindEncodedInput.Result.Encoded ?: return reject()
             val units = nals.offer(payload, nowMs, evidence) as? BlindAvcNalStream.Result.Units ?: return reject()
@@ -107,17 +130,20 @@ internal class BlindAvcPipeline private constructor(
 
     /** EOF always revokes the ticket; incomplete bytes, missing LPR1 END or unused proofs are errors. */
     @Synchronized
-    fun eof(): Result {
-        if (closed || samples.isNotEmpty() || !framer.endOfInput()) return reject()
-        close()
-        return Result.Ended
-    }
+    fun eof(): Result = try {
+        if (closed || !proofsEmpty() || !framer.endOfInput()) reject() else {
+            close(); Result.Ended
+        }
+    } catch (_: Exception) { reject() }
+
+    private fun proofsEmpty() = samples.isEmpty() && (trustedSource?.empty() ?: true)
 
     @Synchronized
     override fun close() {
         if (closed) return
         closed = true
         samples.clear()
+        trustedSource = null
         framer.abort()
         nals.close()
         aus.close()
