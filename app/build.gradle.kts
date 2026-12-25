@@ -210,3 +210,13 @@ dependencies {
     // 而且版本必须压住：compileSdk 只有 29，太新的 androidx.test 会报 minCompileSdk 过高。
     androidTestImplementation("androidx.test:runner:1.3.0")
 }
+
+// 单 APK 融合是唯一对外交付目标；保留原 assembleDebug 等内部回归入口。
+// 尚无已审核、可授权集成的乐盯代码；不能把普通桌面 APK 标称为融合候选。
+tasks.register("assembleBlindFusionCandidate") {
+    group = "build"
+    description = "Build the sole distributable blind-assistant fused candidate after review."
+    doLast {
+        throw GradleException("HOLD: reviewed and authorized blind-assistant integration is missing; no fused candidate was produced.")
+    }
+}

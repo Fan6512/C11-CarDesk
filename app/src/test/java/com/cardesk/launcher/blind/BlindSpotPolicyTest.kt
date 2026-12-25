@@ -14,7 +14,11 @@ class BlindSpotPolicyTest {
         left: Boolean = false,
         right: Boolean = false,
         gear: Char? = 'D',
-        oem360: Boolean = false,
+        oem360: Boolean? = false,
+        authorized: Boolean = true,
+        evidenceCurrent: Boolean = true,
+        ownershipConfirmed: Boolean = true,
+        frameCurrent: Boolean = true,
         always: Boolean = false,
         narrow: Boolean = false,
         pRelease: Boolean = true,
@@ -27,6 +31,10 @@ class BlindSpotPolicyTest {
         rightTurn = right,
         gear = gear,
         oem360Visible = oem360,
+        userAuthorized = authorized,
+        safetyEvidenceCurrent = evidenceCurrent,
+        resourceOwnershipConfirmed = ownershipConfirmed,
+        frameCurrent = frameCurrent,
         alwaysShow = always,
         narrowMode = narrow,
         pGearRelease = pRelease,
@@ -191,16 +199,54 @@ class BlindSpotPolicyTest {
     }
 
     @Test
-    fun `unknown gear does not suppress`() {
-        val engine = BlindSpotPolicy.Engine()
-        assertEquals(listOf(BlindSpotPolicy.Command.SHOW_LEFT), engine.update(input(left = true, gear = null), 0))
+    fun `unknown or unsafe evidence immediately hides and cancels delays`() {
+        val unsafeInputs = listOf(
+            input(left = true, gear = null),
+            input(left = true, gear = '?'),
+            input(left = true, oem360 = null),
+            input(left = true, authorized = false),
+            input(left = true, evidenceCurrent = false),
+            input(left = true, ownershipConfirmed = false),
+            input(left = true, frameCurrent = false),
+        )
+        for (unsafe in unsafeInputs) {
+            val engine = BlindSpotPolicy.Engine()
+            assertEquals(listOf(BlindSpotPolicy.Command.SHOW_LEFT), engine.update(input(left = true), 0))
+            assertEquals(
+                listOf(BlindSpotPolicy.Command.HIDE_LEFT),
+                engine.update(unsafe.copy(offDelayMs = 5_000), 100),
+            )
+            assertTrue(engine.update(unsafe, 200).isEmpty())
+            assertFalse(engine.hasPendingShow(BlindSpotPolicy.SIDE_LEFT))
+            // New evidence must start a new full dwell interval.
+            assertTrue(engine.update(input(left = true, showDelay = 500), 300).isEmpty())
+            assertTrue(engine.hasPendingShow(BlindSpotPolicy.SIDE_LEFT))
+            assertTrue(engine.update(unsafe, 400).isEmpty())
+            assertFalse(engine.hasPendingShow(BlindSpotPolicy.SIDE_LEFT))
+        }
     }
 
     @Test
-    fun `reset clears state silently`() {
+    fun `missing runtime proofs default to no display even with user switch on`() {
+        val draft = BlindSpotPolicy.Input(
+            masterEnabled = true,
+            leftTurn = true,
+            rightTurn = true,
+            gear = 'D',
+            oem360Visible = false,
+        )
+        assertTrue(BlindSpotPolicy.Engine().update(draft, 0).isEmpty())
+    }
+
+    @Test
+    fun `reset requests hiding and clears state`() {
         val engine = BlindSpotPolicy.Engine()
         engine.update(input(left = true, right = true), 0)
-        engine.reset()
+        assertEquals(
+            listOf(BlindSpotPolicy.Command.HIDE_LEFT, BlindSpotPolicy.Command.HIDE_RIGHT),
+            engine.reset(),
+        )
+        assertTrue(engine.reset().isEmpty())
         assertFalse(engine.isShown(BlindSpotPolicy.SIDE_LEFT))
         assertFalse(engine.isShown(BlindSpotPolicy.SIDE_RIGHT))
         assertFalse(engine.hasPendingShow(BlindSpotPolicy.SIDE_LEFT))
