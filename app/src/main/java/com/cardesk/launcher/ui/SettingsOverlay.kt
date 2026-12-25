@@ -7040,6 +7040,10 @@ class SettingsOverlay(
         val blind = com.cardesk.launcher.blind.BlindAssistant
         val status = blind.status(context)
         val bundled = blind.hasBundledApk(context)
+        // 打开本页时若还没装/版本旧（例如首启时静默通道尚未就绪）→ 后台补跑一次自动准备
+        if (bundled && com.cardesk.launcher.blind.BlindAssistantPolicy.needsInstall(status.installed, status.versionCode)) {
+            blind.ensureProvisionedAsync(context, "blind-page")
+        }
 
         section("乐盯补盲助手")
         kvRow("安装状态", status.summary, ok = status.installed)

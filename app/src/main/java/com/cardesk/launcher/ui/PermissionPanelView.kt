@@ -452,6 +452,10 @@ class PermissionPanelView(
             }
             val channel = runCatching { PermissionCenter.shellChannelLabel() }.getOrDefault("")
             val adbOn = runCatching { WifiAdbEnabler.wifiAdbEnabled() }.getOrDefault(false)
+            // 桌面自己的权限刚打通（shell 通道可能刚就绪）→ 补跑一次乐盯的静默安装 / 代授权
+            runCatching {
+                com.cardesk.launcher.blind.BlindAssistant.ensureProvisionedAsync(app, "perm-panel-auto")
+            }
             val stillMissing = ids.filter { id -> outcome.statuses.any { st -> st.id == id && !st.granted } }
             handler.post {
                 granting = false
@@ -524,6 +528,10 @@ class PermissionPanelView(
             }
             val channel = runCatching { PermissionCenter.shellChannelLabel() }.getOrDefault("")
             val adbOn = runCatching { WifiAdbEnabler.wifiAdbEnabled() }.getOrDefault(false)
+            // 手动一键授权完成后同样补跑乐盯准备（通道已通时直接静默装好）
+            runCatching {
+                com.cardesk.launcher.blind.BlindAssistant.ensureProvisionedAsync(app, "perm-panel-manual")
+            }
             handler.post {
                 statuses = outcome.statuses
                 channelLabelCached = channel

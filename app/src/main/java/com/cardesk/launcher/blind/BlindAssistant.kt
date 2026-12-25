@@ -134,7 +134,7 @@ object BlindAssistant {
             return null
         }
         // 2) shell pm install -r
-        if (!LeapShell.available()) {
+        if (!shellAvailable()) {
             return "静默通道不可用（无 INSTALL_PACKAGES，且未连 ADB / 权限底座离线）"
         }
         val paths = ArrayList<String>()
@@ -183,7 +183,7 @@ object BlindAssistant {
      */
     fun grantPermissions(context: Context): GrantResult {
         val app = context.applicationContext
-        if (!LeapShell.available()) {
+        if (!shellAvailable()) {
             return GrantResult(false, "静默通道不可用（未连 ADB 且权限底座离线），可在乐盯内按提示手动授权")
         }
         val script = BlindAssistantPolicy.buildGrantScript(PACKAGE)
@@ -205,6 +205,11 @@ object BlindAssistant {
      * `auto_grant_done_version`）：用户若主动卸载乐盯，不会每次开机又给他装回来；
      * 想重装可在设置页「盲区补盲」手动点「安装 / 更新」。
      *
+     * **时序约定（普通 debug 包）**：静默安装/代授权都依赖 shell 通道（权限底座或无线 ADB），
+     * 而桌面自己的权限面板可能晚于本方法才把 ADB 打通。因此：
+     * - 只有**真正成功**才记 `auto_install_tried_version` / `auto_grant_done_version`；
+     * - 因「静默通道不可用」失败的**不记**，等权限面板完成或下次启动再补跑（见 [ensureProvisionedAsync]）。
+     *
      * @return 一句话结果（空串 = 无需处理），供调用方写日志
      */
     fun ensureProvisioned(context: Context): String {
@@ -215,21 +220,30 @@ object BlindAssistant {
         if (BlindAssistantPolicy.needsInstall(status.installed, status.versionCode)) {
             val tried = sp?.getLong(KEY_INSTALL_TRIED, 0L) ?: 0L
             if (tried < BlindAssistantPolicy.BUNDLED_VERSION_CODE && hasBundledApk(app)) {
-                sp?.edit()?.putLong(KEY_INSTALL_TRIED, BlindAssistantPolicy.BUNDLED_VERSION_CODE)?.apply()
                 val err = installSilently(app)
-                val msg = if (err == null) {
-                    "已自动静默安装乐盯 ${BlindAssistantPolicy.BUNDLED_VERSION_NAME}"
+                if (err == null) {
+                    sp?.edit()?.putLong(KEY_INSTALL_TRIED, BlindAssistantPolicy.BUNDLED_VERSION_CODE)?.apply()
+                    notes.add("已自动静默安装乐盯 ${BlindAssistantPolicy.BUNDLED_VERSION_NAME}")
+                } else if (!err.contains("静默通道不可用")) {
+                    // 明确失败（如 pm install Failure）才记已尝试，避免每次开机都等一轮命令泵
+                    sp?.edit()?.putLong(KEY_INSTALL_TRIED, BlindAssistantPolicy.BUNDLED_VERSION_CODE)?.apply()
+                    notes.add("自动静默安装未成功：$err")
                 } else {
-                    "自动静默安装未成功：$err"
+                    // 通道还没就绪：不记标记，等权限面板打通 ADB 后再补跑
+                    notes.add("等待静默通道就绪后再自动安装")
                 }
-                notes.add(msg)
-                Logx.i(LogTags.CAM360, "盲区补盲：首启自动安装", "ok" to (err == null), "detail" to (err ?: "ok"))
+                Logx.i(
+                    LogTags.CAM360,
+                    "盲区补盲：首启自动安装",
+                    "ok" to (err == null),
+                    "detail" to (err ?: "ok"),
+                )
             }
         }
         val after = status(app)
         if (after.installed) {
             val granted = sp?.getLong(KEY_GRANT_DONE, 0L) ?: 0L
-            if (granted < BlindAssistantPolicy.BUNDLED_VERSION_CODE && LeapShell.available()) {
+            if (granted < BlindAssistantPolicy.BUNDLED_VERSION_CODE && shellAvailable()) {
                 val r = grantPermissions(app)
                 if (r.ok) {
                     sp?.edit()?.putLong(KEY_GRANT_DONE, BlindAssistantPolicy.BUNDLED_VERSION_CODE)?.apply()
@@ -241,6 +255,34 @@ object BlindAssistant {
         }
         return notes.joinToString("；")
     }
+
+    @Volatile
+    private var provisioning = false
+
+    /**
+     * 后台触发一次 [ensureProvisioned]（已有一个在跑时直接跳过，避免命令泵排队）。
+     *
+     * 调用点：启动权限自查末尾、桌面权限面板一键授权完成后、打开「盲区补盲」页时。
+     */
+    fun ensureProvisionedAsync(context: Context, reason: String) {
+        if (provisioning) return
+        provisioning = true
+        val app = context.applicationContext
+        Thread({
+            try {
+                val note = runCatching { ensureProvisioned(app) }.getOrElse { "异常：${it.message}" }
+                if (note.isNotEmpty()) {
+                    Logx.i(LogTags.CAM360, "盲区补盲自动准备完成", "reason" to reason, "detail" to note)
+                }
+            } finally {
+                provisioning = false
+            }
+        }, "blind-provision").apply { isDaemon = true }.start()
+    }
+
+    /** shell 通道是否可用（全部包 runCatching：Robolectric / 异常环境不能把准备线程打崩）。 */
+    private fun shellAvailable(): Boolean =
+        runCatching { LeapShell.available() }.getOrDefault(false)
 
     /** 安装结果 → 设置页提示文案。 */
     fun describeInstallResult(result: AppUpdate.InstallResult): String = when (result) {
