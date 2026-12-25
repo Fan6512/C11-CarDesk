@@ -37,6 +37,11 @@ enum class SignalKey(val staleMs: Long) {
     CHARGING(30_000L),
     GEAR(15_000L),
     SPEED_KMH(15_000L),
+    ;
+
+    /** UDS SOC 60s 低频采样单独给 90s 窗口；其它本地信号仍遵守字段 TTL。 */
+    fun staleMsFor(source: SignalOrigin): Long =
+        if (this == SOC_PERCENT && source == SignalOrigin.UDS_BMS) 90_000L else staleMs
 }
 
 /**
@@ -74,7 +79,7 @@ class SignalFusionEngine(
     internal fun lastLocalDisplay(key: SignalKey, now: Long): Any? {
         if (key !in setOf(SignalKey.GEAR, SignalKey.SOC_PERCENT, SignalKey.AVG_OIL_L100)) return null
         return entries[key]?.values?.filter { it.source.isLocal &&
-            now - it.timestampMs in (key.staleMs + 1)..300_000L
+            now - it.timestampMs in (key.staleMsFor(it.source) + 1)..300_000L
         }?.maxByOrNull { it.timestampMs }?.value
     }
 
@@ -98,8 +103,9 @@ class SignalFusionEngine(
         val map = entries[key] ?: return null
         val freshLocal = map.values.filter {
             it.source.isLocal &&
-                it.timestampMs <= nowMs + CLOCK_SKEW_TOLERANCE_MS &&
-                nowMs - it.timestampMs <= key.staleMs
+                // UDS is timestamped on this device, not an external clock.
+                it.timestampMs <= nowMs + (if (it.source == SignalOrigin.UDS_BMS) 0L else CLOCK_SKEW_TOLERANCE_MS) &&
+                nowMs - it.timestampMs <= key.staleMsFor(it.source)
         }
         if (freshLocal.isNotEmpty()) {
             return freshLocal.maxWithOrNull(
@@ -140,7 +146,10 @@ class SignalFusionEngine(
     }
 
     @Synchronized
-    fun resetAll() = entries.clear()
+    fun resetAll() {
+        entries.clear()
+        cloudLease = null
+    }
 
     /** 诊断摘要：列出每个字段当前仲裁结果、来源与数据年龄。 */
     @Synchronized
@@ -154,7 +163,7 @@ class SignalFusionEngine(
                 sb.append(key.name).append(": ").append(formatValue(resolved.value))
                     .append("  source=").append(resolved.source.label)
                     .append("  age=").append(resolved.ageMs(nowMs)).append("ms")
-                    .append("  staleMs=").append(key.staleMs).append('\n')
+                    .append("  staleMs=").append(if (resolved.source.isLocal) key.staleMsFor(resolved.source) else cloudMaxAgeMs).append('\n')
             }
         }
         return sb.toString()
@@ -178,7 +187,7 @@ class SignalFusionEngine(
                 SignalKey.SOC_PRECISE, SignalKey.AVG_KWH ->
                     (value as? Number)?.let { it.toDouble() in 0.0..100.0 } == true
                 SignalKey.RANGE_EV_KM, SignalKey.FUEL_RANGE_KM, SignalKey.COMBINED_RANGE_KM ->
-                    (value as? Number)?.let { it.toInt() in 0..1500 && it.toDouble() >= 0.0 } == true
+                    (value as? Number)?.let { it.toDouble() in 0.0..1500.0 } == true
                 SignalKey.SPEED_KMH ->
                     (value as? Number)?.let { it.toDouble() in 0.0..260.0 } == true
                 SignalKey.CHARGING -> value is Boolean

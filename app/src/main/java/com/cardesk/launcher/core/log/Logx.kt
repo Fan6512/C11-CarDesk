@@ -26,7 +26,8 @@ import android.util.Log
  * - `INFO`：关键状态与用户操作，**默认落盘**；
  * - `WARN` / `ERROR`：异常与降级，**总是落盘**。
  *
- * 落盘级别可以在设置页调整（设置 → 系统 → 诊断日志）。
+ * 在「设置 → 诊断日志」选择「调试」后，Logcat 与应用私有日志包含有界开发诊断：
+ * 已审核的事件描述、结构化状态和异常代码栈帧。诊断包及预览仍单独脱敏。
  *
  * ## 线程安全
  *
@@ -59,7 +60,7 @@ object Logx {
                         sink?.level = it
                         Log.i(LogTags.LOG, "落盘级别（上次设置） -> ${it.label}")
                     }
-                }.onFailure { Log.w(LogTags.LOG, "init failed: ${it.message}") }
+                }.onFailure { Log.w(LogTags.LOG, "init failed: ${it.javaClass.simpleName}") }
             }
         }
     }
@@ -69,7 +70,7 @@ object Logx {
         sink?.level = level
         runCatching {
             prefs?.edit()?.putString(KEY_LEVEL, level.name)?.apply()
-        }.onFailure { Log.w(LogTags.LOG, "写入日志级别失败: ${it.message}") }
+        }.onFailure { Log.w(LogTags.LOG, "写入日志级别失败: ${it.javaClass.simpleName}") }
         i(LogTags.LOG, "文件日志级别 -> ${level.label}")
     }
 
@@ -109,15 +110,16 @@ object Logx {
         message: String,
         vararg fields: Pair<String, Any?>,
     ) {
-        val full = LogFormat.message(message, fields)
+        val full = LogPrivacy.format(tag, message, fields, developerDetails = level() == LogLevel.DEBUG)
+        val safeTag = LogPrivacy.safeTag(tag)
         try {
-            Log.d(tag, full)
+            Log.d(safeTag, full)
         } catch (t: Throwable) {
             // Logcat 本身失败不能影响业务
         }
         if (!LogThrottle.allow("file:$key", intervalMs)) return
         if (!LogLevel.DEBUG.reached(level())) return
-        runCatching { sink?.write(LogLevel.DEBUG, tag, full, null) }
+        runCatching { sink?.write(LogLevel.DEBUG, safeTag, full, null) }
     }
 
     /** 调试级（带异常）。DEBUG 不落盘，只在 logcat 里看。 */
@@ -159,13 +161,14 @@ object Logx {
         error: Throwable?,
         fields: Array<out Pair<String, Any?>>,
     ) {
-        val full = LogFormat.message(message, fields)
+        val full = LogPrivacy.format(tag, message, fields, error, developerDetails = level() == LogLevel.DEBUG)
+        val safeTag = LogPrivacy.safeTag(tag)
         try {
             when (level) {
-                LogLevel.DEBUG -> Log.d(tag, full, error)
-                LogLevel.INFO -> Log.i(tag, full, error)
-                LogLevel.WARN -> Log.w(tag, full, error)
-                LogLevel.ERROR -> Log.e(tag, full, error)
+                LogLevel.DEBUG -> Log.d(safeTag, full)
+                LogLevel.INFO -> Log.i(safeTag, full)
+                LogLevel.WARN -> Log.w(safeTag, full)
+                LogLevel.ERROR -> Log.e(safeTag, full)
             }
         } catch (t: Throwable) {
             // Logcat 本身失败不能影响业务
@@ -183,7 +186,7 @@ object Logx {
             if (!level.reached(level())) return
             if (!LogThrottle.allow("dup:$tag|$full", DEBUG_DUP_WINDOW_MS)) return
         }
-        runCatching { sink?.write(level, tag, full, error) }
+        runCatching { sink?.write(level, safeTag, full, null) }
     }
 
     /**
@@ -211,7 +214,7 @@ object Logx {
     fun totalBytes(): Long = sink?.totalBytes() ?: 0L
 
     /** 末尾若干行（预览用）。 */
-    fun tail(lines: Int = 200): String = sink?.tail(lines).orEmpty()
+    fun tail(lines: Int = 200): String = LogPrivacy.sanitizePreview(sink?.tail(lines).orEmpty())
 
     /** 清空日志。 */
     fun clear() {

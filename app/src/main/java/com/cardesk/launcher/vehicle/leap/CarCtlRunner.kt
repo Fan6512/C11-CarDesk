@@ -44,6 +44,10 @@ object CarCtlRunner {
      * @return 是否下发成功 + 给用户的一句话
      */
     fun run(prefs: Prefs, id: String): Outcome {
+        if (id in setOf(SceneQuickControls.MODE_COMFORT, SceneQuickControls.MODE_SPORT,
+                SceneQuickControls.MODE_CUSTOM, SceneQuickControls.MODE_EXTREME, SceneQuickControls.MODE_ECO)) {
+            return Outcome(false, "请在桌面驾驶模式面板确认切换")
+        }
         val def = SceneQuickControls.defOf(id)
             ?: return Outcome(false, "未知的车控项：$id")
         val isToggle = def.kind == SceneQuickControls.Kind.TOGGLE
@@ -114,11 +118,7 @@ object CarCtlRunner {
             q.LIGHT_AUTO -> LeapActuator.light(LeapSpec.EXTRA_AUTO_LIGHT, true)
             q.LIGHT_OFF -> LeapActuator.light(LeapSpec.EXTRA_ALL_LIGHT_OFF, true)
 
-            q.MODE_COMFORT -> LeapActuator.driverMode(LeapSpec.MODE_COMFORT)
-            q.MODE_SPORT -> LeapActuator.driverMode(LeapSpec.MODE_SPORT)
-            q.MODE_CUSTOM -> LeapActuator.driverMode(LeapSpec.MODE_CUSTOM)
-            q.MODE_EXTREME -> LeapActuator.driverMode(LeapSpec.MODE_EXTREME)
-            q.MODE_ECO -> LeapActuator.driverMode(LeapSpec.MODE_ECO)
+            q.MODE_COMFORT, q.MODE_SPORT, q.MODE_CUSTOM, q.MODE_EXTREME, q.MODE_ECO -> false
 
             q.SCENE_GUARD -> LeapActuator.scene(LeapSpec.EXTRA_GUARD, on)
             q.SCENE_REST -> LeapActuator.scene(LeapSpec.EXTRA_REST, on)

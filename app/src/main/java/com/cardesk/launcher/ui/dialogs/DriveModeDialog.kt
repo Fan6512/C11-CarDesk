@@ -56,6 +56,8 @@ class DriveModeDialog(
     private val modes: IntArray = DriveMode.resolveSupportedModes(supportedModes, currentRaw)
     private var currentValue: Int = currentRaw ?: DriveMode.SELECTION_NONE
     private var pendingValue: Int? = null
+    private var confirmValue: Int? = null
+    private var confirmAtMs: Long = 0L
     private var busy = false
 
     private val status: TextView = Ui.text(context, "", 16f, pal.textDim)
@@ -156,9 +158,18 @@ class DriveModeDialog(
     private fun request(value: Int, label: String) {
         if (busy) return
         if (isCurrent(value)) {
+            confirmValue = null
             status.text = "当前已经是$label"
             return
         }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (confirmValue != value || now - confirmAtMs !in 0L..10_000L) {
+            confirmValue = value
+            confirmAtMs = now
+            setStatus("确认切换到「$label」？请再次点击同一卡片", pal.accent)
+            return
+        }
+        confirmValue = null
         busy = true
         pendingValue = value
         setStatus("正在切换到「$label」…", pal.textDim)

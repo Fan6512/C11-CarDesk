@@ -1318,12 +1318,7 @@ class GlobalDockService : Service() {
             Logx.event(LogTags.DOCK, "全局 Dock：桌面已在前台，进程内分发", "action" to action)
             return
         }
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(MainActivity.EXTRA_ACTION, action)
-        }
-        runCatching { startActivity(intent) }
-            .onFailure { Logx.w(LogTags.DOCK, "拉起桌面失败", it) }
+        MainActivity.launchInternalDockAction(this, action)
     }
 
     /**

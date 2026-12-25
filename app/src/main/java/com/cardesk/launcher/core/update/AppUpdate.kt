@@ -208,6 +208,7 @@ object AppUpdate {
         channel: String = CHANNEL_STABLE,
         timeoutMs: Int = 10_000,
     ): R2Release? {
+        if (!ArtifactPolicy.TRUSTED_SELF_UPDATE_ENABLED) return null
         val url = manifestUrl(channel)
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = timeoutMs
@@ -241,6 +242,7 @@ object AppUpdate {
         channel: String = CHANNEL_STABLE,
         allowBranchSwitch: Boolean = false,
     ): CheckResult {
+        if (!ArtifactPolicy.TRUSTED_SELF_UPDATE_ENABLED) return CheckResult.Failed(ArtifactPolicy.DISABLED_REASON)
         val ch = normalizeChannel(channel)
         val url = manifestUrl(ch)
         val label = channelLabel(ch)
@@ -306,6 +308,7 @@ object AppUpdate {
      * @return 下载好的文件；失败返回 null。
      */
     fun download(context: Context, release: R2Release, onProgress: (Int) -> Unit): File? {
+        if (!ArtifactPolicy.TRUSTED_SELF_UPDATE_ENABLED) return null
         val apk = release.apk
         if (apk == null || apk.url.isBlank()) {
             Logx.w(LogTags.SETTING, "更新下载失败：清单里没有安装包", "version" to release.version)
@@ -390,6 +393,7 @@ object AppUpdate {
         allowDowngrade: Boolean,
         requireOwnPackage: Boolean,
     ): InstallResult {
+        if (!ArtifactPolicy.allowsInstall(requireOwnPackage)) return InstallResult.Fail(ArtifactPolicy.DISABLED_REASON)
         val archivePkg = readArchivePackage(context, apk)
         val rejection = archiveRejection(archivePkg, context.packageName, requireOwnPackage)
         if (rejection != null) {

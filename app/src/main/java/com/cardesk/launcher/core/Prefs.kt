@@ -819,6 +819,11 @@ class Prefs(context: Context) {
         get() = normalizeCamera360View(intValue("camera360_key_view_v2", -1))
         set(value) = setIntValue("camera360_key_view_v2", normalizeCamera360View(value))
 
+    /** 用零跑车机日志里的转向灯状态开关环影。 */
+    var camera360TurnLogEnabled: Boolean
+        get() = flag("camera360_turn_log_enabled", camera360Enabled)
+        set(v) = setFlag("camera360_turn_log_enabled", v)
+
     /** 灯控视角（`camera360_lamp_view_v2`）。 */
     var camera360LampView: Int
         get() = normalizeCamera360View(intValue("camera360_lamp_view_v2", -1))

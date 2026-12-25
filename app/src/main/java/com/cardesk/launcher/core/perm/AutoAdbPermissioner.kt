@@ -72,6 +72,9 @@ object AutoAdbPermissioner {
         onProgress: (String) -> Unit = {},
         shouldContinue: () -> Boolean = { true },
     ): PermissionCenter.ShellGrantOutcome {
+        if (!manual) return PermissionCenter.ShellGrantOutcome(
+            statuses = emptyList(), shellTried = false, message = "需要用户主动发起授权",
+        )
         val targets = ids.toSet()
         if (targets.isEmpty()) {
             val cur = PermissionCenter.checkAll(context.applicationContext)
@@ -233,7 +236,7 @@ object AutoAdbPermissioner {
 
     private fun tryQuietConnect(app: Context, timeoutMs: Long): Boolean {
         if (LeapLink.connected()) return true
-        return runCatching { LeapLink.ensure(app, timeoutMs) }.getOrDefault(false)
+        return runCatching { LeapLink.ensureForManualRequest(app, timeoutMs) }.getOrDefault(false)
     }
 
     private fun waitConnected(timeoutMs: Long): Boolean {

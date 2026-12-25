@@ -92,7 +92,8 @@ object PowertrainService {
             .onFailure { Logx.w(LogTags.SIGNAL, "启动 VehicleSignalHub 失败", "err" to it.message) }
         val st = current(app)
         if (forceWindow || st.type == PowertrainType.UNKNOWN) {
-            startLocalDetection(app, userInitiated = forceWindow && st.source == PowertrainSource.MANUAL)
+            // 启动强制采样也不是用户点「重新识别」；不能替换手动选择。
+            startLocalDetection(app, userInitiated = false)
         }
     }
 
@@ -153,7 +154,7 @@ object PowertrainService {
                 val localDecision = PowertrainDetector.decideLocal(acc.build(), System.currentTimeMillis(), PowertrainSource.LOCAL_AUTO)
                 // 本地判出 BEV 时，用云端原始 signalMap 交叉校验，防静止增程车无低频燃油事件被误判纯电。
                 synchronized(com.cardesk.launcher.energy.LmSession::class.java) {
-                    val lease = VehicleSignalHub.cloudLease(EnergyCloud.last())
+                    val lease = EnergyCloud.last()
                     val rawCloud = runCatching {
                         val age = System.currentTimeMillis() - EnergyCloud.rawSignalMapAtMs()
                         if (lease.asBoolean && EnergyCloud.isLoggedIn() && age in 0L..300_000L) EnergyCloud.rawSignalMap() else null
@@ -201,16 +202,20 @@ object PowertrainService {
             return
         }
         val expectedRevision = st.revision()
-        val lease = VehicleSignalHub.cloudLease(EnergyCloud.last())
+        val lease = EnergyCloud.last()
         Thread({
             try {
-                if (!runCatching { EnergyCloud.isLoggedIn() }.getOrDefault(false)) {
+                if (!lease.loggedIn) {
                     val d = PowertrainDecision(PowertrainType.UNKNOWN, PowertrainSource.CLOUD_AUTO, 0, System.currentTimeMillis(), "", "未登录零跑账号，无法云端判型（可在设置登录，或直接手动选择）")
-                    lastCloudDecisionReason = d.reason
-                    onResult?.let { cb -> main.post { cb(d, current(app)) } }
+                    synchronized(com.cardesk.launcher.energy.LmSession::class.java) {
+                        if (!EnergyCloud.isLoggedIn()) lastCloudDecisionReason = d.reason
+                    }
+                    onResult?.let { cb -> main.post { if (!EnergyCloud.isLoggedIn()) cb(d, current(app)) } }
                     return@Thread
                 }
-                val raw = EnergyCloud.queryRawSignalMapForDetect()
+                if (!lease.asBoolean) return@Thread
+                // 把原 lease 交给网络入口再次核对，避免竞争时为新会话发出旧请求。
+                val raw = EnergyCloud.queryRawSignalMapForDetect(lease)
                 val d = PowertrainDetector.decideFromCloudRaw(raw, System.currentTimeMillis())
                 synchronized(com.cardesk.launcher.energy.LmSession::class.java) {
                     if (!lease.asBoolean || !EnergyCloud.isLoggedIn()) return@Thread
@@ -299,8 +304,7 @@ object PowertrainService {
             powerMode = powerMode,
             forceCharge = forceCharge,
             socPercent = (local(SignalKey.SOC_PERCENT) as? Number)?.toInt()
-                ?: ls?.socUds?.takeIf { it in 0..100 && ls.udsObservedAt in 1L..now &&
-                    now - ls.udsObservedAt <= SignalKey.SOC_PERCENT.staleMs },
+                ?: ls?.freshUdsSoc(now),
             rangeEvKm = (local(SignalKey.RANGE_EV_KM) as? Number)?.toInt(),
             observedKeys = buildList {
                 local(SignalKey.GEAR)?.let { add("gear") }

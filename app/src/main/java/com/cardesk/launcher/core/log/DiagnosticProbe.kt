@@ -27,11 +27,12 @@ object DiagnosticProbe {
     /** 汇总三段运行快照：动力与信号、ADB 与底座、权限实测。 */
     fun runtimeSections(context: Context, freshPermissions: Boolean = false): List<Pair<String, String>> {
         val app = context.applicationContext
-        val out = ArrayList<Pair<String, String>>()
-        out.add("动力类型与信号融合" to safe { powertrainSection(app) })
-        out.add("ADB 与权限底座" to safe { adbSection(app) })
-        out.add("权限实测" to safe { permissionSection(app, freshPermissions) })
-        return out
+        val pt = PowertrainService.current(app)
+        val permissions = runCatching { PermissionCenter.checkAll(app, freshProbe = freshPermissions) }.getOrDefault(emptyList())
+        return listOf(
+            "动力类型" to "类型：${pt.type.label}；来源：${pt.source.label}",
+            "权限状态" to permissions.joinToString("\n") { "${it.id.name}：${it.granted}" },
+        )
     }
 
     /** 完整健康自检（阻塞，后台线程调用）：最近落盘日志 + 规则扫描 + 运行快照。 */
@@ -39,7 +40,8 @@ object DiagnosticProbe {
         val raw = runCatching { Logx.tail(HEALTH_TAIL_LINES) }.getOrDefault("")
         val records = LogAnalyzer.parseText(raw)
         val sections = runCatching { runtimeSections(context, freshPermissions) }.getOrDefault(emptyList())
-        return LogAnalyzer.analyze(records, runtimeSections = sections)
+        val report = LogAnalyzer.analyze(records, runtimeSections = sections)
+        return report.copy(hits = report.hits.map { it.copy(samples = emptyList()) })
     }
 
     private fun powertrainSection(app: Context): String {

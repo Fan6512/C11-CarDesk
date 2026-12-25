@@ -61,8 +61,9 @@ class SettingsLayoutTest {
     @Test
     fun `导航项比合并前少了`() {
         val rows = navRows(overlay())
-        // 第285轮删 4 项后剩 26 项，第287轮删「关于」后剩 25 项，第289轮删「启停控制」后剩 24 项。
-        assertEquals("导航项应该正好是 24 项", 24, rows.size)
+        // 第285轮删 4 项后剩 26 项，第287轮删「关于」后剩 25 项，第289轮删「启停控制」后剩 24 项，
+        // 本轮在「车辆控制」下新增「盲区补盲」（乐盯补盲助手）后 25 项。
+        assertEquals("导航项应该正好是 25 项", 25, rows.size)
     }
 
     @Test

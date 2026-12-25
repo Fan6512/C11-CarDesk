@@ -1,8 +1,10 @@
 package com.cardesk.launcher.vehicle.leap
 
 import android.content.Context
+import com.cardesk.launcher.core.Camera360Policy
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
+import com.cardesk.launcher.vehicle.Camera360Link
 import com.cardesk.launcher.vehicle.HvacCodec
 import com.cardesk.launcher.vehicle.HvacIds
 import com.cardesk.launcher.vehicle.VehicleGateway
@@ -108,6 +110,11 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
         var ticks = 0L
         var lastDeepAt = 0L
         var lastUdsAt = 0L
+        var turnLogPath = LeapIo.Path.NONE
+        var turnBaseline = false
+        var turnSeenAt = 0L
+        var turnLeft: Boolean? = null
+        var turnRight: Boolean? = null
         while (alive) {
             try {
                 if (!seeded) {
@@ -161,8 +168,18 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
                     }
                 }
 
-                val out = LeapIo.logDump()
-                if (LeapIo.logPath == LeapIo.Path.NONE) {
+                val dump = LeapIo.logDump()
+                val out = dump.text
+                val path = LeapIo.logPath
+                if (dump.actionPath != turnLogPath) {
+                    turnLogPath = dump.actionPath
+                    turnBaseline = false
+                    turnSeenAt = 0L
+                    turnLeft = null
+                    turnRight = null
+                    Camera360Link.onTurnLogSourceChanged(this)
+                }
+                if (path == LeapIo.Path.NONE) {
                     // 第三百二十七轮：**不再主动拉 adbd**。
                     // 以前这里每 1.5 秒调一次 ensureAdb()，等于每次开机都把 adbd 拽起来，
                     // 屏幕上就跟着弹一次「允许 USB 调试」——而用户点了也不会永久生效。
@@ -179,10 +196,29 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
                 lastError = null
                 if (out.isNotEmpty()) {
                     val lines = out.lineSequence().filter { interesting(it) }.toList()
-                    val (next, changed) = LeapSignals.merge(state, lines, System.currentTimeMillis())
+                    val sampledAt = System.currentTimeMillis()
+                    val (next, changed) = LeapSignals.merge(state, lines, sampledAt)
                     if (changed) {
                         state = next
                         pushChanges(next)
+                    }
+                    // Deep, historical, cold-file and mixed batches never advance the camera edge state.
+                    val turnEvidence = if (dump.actionPath != LeapIo.Path.NONE)
+                        LeapSignals.freshTurnLines(lines, sampledAt, turnSeenAt) else emptyList()
+                    if (turnEvidence.isNotEmpty()) {
+                        turnSeenAt = turnEvidence.last().first
+                        val (lamps, _) = LeapSignals.merge(
+                            LeapState(turnLeft = turnLeft, turnRight = turnRight), turnEvidence.map { it.second }, sampledAt,
+                        )
+                        val previous = Camera360Policy.turnActive(turnLeft, turnRight)
+                        val current = Camera360Policy.turnActive(lamps.turnLeft, lamps.turnRight)
+                        turnLeft = lamps.turnLeft
+                        turnRight = lamps.turnRight
+                        if (turnBaseline && previous != current && current != null) {
+                            Camera360Link.onTurnLogChanged(this, current)
+                        }
+                        // First eligible edge batch establishes the baseline; it cannot dispatch.
+                        turnBaseline = true
                     }
                 }
                 ticks++

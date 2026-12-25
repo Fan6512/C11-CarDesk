@@ -72,8 +72,13 @@ object LogFileChannel {
      * @param allowArchive 是否允许走 `bzcat` 读归档（只有连上 shell 才有意义）
      * @return 新增的日志文本；没有任何可读来源时返回 null
      */
+    fun readRecent(allowArchive: Boolean): String? = readBatch(allowArchive)?.text
+
+    /** Cold/backlogged/archive data can be used as evidence only, not as a live control edge. */
+    internal data class ReadBatch(val text: String, val liveContinuation: Boolean)
+
     @Synchronized
-    fun readRecent(allowArchive: Boolean): String? {
+    internal fun readBatch(allowArchive: Boolean): ReadBatch? {
         refreshListing()
         val live = liveFile
         if (live != null) {
@@ -97,9 +102,9 @@ object LogFileChannel {
         Logx.i(LogTags.VEHICLE, "零跑日志归档已读", "file" to arc.name, "chars" to out.length)
         // Yearless archive rows cannot prove the year. Preserve legacy parsing
         // but prevent an archive from acquiring a current-year observation.
-        return out.lineSequence().joinToString("\n") {
+        return ReadBatch(out.lineSequence().joinToString("\n") {
             if (it.trimStart().getOrNull(2) == '-') "[archive] $it" else it
-        }
+        }, liveContinuation = false)
     }
 
     /** 扫目录：选最新的实时文件与最新的归档。 */
@@ -140,10 +145,11 @@ object LogFileChannel {
     }
 
     /** 从上次偏移往后读；首次读只取尾部一段。返回新增文本（空串表示没有新内容）。 */
-    private fun readIncremental(file: File): String? {
+    private fun readIncremental(file: File): ReadBatch? {
         return try {
             RandomAccessFile(file, "r").use { raf ->
                 val len = raf.length()
+                val continuation = liveOffset > 0L && len >= liveOffset
                 if (liveOffset <= 0L) {
                     liveOffset = (len - FIRST_READ).coerceAtLeast(0L)
                 }
@@ -151,7 +157,7 @@ object LogFileChannel {
                 if (len < liveOffset) {
                     liveOffset = 0L
                 }
-                if (len <= liveOffset) return ""
+                if (len <= liveOffset) return ReadBatch("", continuation)
                 val start = liveOffset
                 val toRead = (len - start).coerceAtMost(READ_CHUNK.toLong()).toInt()
                 raf.seek(start)
@@ -161,17 +167,17 @@ object LogFileChannel {
                 }
                 val buf = ByteArray(toRead)
                 val n = raf.read(buf)
-                if (n <= 0) return ""
+                if (n <= 0) return ReadBatch("", continuation)
                 val end = (n - 1 downTo 0).firstOrNull { buf[it].toInt() == 10 }?.plus(1)
                 if (end == null) {
                     if (n == READ_CHUNK.toInt()) liveOffset = start + n
-                    return ""
+                    return ReadBatch("", false)
                 }
                 liveOffset = start + end
                 // 丢掉第一行（可能从半行开始），避免正则被截断的行误导
                 val text = String(buf, 0, end, Charsets.UTF_8)
                 val cut = if (partial) text.indexOf('\n').let { if (it >= 0) it + 1 else 0 } else 0
-                text.substring(cut)
+                ReadBatch(text.substring(cut), continuation && start + n >= len)
             }
         } catch (t: Throwable) {
             Logx.w(LogTags.VEHICLE, "读零跑日志文件异常", t, "file" to file.name)

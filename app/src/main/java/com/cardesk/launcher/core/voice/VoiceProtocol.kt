@@ -142,14 +142,15 @@ object VoiceProtocol {
         return firstText(root) ?: ""
     }
 
-    private fun firstText(node: Any): String? {
+    private fun firstText(node: Any, depth: Int = 0): String? {
+        if (depth > 16) return null
         if (node is JSONObject) {
             for (key in TEXT_KEYS) {
                 if (!node.has(key)) continue
                 val child: Any = node.opt(key) ?: continue
                 val found: String? = when (child) {
                     is String -> child.trim().ifEmpty { null }
-                    is JSONObject, is JSONArray -> firstText(child)
+                    is JSONObject, is JSONArray -> firstText(child, depth + 1)
                     else -> null
                 }
                 if (!found.isNullOrEmpty()) return found
@@ -160,7 +161,7 @@ object VoiceProtocol {
                 val value = node.opt(keys.next())
                 val found = when (value) {
                     is String -> value.trim().ifEmpty { null }
-                    is JSONObject, is JSONArray -> firstText(value)
+                    is JSONObject, is JSONArray -> firstText(value, depth + 1)
                     else -> null
                 }
                 if (!found.isNullOrEmpty()) return found
@@ -169,7 +170,7 @@ object VoiceProtocol {
         }
         if (node is JSONArray) {
             for (i in 0 until node.length()) {
-                val found = firstText(node.opt(i) ?: continue)
+                val found = firstText(node.opt(i) ?: continue, depth + 1)
                 if (!found.isNullOrEmpty()) return found
             }
             return null
@@ -193,7 +194,7 @@ object VoiceProtocol {
         if (raw.isEmpty()) return Command(Kind.NONE, raw = raw)
 
         // ① 退出导航（整句命中才算，避免「退出导航模式」被误判）
-        if (EXIT_WORDS.any { raw.contains(it) }) return Command(Kind.EXIT_NAV, raw = raw)
+        if (EXIT_WORDS.any { raw == it }) return Command(Kind.EXIT_NAV, raw = raw)
 
         // ② 切歌 / 暂停 / 继续：短句整句命中
         if (NEXT_WORDS.any { raw == it || raw.endsWith(it) }) return Command(Kind.NEXT, raw = raw)

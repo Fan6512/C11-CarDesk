@@ -15,6 +15,17 @@ import org.junit.Test
  * 以及「绝不能误动作」的情形（总开关关、挡位读不到、视角配成 -1）。
  */
 class Camera360PolicyTest {
+    @Test fun turnLampsCloseOnlyTheirOwnCameraAfterBothSidesGoDark() {
+        assertNull(Camera360Policy.turnActive(null, null))
+        assertEquals(true, Camera360Policy.turnActive(false, true))
+        assertEquals(false, Camera360Policy.turnActive(false, null))
+        assertTrue(Camera360Policy.canCloseTurnCamera(true, 'D', false, false))
+        assertFalse(Camera360Policy.canCloseTurnCamera(true, 'D', false, true))
+        assertFalse(Camera360Policy.canCloseTurnCamera(true, 'R', false, false))
+        assertFalse(Camera360Policy.canCloseTurnCamera(true, 'D', true, false))
+        assertFalse(Camera360Policy.canCloseTurnCamera(false, 'D', false, false))
+    }
+
 
     /** 默认：总开关开、在 D 挡、无雷达、所有视角不切。单条用例只覆盖自己关心的字段。 */
     private fun input(
