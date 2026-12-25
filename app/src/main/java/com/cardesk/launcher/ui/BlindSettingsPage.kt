@@ -16,6 +16,7 @@ import android.widget.TextView
 import com.cardesk.launcher.blind.BlindPreviewEdit
 import com.cardesk.launcher.blind.BlindDemoPlayback
 import com.cardesk.launcher.blind.BlindPreviewSettings as Config
+import com.cardesk.launcher.core.diagnostics.BlindFirmwareReader
 import com.cardesk.launcher.core.Palette
 import com.cardesk.launcher.core.Prefs
 import com.cardesk.launcher.core.Skin
@@ -359,7 +360,7 @@ internal class BlindSettingsPage(
     }) { body, session, rebuild ->
         val panel = panel()
         label(panel, "实际视频来源：未核实", 20f, pal.warn, true)
-        label(panel, "选择仅保存未来配置；自动识别为默认。仅支持 C11 两条候选协议，真实取流未接通。", gap = 6)
+        label(panel, "自动匹配：${BlindFirmwareReader.observe().label}；仅协议候选，未接通。手动选择仅为预览偏好。", gap = 6)
         choices(panel, "视频来源", Config.Source.values().map { it.label }, session.draft.source.ordinal) {
             session.modify { c -> c.copy(source = Config.Source.values()[it]) }; rebuild()
         }

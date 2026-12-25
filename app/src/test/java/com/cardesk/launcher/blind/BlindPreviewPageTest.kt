@@ -63,6 +63,8 @@ class BlindPreviewPageTest {
         assertEquals("", prefs.stringValue(BlindPreviewSettings.PREF_KEY, ""))
 
         tap(overlay, "视频来源与画质  ›")
+        assertNotNull(find(overlay, "自动匹配：待核实；仅协议候选，未接通。手动选择仅为预览偏好。"))
+        assertNotNull(find(overlay, "实际视频来源：未核实"))
         assertActionGaps(overlay)
         tap(overlay, "原车侧视推流")
         assertEquals("", prefs.stringValue(BlindPreviewSettings.PREF_KEY, ""))

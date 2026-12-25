@@ -28,7 +28,7 @@ internal object LocalCapabilities {
             PermissionCenter.localCapabilityStatus(app,PermId.OVERLAY),
             PermissionCenter.localCapabilityStatus(app,PermId.ACCESSIBILITY),
             // Public framework enumeration only, never open a camera or preserve its identifiers.
-            runCatching { (app.getSystemService(Context.CAMERA_SERVICE) as? CameraManager)?.cameraIdList?.size }.getOrNull())
+            runCatching { (app.getSystemService(Context.CAMERA_SERVICE) as? CameraManager)?.cameraIdList?.size }.getOrNull(), BlindFirmwareReader.observe())
         if (identity() != initial) return null // identity drift during collection: no snapshot
         return LocalCapabilitySnapshot.sanitize(raw)
     }

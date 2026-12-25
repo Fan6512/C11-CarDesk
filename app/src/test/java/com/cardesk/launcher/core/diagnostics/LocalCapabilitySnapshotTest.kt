@@ -23,6 +23,17 @@ class LocalCapabilitySnapshotTest {
     }
 
     @Test
+    fun `diagnostics export only firmware candidate label with source authorization unknown`() {
+        val observation = com.cardesk.launcher.blind.BlindSourcePlan.FirmwareObservation.RING_CANDIDATE
+        val s = LocalCapabilitySnapshot.sanitize(fixture.copy(blindFirmware = observation))
+        assertEquals(observation, s.blindFirmware)
+        assertTrue(s.summary().contains("补盲自动匹配: 环影读取候选（车型待核实）"))
+        assertTrue(s.summary().contains("原厂环影共享接口: 待核实"))
+        assertTrue(s.summary().contains("侧视推流共享接口: 待核实"))
+        assertFalse(s.summary().contains("qti/msmnile_gvmq/"))
+    }
+
+    @Test
     fun `malformed or suspicious build text never survives snapshot or clipboard summary`() {
         val invalid = fixture.copy(model="1HGBH41JXMN109186",device="192.168.0.1",product="TOKEN fake-secret",
             release="9\nsecret",sdk=0,build="qti/device:build/private",abis=listOf("arm64-v8a","untrusted-abi"),
@@ -73,11 +84,14 @@ class LocalCapabilitySnapshotTest {
             .first { it.isFile }.readText()
         val collector = source("com/cardesk/launcher/core/diagnostics/LocalCapabilities.kt")
         val page = source("com/cardesk/launcher/ui/LocalCapabilityPage.kt")
+        val reader = source("com/cardesk/launcher/core/diagnostics/BlindFirmwareReader.kt")
+        assertTrue(reader.contains("BlindSourcePlan.observeFirmware(Build.VERSION.SDK_INT, Build.FINGERPRINT,"))
         assertTrue(collector.contains("cameraIdList?.size")); assertTrue(page.contains("setPrimaryClip"))
         for (forbidden in listOf("Build.FINGERPRINT","Build.getSerial","Settings.Secure.ANDROID_ID","getDeviceId(",
             "openCamera(","requestPermissions(","tryPrivilegedSelfGrant(","grantViaShellBlocking(","ProcessBuilder(",
             "startActivity(","SystemProperties.get(","HttpURLConnection","URL(","BluetoothAdapter.getAddress(")) {
-            assertFalse("Unexpected diagnostic boundary: $forbidden",collector.contains(forbidden) || page.contains(forbidden))
+            assertFalse("Unexpected diagnostic boundary: $forbidden",collector.contains(forbidden) || page.contains(forbidden) ||
+                (forbidden != "Build.FINGERPRINT" && reader.contains(forbidden)))
         }
     }
 

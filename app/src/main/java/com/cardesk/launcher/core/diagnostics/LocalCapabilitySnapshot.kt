@@ -1,14 +1,18 @@
 package com.cardesk.launcher.core.diagnostics
 
+import com.cardesk.launcher.blind.BlindSourcePlan.FirmwareObservation
+
 /** A sanitized, observational snapshot only. No vehicle identity or OEM/source grant can be derived. */
 internal class LocalCapabilitySnapshot private constructor(
     val model: String?, val device: String?, val product: String?, val release: String?, val sdk: Int?,
     val build: String?, val abis: List<String>?, val systemUid: Boolean?, val platformSignature: Boolean?,
     val secureSettings: Boolean?, val overlay: Boolean?, val accessibility: Boolean?, val cameras: Int?,
+    val blindFirmware: FirmwareObservation,
 ) {
     data class Raw(val model: String?, val device: String?, val product: String?, val release: String?, val sdk: Int?,
         val build: String?, val abis: List<String>?, val systemUid: Boolean?, val platformSignature: Boolean?,
-        val secureSettings: Boolean?, val overlay: Boolean?, val accessibility: Boolean?, val cameras: Int?)
+        val secureSettings: Boolean?, val overlay: Boolean?, val accessibility: Boolean?, val cameras: Int?,
+        val blindFirmware: FirmwareObservation = FirmwareObservation.UNKNOWN)
 
     fun summary(): String = listOf(
         "本机能力与诊断（手动只读结果，非原厂授权）",
@@ -20,6 +24,7 @@ internal class LocalCapabilitySnapshot private constructor(
         "平台签名: ${state(platformSignature,"匹配","不匹配")}",
         "写安全设置: ${state(secureSettings)}", "悬浮窗: ${state(overlay)}", "无障碍: ${state(accessibility)}",
         "公开相机枚举数量: ${cameras?.toString() ?: UNKNOWN}（仅存在性，不代表共享授权）",
+        "补盲自动匹配: ${blindFirmware.label}（仅固件候选）",
         "原厂环影共享接口: $UNKNOWN", "侧视推流共享接口: $UNKNOWN",
         "本机只读结果不代表地图、仪表或真实补盲已接通"
     ).joinToString("\n")
@@ -51,7 +56,7 @@ internal class LocalCapabilitySnapshot private constructor(
             raw.release?.takeIf { it.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){0,2}")) },raw.sdk?.takeIf { it in 1..100 },
             token(raw.build,true),raw.abis?.takeIf { it.size in 1..6 && it.all(allowAbis::contains) }?.distinct()?.let { java.util.Collections.unmodifiableList(it) },
             raw.systemUid,raw.platformSignature,raw.secureSettings?.takeIf { it },raw.overlay,raw.accessibility,
-            raw.cameras?.takeIf { it in 0..64 },
+            raw.cameras?.takeIf { it in 0..64 }, raw.blindFirmware,
         )
     }
 }

@@ -112,6 +112,36 @@ class BlindSourcePlanTest {
     }
 
     @Test
+    fun `public build observation distinguishes both original C11 route candidates without confirming identity`() {
+        val arm = listOf("arm64-v8a")
+        val ring = BlindSourcePlan.observeFirmware(28, fp955, "05190955", arm)
+        val sides = BlindSourcePlan.observeFirmware(28, fpOther, "05191111", arm)
+        assertEquals(BlindSourcePlan.FirmwareObservation.RING_CANDIDATE, ring)
+        assertEquals(BlindSourcePlan.FirmwareObservation.SIDES_CANDIDATE, sides)
+        assertTrue(ring.label.contains("车型待核实")); assertTrue(sides.label.contains("车型待核实"))
+        assertFalse(BlindSourcePlan.resolve(BlindSourcePlan.DeviceInfo(28, fp955, arm)).matched)
+        assertFalse(BlindSourcePlan.resolve(BlindSourcePlan.DeviceInfo(28, fpOther, arm)).matched)
+        assertFalse(BlindSourcePlan.resolve(c11(fp955)).ready)
+        assertFalse(BlindSourcePlan.resolve(c11(fpOther)).ready)
+    }
+
+    @Test
+    fun `public observation rejects incomplete conflicting and other architecture builds`() {
+        val arm = listOf("arm64-v8a")
+        val unknown = BlindSourcePlan.FirmwareObservation.UNKNOWN
+        for (fp in listOf(null, "", fp955NoBuildId, fpC23, fp955 + "\n", "x".repeat(257))) {
+            assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp, "05190955", arm))
+        }
+        assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fpC23, "05190839", arm))
+        for (incremental in listOf(null, "", "unknown", "05191111")) {
+            assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp955, incremental, arm))
+        }
+        assertEquals(unknown, BlindSourcePlan.observeFirmware(30, fp955, "05190955", arm))
+        assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp955, "05190955", listOf("x86_64")))
+        assertEquals(unknown, BlindSourcePlan.observeFirmware(28, fp955, "05190955", null))
+    }
+
+    @Test
     fun `port camera and side mappings match captured behaviour`() {
         assertEquals(2, BlindSourcePlan.cameraForPort(8080))
         assertEquals(0, BlindSourcePlan.cameraForPort(8081))

@@ -119,6 +119,24 @@ object BlindSourcePlan {
     fun buildSegment(fingerprint: String): String? =
         fingerprintPattern.matchEntire(fingerprint)?.groupValues?.get(1)
 
+    /** Public firmware observation: candidate only, never a confirmed vehicle or ready source. */
+    enum class FirmwareObservation(val label: String) {
+        RING_CANDIDATE("环影读取候选（车型待核实）"),
+        SIDES_CANDIDATE("侧视推流候选（车型待核实）"),
+        UNKNOWN("待核实"),
+    }
+
+    /** Match the original APK's legacy split, with stricter complete build agreement. Raw identity
+     * is transient, not exported, and does not set DeviceInfo.confirmedC11 or permit source access. */
+    fun observeFirmware(sdkInt: Int, fingerprint: String?, incremental: String?, abis: List<String>?): FirmwareObservation {
+        if (sdkInt != 28 || abis?.contains("arm64-v8a") != true || fingerprint == null || fingerprint.length > 256) {
+            return FirmwareObservation.UNKNOWN
+        }
+        val build = buildSegment(fingerprint) ?: return FirmwareObservation.UNKNOWN
+        if (incremental != build || build == EXCLUDED_C23_BUILD) return FirmwareObservation.UNKNOWN
+        return if (build == C11_RING_BUILD) FirmwareObservation.RING_CANDIDATE else FirmwareObservation.SIDES_CANDIDATE
+    }
+
     /** 是否为允许环影只读缓冲的 `05190955` 构建。 */
     fun isRingFirmware(device: DeviceInfo): Boolean =
         isLegacyCandidate(device) && buildSegment(device.fingerprint) == C11_RING_BUILD

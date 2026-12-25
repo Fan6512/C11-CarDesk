@@ -141,7 +141,7 @@ internal class LocalCapabilityPage(
         half(pair,profile,height=-1); half(pair,identity,12,height=-1); add(root,pair,12)
         val capabilities = card()
         label(capabilities,"功能能力与原厂接口",23f,pal.text,true)
-        label(capabilities,"存在性不代表已经授权",15f,pal.textDim,gap=4)
+        label(capabilities,"补盲自动匹配：${shown(s?.blindFirmware?.label)} · 不代表已授权",15f,pal.textDim,gap=4)
         fun tile(name: String,value: String,warn: Boolean): LinearLayout = card(true).apply {
             val row = row()
             half(row,text(name,16f,pal.text,true),weight=1.6f)
