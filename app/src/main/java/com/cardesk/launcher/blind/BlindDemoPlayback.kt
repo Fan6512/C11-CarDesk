@@ -81,12 +81,16 @@ internal object BlindDemoPlayback {
             BlindAvcOutputGeometry.matches(width,height,image.width,image.height,rect.left,rect.right-1,rect.top,rect.bottom-1))
         val planes = image.planes
         val buffers = planes.map { it.buffer.duplicate() }
-        check(planes.all { it.rowStride > 0 && it.pixelStride > 0 })
+        val layouts = planes.mapIndexed { i,p ->
+            val planeWidth = if (i == 0) image.width else BlindDemoPlaneLayout.halfCeiling(image.width)
+            val planeHeight = if (i == 0) image.height else BlindDemoPlaneLayout.halfCeiling(image.height)
+            val buffer = buffers[i]
+            requireNotNull(BlindDemoPlaneLayout.verified(planeWidth,planeHeight,p.rowStride,p.pixelStride,
+                buffer.position(),buffer.limit()))
+        }
         fun channel(plane: Int, x: Int, y: Int): Int {
-            val buffer = buffers[plane]; val p = planes[plane]
-            val at = buffer.position().toLong()+y.toLong()*p.rowStride+x.toLong()*p.pixelStride
-            check(at in buffer.position().toLong() until buffer.limit().toLong())
-            return buffer.get(at.toInt()).toInt() and 255
+            val at = requireNotNull(layouts[plane].address(x,y))
+            return buffers[plane].get(at).toInt() and 255
         }
         val map = BlindDemoProjection.mapping(settings.window,settings.corrected)
         val out = IntArray(map.size)
