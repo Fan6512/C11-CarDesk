@@ -7538,6 +7538,12 @@ class SettingsOverlay(
             LinearLayout.LayoutParams(-1, -2).also { it.topMargin = sc(6) },
         )
 
+        section("360 环影")
+        switchRow("转向灯联动环影", prefs.camera360TurnLogEnabled) {
+            prefs.camera360TurnLogEnabled = it
+        }
+        note("D 挡转向灯亮时打开环影，灯灭后延时关闭。信号来自零跑车机日志。")
+
         section("下发通道")
         val io = com.cardesk.launcher.vehicle.leap.LeapIo.statusLine()
         kvRow(

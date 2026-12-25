@@ -52,6 +52,9 @@ object Camera360Link {
     /** 网关补绑周期：车机服务晚到 / 重连时靠它把监听补上。 */
     private const val GATEWAY_RECHECK_MS = 3_000L
 
+    // The log is polled every ~1.5s. Hold through one dark phase of a flash.
+    private const val TURN_CLOSE_DELAY_MS = 2_500L
+
     /** 雷达开关的通用偏好键（`Prefs` 里没有专门的字段，用通用 API 读写）。 */
     private const val KEY_RADAR_OPEN = "camera360_radar_open"
 
@@ -79,6 +82,54 @@ object Camera360Link {
     /** 上一次真正写车的动作签名与时间（动作防抖用）。 */
     private var lastWriteSignature: String? = null
     private var lastWriteAt = 0L
+
+    private var turnCameraVersion: Long? = null
+    private var turnLampActive = false
+    private var turnSource: VehicleGateway? = null
+    private val closeTurnCamera = Runnable {
+        val ctx = appContext ?: return@Runnable
+        if (!started || prefs?.camera360TurnLogEnabled != true ||
+            turnSource !== runCatching { VehicleController.gateway }.getOrNull()) return@Runnable
+        val ownsCamera = VehicleController.is360On &&
+            turnCameraVersion == VehicleController.camera360WriteVersion()
+        if (Camera360Policy.canCloseTurnCamera(ownsCamera, GearSource.current(ctx), radarActive, turnLampActive)) {
+            VehicleController.set360(false)
+        }
+        turnCameraVersion = null
+    }
+
+    internal fun onTurnLogSourceChanged(source: VehicleGateway) {
+        main.post {
+            if (turnSource !== source) return@post
+            main.removeCallbacks(closeTurnCamera)
+            turnLampActive = false
+        }
+    }
+
+    internal fun onTurnLogChanged(source: VehicleGateway, active: Boolean) {
+        main.post {
+            val p = prefs ?: return@post
+            val ctx = appContext ?: return@post
+            if (!started || source !== runCatching { VehicleController.gateway }.getOrNull()) return@post
+            if (turnSource !== source) {
+                turnCameraVersion = null
+                turnSource = source
+            }
+            turnLampActive = active
+            main.removeCallbacks(closeTurnCamera)
+            if (!p.camera360TurnLogEnabled) return@post
+            if (active) {
+                if (GearSource.current(ctx) != 'D' ||
+                    VehicleController.is360On || radarActive) return@post
+                if (VehicleController.set360(true)) {
+                    turnCameraVersion = VehicleController.camera360WriteVersion()
+                    scheduleView(p.camera360LampView, p.camera360DelayMs)
+                }
+            } else if (turnCameraVersion != null) {
+                main.postDelayed(closeTurnCamera, TURN_CLOSE_DELAY_MS)
+            }
+        }
+    }
 
     /**
      * 车控网关的值变化监听：
@@ -145,6 +196,10 @@ object Camera360Link {
         if (!started) return
         started = false
         main.removeCallbacks(gatewayRecheck)
+        main.removeCallbacks(closeTurnCamera)
+        turnCameraVersion = null
+        turnLampActive = false
+        turnSource = null
         boundGateway?.let { gw -> runCatching { gw.unregisterListener(gatewayListener) } }
         boundGateway = null
         GearSource.stop()

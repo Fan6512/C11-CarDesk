@@ -851,6 +851,9 @@ object VehicleController {
 
     // ------------------------------------------------------------ 360
 
+    private val camera360Writes = java.util.concurrent.atomic.AtomicLong()
+    internal fun camera360WriteVersion(): Long = camera360Writes.get()
+
     fun set360(on: Boolean): Boolean {
         if (!initialized) {
             Logx.w(LogTags.CAM360, "360 操作被忽略（车控未初始化）", "on" to on)
@@ -871,6 +874,7 @@ object VehicleController {
             )
         } else {
             // 第218轮：写成功了就把状态记住 —— 按键增强要「切换」360，得知道当前值。
+            camera360Writes.incrementAndGet()
             is360On = on
             Logx.event(
                 LogTags.CAM360,

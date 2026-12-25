@@ -33,6 +33,18 @@ package com.cardesk.launcher.core
  */
 object Camera360Policy {
 
+    // A firmware may emit only the side that changed. Retain the other side's
+    // last observation and wait for an explicit off before closing.
+    internal fun turnActive(left: Boolean?, right: Boolean?): Boolean? = when {
+        left == true || right == true -> true
+        left == false || right == false -> false
+        else -> null
+    }
+
+    internal fun canCloseTurnCamera(
+        ownsCamera: Boolean, gear: Char?, radarActive: Boolean, lampActive: Boolean,
+    ): Boolean = ownsCamera && gear == 'D' && !radarActive && !lampActive
+
     /**
      * 一次联动决策的全部输入。
      *
