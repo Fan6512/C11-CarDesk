@@ -95,7 +95,11 @@ object LogFileChannel {
         if (out.isNullOrBlank()) return null
         lastDataAt = now
         Logx.i(LogTags.VEHICLE, "零跑日志归档已读", "file" to arc.name, "chars" to out.length)
-        return out
+        // Yearless archive rows cannot prove the year. Preserve legacy parsing
+        // but prevent an archive from acquiring a current-year observation.
+        return out.lineSequence().joinToString("\n") {
+            if (it.trimStart().getOrNull(2) == '-') "[archive] $it" else it
+        }
     }
 
     /** 扫目录：选最新的实时文件与最新的归档。 */
@@ -151,13 +155,22 @@ object LogFileChannel {
                 val start = liveOffset
                 val toRead = (len - start).coerceAtMost(READ_CHUNK.toLong()).toInt()
                 raf.seek(start)
+                val partial = start > 0 && run {
+                    raf.seek(start - 1)
+                    raf.read() != 10
+                }
                 val buf = ByteArray(toRead)
                 val n = raf.read(buf)
                 if (n <= 0) return ""
-                liveOffset = start + n
+                val end = (n - 1 downTo 0).firstOrNull { buf[it].toInt() == 10 }?.plus(1)
+                if (end == null) {
+                    if (n == READ_CHUNK.toInt()) liveOffset = start + n
+                    return ""
+                }
+                liveOffset = start + end
                 // 丢掉第一行（可能从半行开始），避免正则被截断的行误导
-                val text = String(buf, 0, n, Charsets.UTF_8)
-                val cut = if (start > 0) text.indexOf('\n').let { if (it >= 0) it + 1 else 0 } else 0
+                val text = String(buf, 0, end, Charsets.UTF_8)
+                val cut = if (partial) text.indexOf('\n').let { if (it >= 0) it + 1 else 0 } else 0
                 text.substring(cut)
             }
         } catch (t: Throwable) {

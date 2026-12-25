@@ -378,7 +378,8 @@ object LeapIo {
         // ② /sdcard/leap_logcat：车机日志服务落的文件，**不需要 READ_LOGS**，
         //    只要存储权限 —— 车友那份 App 就是靠它读车辆信息的。
         val fromFile = LogFileChannel.readRecent(logcatBlocked)
-        if (fromFile != null) {
+        if (fromFile != null && (!LeapLink.connected() ||
+                LeapSignals.hasFreshSignal(fromFile, System.currentTimeMillis()))) {
             logPath = Path.FILE
             return fromFile
         }
@@ -395,6 +396,10 @@ object LeapIo {
             "logcat -d -b all -v epoch -t ${LeapSpec.LOG_TAIL} -s ${LeapSpec.LOG_TAGS}",
             8_000,
         )
+        if (fromFile != null) {
+            logPath = if (out.isBlank()) Path.FILE else Path.ADB
+            return if (out.isBlank()) fromFile else fromFile + "\n" + out
+        }
         logPath = if (out.isBlank()) Path.NONE else Path.ADB
         return out
     }

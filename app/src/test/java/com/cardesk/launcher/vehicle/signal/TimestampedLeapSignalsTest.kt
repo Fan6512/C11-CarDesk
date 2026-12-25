@@ -6,6 +6,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TimestampedLeapSignalsTest {
+    @Test fun threadTimeRequiresRecentUnambiguousLocalTime() {
+        val utc = java.time.ZoneOffset.UTC
+        val now = java.time.Instant.parse("2025-01-01T00:00:01Z").toEpochMilli()
+        assertEquals(now - 1500L, LeapSignals.observedAt("12-31 23:59:59.500 1 2 D tag", now, utc))
+        assertNull(LeapSignals.observedAt("01-01 00:00:02.000 D tag", now, utc))
+        assertNull(LeapSignals.observedAt("12-31 23:00:00.000 D tag", now, utc))
+        assertNull(LeapSignals.observedAt("[archive] 12-31 23:59:59.500 D tag", now, utc))
+        assertFalse(LeapSignals.hasFreshSignal("D/tag: eventId: 3160 value: 70", now))
+        assertFalse(LeapSignals.hasFreshSignal("1735689600.000 D/tag: no signal", now))
+        assertTrue(LeapSignals.hasFreshSignal("1735689600.000 D/tag: eventId: 3160 value: 70", now))
+    }
+
+    @Test fun logoutInvalidatesCloudBeforeNextPollAndPreservesLocal() {
+        var active = true
+        val old = java.util.function.BooleanSupplier { active }
+        val e = SignalFusionEngine()
+        assertTrue(e.bindCloud(old))
+        e.offer(SignalKey.SOC_PERCENT, 81, SignalOrigin.CLOUD, 1000)
+        e.offer(SignalKey.GEAR, "P", SignalOrigin.LOCAL_LOG, 1000)
+        active = false
+        assertNull(e.resolve(SignalKey.SOC_PERCENT, 1001))
+        assertEquals("P", e.resolve(SignalKey.GEAR, 1001)?.value)
+        assertTrue(e.bindCloud { true })
+        assertFalse(e.bindCloud(old))
+        assertNull(e.resolve(SignalKey.SOC_PERCENT, 1002))
+        assertNull(e.resolve(SignalKey.GEAR, 17000))
+        assertEquals("P", e.lastLocalDisplay(SignalKey.GEAR, 17000))
+        assertNull(e.lastLocalDisplay(SignalKey.GEAR, 302000))
+    }
+
     @Test
     fun `timestamped observations do not restamp siblings or replayed logs`() {
         val base = 1_700_000_000_000L

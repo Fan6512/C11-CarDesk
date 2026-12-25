@@ -152,8 +152,8 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
                     nowMs - lastUdsAt >= UDS_INTERVAL_MS) {
                     lastUdsAt = System.currentTimeMillis()
                     val soc = UdsBms.soc()
-                    if (soc != null) {
-                        val v = soc.toInt().coerceIn(0, 100)
+                    if (soc != null && soc.toDouble() in 0.0..100.0) {
+                        val v = soc.toInt()
                         // 存进独立的 socUds：不占 logcat 那一格，避免把 SOC 冻在 UDS 的旧值上
                         state = state.copy(socUds = v, udsObservedAt = System.currentTimeMillis())
                         pushChanges(state)

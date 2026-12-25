@@ -60,7 +60,6 @@ jobs:
 
       - name: Run broad unit tests
         if: ${{ inputs.run_broad_tests }}
-        continue-on-error: true
         run: |
           ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest
 

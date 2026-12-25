@@ -270,7 +270,32 @@ object LeapSignals {
 
     private val EPOCH = Regex("""^\s*(\d{10})\.(\d{3,6})\s""")
     private val ISO_TIME = Regex("""^\s*(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\.\d{3}(?:Z|[+-]\d{2}:\d{2}))\s""")
-    private fun observedAt(line: String, now: Long): Long? {
+    internal fun hasFreshSignal(text: String, now: Long): Boolean =
+        text.lineSequence().any { line ->
+            val stamp = observedAt(line, now) ?: return@any false
+            now - stamp <= 60_000L && merge(LeapState(), listOf(line), now).first.let { state ->
+                state.observations.keys.any { state.freshObservation(it, now) != null }
+            }
+        }
+
+    private val THREAD_TIME = Regex("""^\s*(\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s""")
+    private val LOCAL_FORMAT = java.time.format.DateTimeFormatter
+        .ofPattern("uuuu-MM-dd HH:mm:ss.SSS", java.util.Locale.ROOT)
+        .withResolverStyle(java.time.format.ResolverStyle.STRICT)
+
+    internal fun observedAt(line: String, now: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): Long? {
+        val local = THREAD_TIME.find(line)?.groupValues?.get(1)
+        if (local != null) {
+            val year = java.time.Instant.ofEpochMilli(now).atZone(zone).year
+            for (candidate in year downTo year - 1) {
+                val date = runCatching { java.time.LocalDateTime.parse("$candidate-$local", LOCAL_FORMAT) }
+                    .getOrNull() ?: continue
+                val offset = zone.rules.getValidOffsets(date).singleOrNull() ?: continue
+                val stamp = date.toInstant(offset).toEpochMilli()
+                if (stamp > 0 && now - stamp in 0L..300_000L) return stamp
+            }
+            return null
+        }
         val explicit = ISO_TIME.find(line)?.groupValues?.get(1)
         if (explicit != null) {
             return runCatching { java.time.OffsetDateTime.parse(explicit.replace(' ', 'T')).toInstant().toEpochMilli() }

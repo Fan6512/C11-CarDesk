@@ -54,6 +54,30 @@ class SignalFusionEngine(
 ) {
     private val entries = HashMap<SignalKey, MutableMap<SignalOrigin, SignalValue<Any>>>()
 
+    // Only lock-free predicates here: never enter the session monitor from the engine.
+    private var cloudLease: java.util.function.BooleanSupplier? = null
+
+    @Synchronized
+    internal fun bindCloud(lease: java.util.function.BooleanSupplier): Boolean {
+        if (!lease.asBoolean) return false
+        expireCloud()
+        cloudLease = lease
+        return true
+    }
+
+    private fun expireCloud() {
+        if (cloudLease?.asBoolean == false) clearSource(SignalOrigin.CLOUD)
+    }
+
+    /** Display only. Never used by resolve(), automation or powertrain detection. */
+    @Synchronized
+    internal fun lastLocalDisplay(key: SignalKey, now: Long): Any? {
+        if (key !in setOf(SignalKey.GEAR, SignalKey.SOC_PERCENT, SignalKey.AVG_OIL_L100)) return null
+        return entries[key]?.values?.filter { it.source.isLocal &&
+            now - it.timestampMs in (key.staleMs + 1)..300_000L
+        }?.maxByOrNull { it.timestampMs }?.value
+    }
+
     /** 写入一条观测值。返回是否被接受（非法值或同来源更旧的值返回 false）。 */
     @Synchronized
     fun <T> offer(key: SignalKey, value: T?, source: SignalOrigin, timestampMs: Long): Boolean {
@@ -70,6 +94,7 @@ class SignalFusionEngine(
     /** 仲裁某字段在 [nowMs] 时刻应输出的值。 */
     @Synchronized
     fun resolve(key: SignalKey, nowMs: Long): SignalValue<Any>? {
+        expireCloud()
         val map = entries[key] ?: return null
         val freshLocal = map.values.filter {
             it.source.isLocal &&
@@ -110,6 +135,7 @@ class SignalFusionEngine(
 
     @Synchronized
     fun clearSource(source: SignalOrigin) {
+        if (source == SignalOrigin.CLOUD) cloudLease = null
         for (m in entries.values) m.remove(source)
     }
 

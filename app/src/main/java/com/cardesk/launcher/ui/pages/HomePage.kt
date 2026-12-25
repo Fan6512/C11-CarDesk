@@ -254,7 +254,19 @@ class HomePage(context: Context, private val pal: Palette) : FrameLayout(context
         subtitle.text = "欢迎回来 · $source"
 
         val gear = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.gear()
-        gearChip.bind(gear?.let { "$it 挡" } ?: "--", gear == "P")
+        val hub = com.cardesk.launcher.vehicle.signal.VehicleSignalHub
+        val now = System.currentTimeMillis()
+        val oldGear = if (gear == null) hub.engine.lastLocalDisplay(
+            com.cardesk.launcher.vehicle.signal.SignalKey.GEAR, now) else null
+        gearChip.bind(gear?.let { "$it 挡" } ?: oldGear?.let { "上次 $it" } ?: "--", gear == "P")
+        val history = listOf(
+            com.cardesk.launcher.vehicle.signal.SignalKey.SOC_PERCENT to "%",
+            com.cardesk.launcher.vehicle.signal.SignalKey.AVG_OIL_L100 to " L/100km",
+        ).mapNotNull { (key, unit) ->
+            if (hub.engine.resolve(key, now) != null) null
+            else hub.engine.lastLocalDisplay(key, now)?.let { "$it$unit" }
+        }
+        if (history.isNotEmpty()) subtitle.text = "上次记录 · " + history.joinToString(" · ")
         setValue(rangeValue, com.cardesk.launcher.vehicle.signal.VehicleSignalHub.rangeEvKm()?.toString() ?: "--")
         ambientValue.text = fmtTemp(info.ambientTemp)
         val speedText = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.speedKmh()?.let { "$it km/h" } ?: "--"

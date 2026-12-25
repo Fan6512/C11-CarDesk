@@ -152,20 +152,25 @@ object PowertrainService {
                 }
                 val localDecision = PowertrainDetector.decideLocal(acc.build(), System.currentTimeMillis(), PowertrainSource.LOCAL_AUTO)
                 // 本地判出 BEV 时，用云端原始 signalMap 交叉校验，防静止增程车无低频燃油事件被误判纯电。
-                val rawCloud = runCatching {
-                    val age = System.currentTimeMillis() - EnergyCloud.rawSignalMapAtMs()
-                    if (EnergyCloud.isLoggedIn() && age in 0L..300_000L) EnergyCloud.rawSignalMap() else null
-                }.getOrNull()
-                val decision = PowertrainDetector.crossCheckBevWithCloud(localDecision, rawCloud)
-                lastLocalDecisionReason = decision.reason + "（" + decision.evidenceSummary + "）"
-                val effective = applyDecision(st, decision, userInitiated, expectedRevision)
-                Logx.i(
-                    LogTags.VEHICLE, "本地动力类型窗口判型完成",
-                    "type" to decision.type.name, "score" to decision.score,
-                    "appliedType" to effective.type.name, "source" to effective.source.storageId,
-                    "summary" to decision.evidenceSummary,
-                )
-                if (onFinished != null) main.post { onFinished(decision, current(app)) }
+                synchronized(com.cardesk.launcher.energy.LmSession::class.java) {
+                    val lease = VehicleSignalHub.cloudLease(EnergyCloud.last())
+                    val rawCloud = runCatching {
+                        val age = System.currentTimeMillis() - EnergyCloud.rawSignalMapAtMs()
+                        if (lease.asBoolean && EnergyCloud.isLoggedIn() && age in 0L..300_000L) EnergyCloud.rawSignalMap() else null
+                    }.getOrNull()
+                    val decision = PowertrainDetector.crossCheckBevWithCloud(localDecision, rawCloud)
+                    lastLocalDecisionReason = decision.reason + "（" + decision.evidenceSummary + "）"
+                    val effective = applyDecision(st, decision, userInitiated, expectedRevision)
+                    Logx.i(
+                        LogTags.VEHICLE, "本地动力类型窗口判型完成",
+                        "type" to decision.type.name, "score" to decision.score,
+                        "appliedType" to effective.type.name, "source" to effective.source.storageId,
+                        "summary" to decision.evidenceSummary,
+                    )
+                    if (onFinished != null) main.post {
+                        onFinished(if (rawCloud == null || lease.asBoolean) decision else localDecision, current(app))
+                    }
+                }
             } catch (t: Throwable) {
                 Logx.w(LogTags.VEHICLE, "本地动力类型采集异常", t)
                 lastLocalDecisionReason = "采集异常: ${t.message}"
@@ -196,6 +201,7 @@ object PowertrainService {
             return
         }
         val expectedRevision = st.revision()
+        val lease = VehicleSignalHub.cloudLease(EnergyCloud.last())
         Thread({
             try {
                 if (!runCatching { EnergyCloud.isLoggedIn() }.getOrDefault(false)) {
@@ -206,18 +212,24 @@ object PowertrainService {
                 }
                 val raw = EnergyCloud.queryRawSignalMapForDetect()
                 val d = PowertrainDetector.decideFromCloudRaw(raw, System.currentTimeMillis())
-                lastCloudDecisionReason = if (d.evidenceSummary.isNotEmpty()) {
-                    d.reason + "（" + d.evidenceSummary + "）"
-                } else {
-                    d.reason
+                synchronized(com.cardesk.launcher.energy.LmSession::class.java) {
+                    if (!lease.asBoolean || !EnergyCloud.isLoggedIn()) return@Thread
+                    lastCloudDecisionReason = if (d.evidenceSummary.isNotEmpty()) {
+                        d.reason + "（" + d.evidenceSummary + "）"
+                    } else {
+                        d.reason
+                    }
+                    applyDecision(st, d, true, expectedRevision)
+                    Logx.i(LogTags.VEHICLE, "云端辅助动力类型判型", "type" to d.type.name, "reason" to d.reason, "summary" to d.evidenceSummary)
+                    onResult?.let { cb -> main.post { if (lease.asBoolean) cb(d, current(app)) } }
                 }
-                applyDecision(st, d, true, expectedRevision)
-                Logx.i(LogTags.VEHICLE, "云端辅助动力类型判型", "type" to d.type.name, "reason" to d.reason, "summary" to d.evidenceSummary)
-                onResult?.let { cb -> main.post { cb(d, current(app)) } }
             } catch (t: Throwable) {
+                if (!lease.asBoolean) return@Thread
                 val d = PowertrainDecision(PowertrainType.UNKNOWN, PowertrainSource.CLOUD_AUTO, 0, System.currentTimeMillis(), "", "云端请求失败：${t.message}")
-                lastCloudDecisionReason = d.reason
-                onResult?.let { cb -> main.post { cb(d, current(app)) } }
+                synchronized(com.cardesk.launcher.energy.LmSession::class.java) {
+                    if (lease.asBoolean) lastCloudDecisionReason = d.reason
+                }
+                onResult?.let { cb -> main.post { if (lease.asBoolean) cb(d, current(app)) } }
             } finally {
                 cloudSampling.set(false)
             }
@@ -286,7 +298,9 @@ object PowertrainService {
             avgOilL100 = (local(SignalKey.AVG_OIL_L100) as? Number)?.toFloat(),
             powerMode = powerMode,
             forceCharge = forceCharge,
-            socPercent = (local(SignalKey.SOC_PERCENT) as? Number)?.toInt(),
+            socPercent = (local(SignalKey.SOC_PERCENT) as? Number)?.toInt()
+                ?: ls?.socUds?.takeIf { it in 0..100 && ls.udsObservedAt in 1L..now &&
+                    now - ls.udsObservedAt <= SignalKey.SOC_PERCENT.staleMs },
             rangeEvKm = (local(SignalKey.RANGE_EV_KM) as? Number)?.toInt(),
             observedKeys = buildList {
                 local(SignalKey.GEAR)?.let { add("gear") }

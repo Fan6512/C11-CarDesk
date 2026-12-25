@@ -142,11 +142,19 @@ object VehicleSignalHub {
     }
 
     /** 把 `EnergyCloud` 最新结果按「本地优先」写入融合引擎（纯内存操作，主线程也可调）。 */
-    @Synchronized
     fun sampleCloudOnce() {
-        val now = System.currentTimeMillis()
+        synchronized(com.cardesk.launcher.energy.LmSession::class.java) {
+            sampleCurrentCloud()
+        }
+    }
+
+    private fun sampleCurrentCloud() {
         val cloud = runCatching { EnergyCloud.last() }.getOrNull() ?: return
-        if (!cloud.loggedIn) return
+        if (!cloud.loggedIn || !EnergyCloud.isLoggedIn()) {
+            engine.clearSource(SignalOrigin.CLOUD)
+            return
+        }
+        if (!engine.bindCloud(cloudLease(cloud))) return
 
         val raw = runCatching { EnergyCloud.rawSignalMap() }.getOrDefault(emptyMap())
         val rawTs = EnergyCloud.rawSignalMapAtMs()
@@ -198,6 +206,12 @@ object VehicleSignalHub {
     }
 
     // ------------------------------------------------------------------ 查询接口（纯内存，主线程可用）
+
+    // Batch C provides a lock-free BooleanSupplier. On the older base invalidate
+    // conservatively on snapshot replacement. Full logout isolation requires C.
+    internal fun cloudLease(snapshot: Any): java.util.function.BooleanSupplier =
+        snapshot as? java.util.function.BooleanSupplier
+            ?: java.util.function.BooleanSupplier { EnergyCloud.last() === snapshot }
 
     fun currentLeapState(): LeapState? = lastLeapState
 
