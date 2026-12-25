@@ -3,7 +3,6 @@ package com.cardesk.launcher.blind
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageInfo
 import android.os.Build
 import com.cardesk.launcher.core.update.AppUpdate
 import java.io.File
@@ -57,12 +56,14 @@ object BlindAssistant {
     /** 读取乐盯补盲助手的安装状态；未安装或查询失败都按「未安装」处理。 */
     @Suppress("DEPRECATION")
     fun status(context: Context): Status {
-        val info: PackageInfo? = runCatching {
+        val info = runCatching {
             context.packageManager.getPackageInfo(PACKAGE, 0)
         }.getOrNull() ?: return Status(false, "", 0L)
-        val code = runCatching {
-            if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-        }.getOrDefault(0L)
+        val code = if (Build.VERSION.SDK_INT >= 28) {
+            info.longVersionCode
+        } else {
+            info.versionCode.toLong()
+        }
         return Status(true, info.versionName.orEmpty(), code)
     }
 
