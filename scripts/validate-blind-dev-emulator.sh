@@ -72,9 +72,46 @@ grep -Fq "package: name='$pkg.test' " "$report/test-package.txt"
 if grep -q 'android:sharedUserId' "$RUNNER_TEMP/c11-dev-manifest.txt"; then exit 1; fi
 "$apksigner" verify --verbose --print-certs "$apk" | tee "$report/debug-signature.txt"
 "$apksigner" verify --verbose --print-certs "$testapk" | tee "$report/test-signature.txt"
-grep -q 'Signer #1 certificate DN: CN=Android Debug, O=Android, C=US' "$report/debug-signature.txt"
-grep -q 'Number of signers: 1' "$report/debug-signature.txt"
 sha256sum "$apk" "$testapk" | tee "$report/apk-sha256.txt"
+# apksigner can report the same exact X.500 DN in a different RDN order. Require both
+# independently verified APKs to have exactly the expected debug RDNs, one signer, v2,
+# and the same full certificate SHA-256 (not merely a similar CN).
+python3 - "$report/debug-signature.txt" "$report/test-signature.txt" <<'PY_SIGNATURE' | tee "$report/debug-signature-scope.txt"
+import pathlib,re,sys
+
+def checked_certificate(contents):
+    def one(prefix):
+        values=[line[len(prefix):].strip() for line in contents.splitlines() if line.startswith(prefix)]
+        if len(values)!=1:
+            raise ValueError(f'Expected exactly one {prefix}')
+        return values[0]
+    if contents.splitlines().count('Verifies')!=1 or one('Number of signers: ')!='1':
+        raise ValueError('Expected one verified signer')
+    if one('Verified using v2 scheme (APK Signature Scheme v2): ')!='true':
+        raise ValueError('Expected verified APK v2 signature')
+    dn=one('Signer #1 certificate DN: ')
+    expected={'C=US','O=Android','CN=Android Debug'}
+    rdns=[field.strip() for field in dn.split(',')]
+    if len(rdns)!=len(expected) or set(rdns)!=expected:
+        raise ValueError('Unexpected debug certificate distinguished name')
+    digest=one('Signer #1 certificate SHA-256 digest: ')
+    if re.fullmatch(r'[0-9a-fA-F]{64}',digest) is None:
+        raise ValueError('Invalid certificate SHA-256 digest')
+    return digest.lower()
+
+def verify_pair(first,second):
+    a,b=checked_certificate(first),checked_certificate(second)
+    if a!=b:
+        raise ValueError('Debug and instrumentation APK certificates differ')
+    return a
+
+if __name__=='__main__':
+    values=[pathlib.Path(name).read_text() for name in sys.argv[1:]]
+    if len(values)!=2:
+        raise SystemExit('Expected the two verified apksigner reports')
+    digest=verify_pair(*values)
+    print(f'Both APKs: exact C=US, O=Android, CN=Android Debug; v2 verified; one signer; same certificate SHA-256 {digest}')
+PY_SIGNATURE
 
 adb="$sdk/platform-tools/adb"
 emulator="$sdk/emulator/emulator"
