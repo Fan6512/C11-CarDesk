@@ -70,6 +70,10 @@ object WheelRuntime {
         private set
 
     /** 幂等安装：拉起媒体总控（会话枚举 / 切歌都要它）+ 记下 settings 通道。 */
+    private var receiver: com.cardesk.launcher.ui.WheelReceiver? = null
+    private var lastHandled = false
+
+    @Synchronized
     fun install(context: Context) {
         val app = context.applicationContext ?: context
         WheelMediaType.install(app)
@@ -77,6 +81,17 @@ object WheelRuntime {
         // 用 retain 而不是 start：桌面/全局 Dock 也在 retain，谁退都不影响别人。
         runCatching { MusicController.get().retain(app, CLIENT_TAG) }
             .onFailure { Logx.w(LogTags.KEYS, "方控接管：媒体总控启动失败", it) }
+        if (receiver == null && Prefs(app).leapWheelOn) {
+            val filter = android.content.IntentFilter().apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                WheelProtocol.ACTIONS.forEach { addAction(it) }
+                priority = 1000
+            }
+            val r = com.cardesk.launcher.ui.WheelReceiver()
+            runCatching { app.registerReceiver(r, filter) }
+                .onSuccess { receiver = r }
+                .onFailure { Logx.w(LogTags.KEYS, "方控动态注册失败，保留清单接收", it) }
+        }
         if (installed) return
         installed = true
         Logx.i(LogTags.KEYS, "方控接管：已安装", "on" to Prefs(app).leapWheelOn)
@@ -125,12 +140,15 @@ object WheelRuntime {
         // 而同一按压的重复帧是毫秒级的，130ms 足够把它们并掉。
         val now = SystemClock.uptimeMillis()
         if (raw == lastValue && now - lastAt <= LeapKeyGesture.MIN_DOUBLE_GAP_MS) {
-            return true
+            return lastHandled
         }
         lastValue = raw
         lastAt = now
 
-        return handleAct(app, prefs, act, raw, now, selfTest = false)
+        lastHandled = false
+        lastHandled = handleAct(app, prefs, act, raw, now, selfTest = false)
+        if (lastHandled && WheelProtocol.keyCodeOf(act) != 0) WheelMediaType.onWheelSeen(app)
+        return lastHandled
     }
 
     /**
@@ -173,11 +191,8 @@ object WheelRuntime {
 
         if (act == WheelProtocol.Act.IGNORE) {
             if (!selfTest) prefs.setStringValue(KEY_DIAG_LAST, text)
-            return true
+            return false
         }
-
-        // 每收到一次按键就补写一次 65535（原车会改回去）。
-        WheelMediaType.onWheelSeen(app)
 
         if (act == WheelProtocol.Act.VOICE_LONG || act == WheelProtocol.Act.VOICE_DOUBLE) {
             val handled = dispatchVoiceKey(app, prefs, act)
@@ -192,13 +207,15 @@ object WheelRuntime {
         val slot = doubleSlotOf(act)
         if (slot != null) {
             val dbl = KeyActionResolver.leapDouble(prefs, slot)
+            val canDouble = !dbl.isNone && com.cardesk.launcher.core.BroadcastActions.allowed(dbl, prefs)
+            if (!canDouble) cancelHeldSingle(act)
             val machine = machines.getOrPut(act) { LeapKeyGesture.Machine() }
-            when (machine.onPress(now, hasDouble = !dbl.isNone)) {
+            when (machine.onPress(now, hasDouble = canDouble)) {
                 LeapKeyGesture.Step.PASS_SINGLE -> {
                     if (act == WheelProtocol.Act.CUSTOM) {
                         // 自定义键没配双击动作 ⇒ 单击本来就没有默认行为，什么都不做。
                         if (!selfTest) prefs.setStringValue(KEY_DIAG_LAST, "$text · 未配置双击")
-                        return true
+                        return false
                     }
                     return deliverSingle(app, prefs, act, text, selfTest)
                 }
@@ -208,8 +225,7 @@ object WheelRuntime {
                 }
                 LeapKeyGesture.Step.FIRE_DOUBLE -> {
                     cancelHeldSingle(act)
-                    runDoubleAction(app, prefs, slot, dbl, text, selfTest)
-                    return true
+                    return runDoubleAction(app, prefs, slot, dbl, text, selfTest)
                 }
                 LeapKeyGesture.Step.SWALLOW -> return true
             }
@@ -224,7 +240,7 @@ object WheelRuntime {
             "value" to raw, "act" to WheelProtocol.nameOf(act),
             "path" to result.path, "ok" to result.ok, "pkg" to result.target,
         )
-        return true
+        return result.ok
     }
 
     /** 语义 → 双击槽位（不是可双击的键就返回 null）。 */
@@ -253,7 +269,7 @@ object WheelRuntime {
             "act" to WheelProtocol.nameOf(act),
             "path" to result.path, "ok" to result.ok, "pkg" to result.target,
         )
-        return true
+        return result.ok
     }
 
     /** 配了双击动作 ⇒ 单击挂起，等窗口到期再投递。 */
@@ -270,7 +286,7 @@ object WheelRuntime {
             val machine = machines[act] ?: return@Runnable
             val at = SystemClock.uptimeMillis()
             if (!machine.onTimeout(at)) return@Runnable
-            if (act == WheelProtocol.Act.CUSTOM) return@Runnable
+            if (!prefs.leapWheelOn || act == WheelProtocol.Act.CUSTOM) return@Runnable
             Logx.d(LogTags.KEYS, "方控接管：双击窗口到期，按单击投递", "act" to WheelProtocol.nameOf(act))
             deliverSingle(app, prefs, act, text, selfTest = false)
         }
@@ -295,7 +311,7 @@ object WheelRuntime {
         action: KeyActionResolver.Action,
         text: String,
         selfTest: Boolean,
-    ) {
+    ): Boolean {
         val source = "方控" + slot.label
         Logx.event(
             LogTags.KEYS, "方控接管：双击成立",
@@ -312,6 +328,7 @@ object WheelRuntime {
                 "$text · 双击 → " + if (ok) slot.label + " 已执行" else slot.label + " 未执行",
             )
         }
+        return ok
     }
 
     /**
@@ -325,8 +342,7 @@ object WheelRuntime {
         if (!prefs.keysEnhanced) {
             // 「按键增强」没开时，语音键仍然可以叫醒本桌面的助手（P4 的开关）。
             if (prefs.leapAssistOn && prefs.leapAssistWheel) {
-                com.cardesk.launcher.core.voice.LeapAssist.start(context, "方控" + WheelProtocol.nameOf(act))
-                return true
+                return com.cardesk.launcher.core.voice.LeapAssist.start(context, "方控" + WheelProtocol.nameOf(act))
             }
             return false
         }

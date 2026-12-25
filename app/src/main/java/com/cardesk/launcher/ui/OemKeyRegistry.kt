@@ -33,6 +33,7 @@ object OemKeyRegistry {
     private var voiceInterceptor: com.cardesk.launcher.vehicle.VoiceKeyInterceptor? = null
 
     /** 动态注册（幂等）。 */
+    @Synchronized
     fun start(context: Context) {
         val app = context.applicationContext ?: context
         if (voiceInterceptor == null) {
@@ -41,10 +42,26 @@ object OemKeyRegistry {
         com.cardesk.launcher.vehicle.EcarxSignals.onVoiceKeySignal = { down ->
             OemKeyRuntime.onRawVoiceKey(app, OemKeyProtocol.KEY_R_VOICE_ASSIST, down, source = "signal")
         }
-        // Android 9 无法识别动态广播发送者；只保留清单的非导出入口和系统输入通道。
+        if (registered != null) return
+        val filter = IntentFilter().apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+            addAction(OemKeyProtocol.ACTION_MEDIA_BUTTON)
+            OemKeyProtocol.OEM_ACTIONS.forEach { addAction(it) }
+            // 动态注册的 priority 上限是 1000；清单里的 2147483647 会先拿到事件，
+            // 这里只负责「清单通路被系统拦掉」时兜底。
+            priority = 1000
+        }
+        val receiver = OemKeyReceiver(dynamic = true)
+        runCatching { app.registerReceiver(receiver, filter) }
+            .onSuccess {
+                registered = receiver
+                Logx.i(LogTags.KEYS, "按键增强：方控广播已动态注册")
+            }
+            .onFailure { Logx.w(LogTags.KEYS, "按键增强：方控广播动态注册失败", it) }
     }
 
     /** 取消动态注册（幂等）。 */
+    @Synchronized
     fun stop(context: Context) {
         com.cardesk.launcher.vehicle.EcarxSignals.onVoiceKeySignal = null
         voiceInterceptor?.stop()

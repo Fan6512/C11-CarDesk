@@ -33,7 +33,7 @@ class WheelReceiver : BroadcastReceiver() {
         val handled = runCatching { WheelRuntime.onIntent(app, intent) }
             .onFailure { Logx.w(LogTags.KEYS, "方控接管：处理广播异常", it, "action" to action) }
             .getOrDefault(false)
-        if (!handled) return
+        if (!handled || !isOrderedBroadcast) return
         // 车机这几条多半是普通广播 ⇒ abort 会抛，吞掉即可。
         runCatching { abortBroadcast() }
     }

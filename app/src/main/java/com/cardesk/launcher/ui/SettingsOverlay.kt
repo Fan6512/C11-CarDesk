@@ -2742,7 +2742,7 @@ class SettingsOverlay(
 
         // 拨开「启用按键增强」后立即原地展开下方配置区，无需切页再切回，
         // 且不重建顶行开关本身，避免开关动画被打断或跳动。
-        note("仅支持系统输入和受信任的按键信号。独立版已停用外部方控广播。")
+        note("支持原车方控广播。广播不能切换驾驶模式、关闭环影或执行车控任务。未接管的按键交给原车。")
         switchRow("启用按键增强", prefs.keysEnhanced, height = KEY_SWITCH_ROW_H) {
             val from = prefs.keysEnhanced
             prefs.keysEnhanced = it
@@ -6871,7 +6871,45 @@ class SettingsOverlay(
         twoColumns(VOICE_LEFT_W) { left, right ->
             inColumn(left) {
                 section("语音输入")
-                noteRaw("独立版已停用外部语音广播和日志触发。下方配置仅用于手动测试或受信任输入。")
+                switchRow("语音流转总开关", prefs.leapVoiceOn) {
+                    val from = prefs.leapVoiceOn
+                    prefs.leapVoiceOn = it
+                    logSetting("leap_voice_on", "语音流转总开关", from, it, LogTags.KEYS)
+                    if (it) {
+                        com.cardesk.launcher.core.voice.VoiceRuntime.install(context)
+                    } else {
+                        com.cardesk.launcher.core.voice.VoiceRuntime.syncLog()
+                    }
+                    select(selectedKey)
+                }
+                if (!prefs.leapVoiceOn) {
+                    noteRaw("打开后接住零听（讯飞）的语音结果，把「导航去 X / 播放 X / 下一首」交给第三方地图和音乐。")
+                } else {
+                    val registered = com.cardesk.launcher.core.voice.VoiceRuntime.isRegistered()
+                    kvRow("广播通道", if (registered) "清单与动态接收" else "仅清单接收", ok = registered)
+                    kvRow("最近一条", com.cardesk.launcher.core.voice.VoiceRuntime.lastText.ifEmpty { "还没收到" }, ok = com.cardesk.launcher.core.voice.VoiceRuntime.lastText.isNotEmpty())
+                    kvRow("处理结果", com.cardesk.launcher.core.voice.VoiceRuntime.lastResult, ok = true)
+                    switchRow("启用日志兜底通道", prefs.leapVoiceLog) {
+                        prefs.leapVoiceLog = it
+                        logSetting("leap_voice_log", "日志通道", !it, it, LogTags.KEYS)
+                        com.cardesk.launcher.core.voice.VoiceRuntime.syncLog()
+                        select(selectedKey)
+                    }
+                    kvRow(
+                        "日志通道",
+                        com.cardesk.launcher.core.voice.VoiceRuntime.logState,
+                        ok = com.cardesk.launcher.core.voice.VoiceRuntime.logState == "已连",
+                    )
+                    textRow("自定义提取正则", prefs.leapVoiceRegex, "留空 = 只用内置四条") { v ->
+                        prefs.leapVoiceRegex = v
+                    }
+                    noteRaw("日志兜底只使用已手动连接的 ADB。未连接时仍接收零听广播。")
+                    textRow("试运行一句话", "", "例如 导航去人民广场") { v ->
+                        if (v.isEmpty()) return@textRow
+                        val r = com.cardesk.launcher.core.voice.VoiceRuntime.test(context, v)
+                        kvRow("试运行结果", r, ok = !r.contains("未处理"))
+                    }
+                }
             }
 
             inColumn(right) {

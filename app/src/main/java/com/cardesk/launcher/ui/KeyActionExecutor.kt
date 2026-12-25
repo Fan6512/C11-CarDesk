@@ -7,6 +7,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.widget.Toast
+import com.cardesk.launcher.core.BroadcastActions
 import com.cardesk.launcher.core.KeyActionResolver
 import com.cardesk.launcher.core.KeyGesture
 import com.cardesk.launcher.core.OemKeyGesture
@@ -116,7 +117,7 @@ class KeyActionExecutor(
     private val oemSingleRunnable = Runnable {
         val result = oemDetector.expire(SystemClock.uptimeMillis())
         if (result.gesture == OemKeyGesture.Gesture.SINGLE) {
-            executeOrOemVoice(
+            if (prefs.keysEnhanced) runAction(
                 KeyActionResolver.voice(prefs, KeyActionResolver.VoiceSlot.CLICK),
                 "方控语音键单击",
             )
@@ -246,8 +247,7 @@ class KeyActionExecutor(
                     Logx.i(LogTags.KEYS, "按键增强：语音键长按放行车机", "keyCode" to event.keyCode)
                     return false
                 }
-                execute(longAction, "方控语音键长按")
-                return true
+                return runAction(longAction, "方控语音键长按")
             }
 
             val gesture = oemDetector.onClick(event.keyCode, now)
@@ -262,15 +262,14 @@ class KeyActionExecutor(
                         Logx.i(LogTags.KEYS, "按键增强：语音键双击放行车机", "keyCode" to event.keyCode)
                         return false
                     }
-                    execute(
+                    return runAction(
                         target,
                         if (doubleAction.isNone) "方控语音键双击（按单击执行）" else "方控语音键双击",
                     )
-                    return true
                 }
 
                 OemKeyGesture.Gesture.NONE -> {
-                    if (clickAction.isNone || clickAction.action == Prefs.ACTION_VOICE_ASSIST) {
+                    if (!BroadcastActions.allowed(clickAction, prefs) || clickAction.action == Prefs.ACTION_VOICE_ASSIST) {
                         // 单击槽位没配动作或配了「唤起语音助手」 ⇒ **立刻放行**给车机自己的语音助手。
                         //
                         // 真车实测（2026-11-24）：以前这里先 `abortBroadcast()` 吞掉、等双击
@@ -341,7 +340,7 @@ class KeyActionExecutor(
      *
      * 广播发不出去（没权限/系统没有接收方）时退回 [launchVoiceAssist]。
      */
-    private fun launchOemVoice(source: String) {
+    private fun launchOemVoice(source: String): Boolean {
         // 第三百一十九轮：**不再带 receiverPermission 发送**。
         // 原来 `sendOrderedBroadcast(intent, PLUGIN_PERMISSION)` 的语义是「接收方必须持有
         // 这个权限」，而车机的语音接收方并不持有它 ⇒ 广播被直接过滤掉，实车上什么都没发生。
@@ -381,10 +380,10 @@ class KeyActionExecutor(
             "receivers" to receivers,
             "sent" to sent,
         )
-        if (receivers > 0) return
+        if (sent && receivers > 0) return true
         // 没有接收方 ⇒ 补发注定没人听，改用 Activity 路径兜底。
         Logx.w(LogTags.KEYS, "按键增强：唤起车机语音没有接收方，改走 Activity", "source" to source)
-        launchVoiceAssist(source)
+        return launchVoiceAssist(source)
     }
 
     /**
@@ -450,18 +449,23 @@ class KeyActionExecutor(
      * @return true = 认这个动作并执行了
      */
     fun runAction(action: KeyActionResolver.Action, source: String): Boolean {
-        if (action.isNone) return false
-        if (action.isIncomplete) {
-            // 选了「打开应用 / 执行自动任务」但没选目标 ⇒ 别静默，记一条再说。
-            Logx.w(
-                LogTags.KEYS, "按键增强：动作缺目标",
-                "source" to source, "action" to action.action,
-            )
-            Toast.makeText(context, "这个按键还没选好目标", Toast.LENGTH_SHORT).show()
-            return false
+        // Check the same immutable task that will run, including after a delayed click.
+        val task = BroadcastActions.taskFor(action, prefs)
+        if (!BroadcastActions.permits(action, task)) return false
+        return when (action.action) {
+            Prefs.ACTION_AUTOMATION -> {
+                val checked = task ?: return false
+                if (checked.action == com.cardesk.launcher.core.ScheduledTasks.ACTION_APP) {
+                    openApp(checked.target, source)
+                } else {
+                    com.cardesk.launcher.core.AutomationEngine.testRun(context, checked).ok
+                }
+            }
+            Prefs.ACTION_360_TOGGLE -> !VehicleController.is360On && VehicleController.set360(true)
+            Prefs.ACTION_OPEN_APP -> openApp(action.target, source)
+            Prefs.ACTION_VOICE_ASSIST -> launchOemVoice(source)
+            else -> false
         }
-        execute(action, source)
-        return true
     }
 
     /**
@@ -490,7 +494,7 @@ class KeyActionExecutor(
      * 再试几个领克/ECARX 常见的自定义 action。
      * 全都解析不到 ⇒ 记日志 + Toast，让用户知道要填包名。
      */
-    private fun launchVoiceAssist(source: String) {
+    private fun launchVoiceAssist(source: String): Boolean {
         val pm = context.packageManager
         for (intent in voiceAssistIntents()) {
             val resolved = runCatching {
@@ -504,15 +508,15 @@ class KeyActionExecutor(
                     "action" to intent.action,
                     "pkg" to resolved.activityInfo?.packageName,
                 )
-                runCatching { context.startActivity(intent) }
+                return runCatching { context.startActivity(intent) }
                     .onFailure {
                         Logx.w(LogTags.KEYS, "按键增强：唤起语音助手失败", "source" to source, "action" to intent.action)
-                    }
-                return
+                    }.isSuccess
             }
         }
         Logx.w(LogTags.KEYS, "按键增强：找不到语音助手", "source" to source)
         Toast.makeText(context, "没找到语音助手应用", Toast.LENGTH_SHORT).show()
+        return false
     }
 
     /**
@@ -548,23 +552,24 @@ class KeyActionExecutor(
      * `getLaunchIntentForPackage` 拿的正是**桌面点图标那一条** intent，
      * 兼容性最好。它为 null 只有两种可能：包没装、或者应用没有启动入口。
      */
-    private fun openApp(pkg: String, source: String) {
+    private fun openApp(pkg: String, source: String): Boolean {
         if (pkg.isBlank()) {
             Logx.w(LogTags.KEYS, "按键增强：打开应用没有目标包名", "source" to source)
             Toast.makeText(context, "还没选要打开的应用", Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
         val pm = context.packageManager
         val launch = runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()
         if (launch == null) {
             Logx.w(LogTags.KEYS, "按键增强：应用没有启动入口", "source" to source, "pkg" to pkg)
             Toast.makeText(context, "打不开 $pkg（没装或没有启动入口）", Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         val ok = runCatching { context.startActivity(launch) }.isSuccess
         Logx.i(LogTags.KEYS, "按键增强：打开应用", "source" to source, "pkg" to pkg, "ok" to ok)
         if (!ok) Toast.makeText(context, "打不开 $pkg", Toast.LENGTH_SHORT).show()
+        return ok
     }
 
     /**
