@@ -42,6 +42,17 @@ class LocalCapabilitySnapshotTest {
     }
 
     @Test
+    fun `release version rejects IPv4 shaped text without discarding public device fields`() {
+        val ipLike = LocalCapabilitySnapshot.sanitize(fixture.copy(release="192.168.0.1"))
+        assertNull(ipLike.release)
+        assertFalse(ipLike.summary().contains("192.168.0.1"))
+        assertEquals("Public Model",ipLike.model)
+        assertEquals(fixture.abis,ipLike.abis)
+        for (version in listOf("9","9.0","9.0.1"))
+            assertEquals(version,LocalCapabilitySnapshot.sanitize(fixture.copy(release=version)).release)
+    }
+
+    @Test
     fun `single owner starts empty and late reads cannot republish after invalidation or page switch`() {
         val owner = LocalCapabilityOwner()
         val p = owner.enter(); val s = LocalCapabilitySnapshot.sanitize(fixture)

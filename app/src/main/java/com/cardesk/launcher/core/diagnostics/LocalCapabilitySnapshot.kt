@@ -48,7 +48,7 @@ internal class LocalCapabilitySnapshot private constructor(
         }
         fun sanitize(raw: Raw): LocalCapabilitySnapshot = LocalCapabilitySnapshot(
             token(raw.model),token(raw.device),token(raw.product),
-            raw.release?.takeIf { it.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){0,3}")) },raw.sdk?.takeIf { it in 1..100 },
+            raw.release?.takeIf { it.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){0,2}")) },raw.sdk?.takeIf { it in 1..100 },
             token(raw.build,true),raw.abis?.takeIf { it.size in 1..6 && it.all(allowAbis::contains) }?.distinct()?.let { java.util.Collections.unmodifiableList(it) },
             raw.systemUid,raw.platformSignature,raw.secureSettings?.takeIf { it },raw.overlay,raw.accessibility,
             raw.cameras?.takeIf { it in 0..64 },

@@ -164,6 +164,7 @@ android {
         // 才有足够余量。堆开大不会拖慢正常用例 —— 用多少给多少。
         unitTests.all {
             it.maxHeapSize = "3g"
+            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
         }
     }
 }
