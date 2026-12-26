@@ -12,39 +12,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * **车友权限底座 `C11Privilege`（`com.c11.privilege`）的本地 HTTP 客户端**（2.0.63）。
- *
- * ## 为什么接它
- *
- * 底座常驻一个 `127.0.0.1:8092` 的 Web 服务，把普通 App 做不到的几件事包成了接口：
- *
- * | 接口 | 做什么 | 我们为什么需要 |
- * |---|---|---|
- * | `/api/someip?native=1&…` | 用 vsomeip 真栈发 SOME/IP 事件（DF hook + `/dev/pubinit`） | 我们的反射通道 `VSomeipPubNative` 在这台车是 `ClassNotFoundException`，直发从来没通 |
- * | `/api/state?source=settings` | 22 项 `Settings.Global` 车辆/整机信号（档位、故障、红绿灯、座椅、音乐、导航…） | 车辆信息补充 |
- * | `/api/exec?cmd=…` | 以 shell 身份执行命令（底座自带自动 ADB 连接 + 无障碍点授权框） | 我们自己连 ADB 经常停在「等授权」 |
- * | `/api/info` | 在线探测 + 底座自述 | 诊断 |
- *
- * ## 鉴权：每日 token
- *
- * 算法照底座 `AuthToken.derive()` 逐行还原（已用 README 的两组样本核对）：
- *
- * ```
- * seed  = "c11suite|" + yyyyMMdd
- * h     = FNV-1a 64(seed)
- * h2    = SHA-256(seed) 的前 8 字节按**小端**拼成 long
- * hex   = "%016X" % (h xor h2)
- * token = "c11" + hex.substring(2, 14)
- * ```
- *
- * 例：`20261215 → c110AD695173CF6`（README 原样）。
- *
- * ## 失败不报错
- *
- * 底座没装 / 没跑 / token 过期时所有方法都返回 null，调用方自行降级 ——
- * 这里只把原因记在 [lastError]，诊断页能看。
- */
+/** Existing optional local C11Privilege transport. Protocol reachability is not authorization.
+ * No raw server bodies, request URLs or authentication values may enter diagnostics.
+ * Never initiate a new write route after an authorization denial or uncertain dispatch. */
 object PrivilegeBridge {
 
     const val HOST = "127.0.0.1"
@@ -61,6 +31,8 @@ object PrivilegeBridge {
 
     @Volatile
     private var probedOnline = false
+    private var probeFailure: PrivilegeProtocol.Failure? = null
+    @Volatile private var lastWriteOutcome: WriteOutcome? = null
 
     @Volatile
     var lastError: String = ""
@@ -77,11 +49,11 @@ object PrivilegeBridge {
     // ------------------------------------------------------------------ token
 
     /** `yyyyMMdd`（车机本地时区）。 */
-    fun today(now: Long = System.currentTimeMillis()): String =
+    private fun today(now: Long = System.currentTimeMillis()): String =
         SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(now))
 
     /** 每日 token（见类头注释）。 */
-    fun token(day: String = today()): String {
+    private fun token(day: String = today()): String {
         val seed = ("c11suite|" + day).toByteArray(Charsets.UTF_8)
         var h = FNV_OFFSET_BASIS
         for (b in seed) {
@@ -103,61 +75,49 @@ object PrivilegeBridge {
 
     // ------------------------------------------------------------------ 探测
 
-    /** 底座在不在线（带 15 秒缓存）。 */
+    /** Read-only probe: matching protocol/reachability is not an authorization or a trusted identity. */
+    @Synchronized
     fun online(): Boolean {
         val now = SystemClock.elapsedRealtime()
-        if (lastProbeAt != 0L && now - lastProbeAt < PROBE_TTL_MS) return probedOnline
-        lastProbeAt = now
-        val info = request("/api/info", emptyMap(), PROBE_TIMEOUT_MS)
-        probedOnline = info != null
-        if (info != null) {
-            lastInfo = info.toString().take(160)
-            lastError = ""
-        }
-        return probedOnline
+        if (lastProbeAt != 0L && now >= lastProbeAt && now - lastProbeAt < PROBE_TTL_MS) return probedOnline
+        val reply = requestDetail("/api/info", emptyMap(), PROBE_TIMEOUT_MS, authenticated = false)
+        val info = reply.json
+        val valid = info != null && PrivilegeProtocol.infoMatches(
+            info.opt("success"), info.opt("app"), info.opt("pid"), info.opt("port"), PORT
+        ) && info.optJSONObject("endpoints")?.has("state") == true
+        probedOnline = valid
+        probeFailure = if (valid) null else reply.failure ?: PrivilegeProtocol.Failure.INVALID
+        lastProbeAt = SystemClock.elapsedRealtime()
+        lastInfo = if (valid) "底座协议响应已确认，授权独立判断" else "底座响应未确认"
+        lastError = probeFailure?.label.orEmpty()
+        return valid
     }
 
-    /** 诊断一句话。 */
-    fun statusLine(): String = when {
-        !online() -> "未连接（" + lastError.ifEmpty { "127.0.0.1:$PORT 无响应" } + "）"
-        else -> "在线（$HOST:$PORT token=" + token() + "）"
+    /** Only a definitely absent service permits selection of a previously allowed other route. */
+    @Synchronized
+    internal fun writePreflight(): WriteOutcome? =
+        if (online()) null else PrivilegeProtocol.preflightFailure(probeFailure)
+
+    /** Diagnostics contain only local fixed labels, never response bodies, URLs or credentials. */
+    fun statusLine(): String {
+        val state = if (online()) "在线（协议已确认，授权及执行效果需独立判断）"
+            else "未连接（" + lastError.ifEmpty { "不可用" } + "）"
+        val write = when (lastWriteOutcome) {
+            WriteOutcome.ACCEPTED -> "已接受，效果待确认"
+            WriteOutcome.NOT_DISPATCHED -> "未派发"
+            WriteOutcome.DENIED -> "授权被拒绝"
+            WriteOutcome.UNCONFIRMED -> "结果未确认"
+            null -> "尚无记录"
+        }
+        return "$state · 最近写入投递：$write"
+    }
+
+    private fun recordWrite(outcome: WriteOutcome): WriteOutcome {
+        lastWriteOutcome = outcome
+        return outcome
     }
 
     // ------------------------------------------------------------------ 接口
-
-    /**
-     * 发一条 SOME/IP 事件（底座 native 路径 —— 真 vsomeip）。
-     *
-     * 参数沿用我们反射版同一套身份：`speech_pub` / 36899 / 36900 / 36870
-     * （底座自己 `SomeIpDaemon` 的默认参数也是 `-s 36899 -i 36900 -g 36870`）。
-     *
-     * **会阻塞**：底座 native 每次走 force-stop → 拷 pubinit → 执行 → 读日志，
-     * 实测可能十几秒到 30 秒，调用方必须在后台线程且别等它太久。
-     */
-    fun someIpPublish(
-        event: Int,
-        value: String,
-        app: String = "speech_pub",
-        service: Int = 36899,
-        instance: Int = 36900,
-        group: Int = 36870,
-        timeoutMs: Int = 40_000,
-    ): JSONObject? {
-        if (!online()) return null
-        return request(
-            "/api/someip",
-            linkedMapOf(
-                "native" to "1",
-                "app" to app,
-                "service" to service.toString(),
-                "instance" to instance.toString(),
-                "group" to group.toString(),
-                "event" to event.toString(),
-                "value" to value,
-            ),
-            timeoutMs,
-        )
-    }
 
     /**
      * 发一条 SOME/IP 事件 —— **底座快速 UDP 通道**（不带 `native=1`）。
@@ -167,14 +127,14 @@ object PrivilegeBridge {
      * 用来给「按一下必须马上动」的开关（A/C 制冷 1400 等）兜底；
      * 返回 `sent > 0` 只表示帧发出去了，车端是否执行仍以回读状态为准。
      */
-    fun someIpPublishQuick(
+    internal fun someIpPublishQuick(
         event: Int,
         value: String,
         service: Int = 36899,
         timeoutMs: Int = 1_500,
-    ): JSONObject? {
-        if (!online()) return null
-        return request(
+    ): WriteOutcome {
+        writePreflight()?.let { return recordWrite(it) }
+        val reply = requestDetail(
             "/api/someip",
             linkedMapOf(
                 "service" to service.toString(),
@@ -183,6 +143,8 @@ object PrivilegeBridge {
             ),
             timeoutMs,
         )
+        val sent = reply.json?.opt("sent") as? Number
+        return recordWrite(PrivilegeProtocol.dispatched(reply.failure, sent != null && sent.toDouble() > 0))
     }
 
     /** 22 项 `Settings.Global` 车辆/整机信号（档位、故障、红绿灯、座椅、音乐、导航…）。 */
@@ -217,51 +179,91 @@ object PrivilegeBridge {
      *
      * 串行执行，避免并发请求在底座侧互相覆盖队列文件；HTTP 读超时比命令超时多留 5 秒。
      */
-    fun exec(cmd: String, timeoutMs: Int = 8_000): JSONObject? {
-        if (!online()) return null
+    internal data class CommandReply(val outcome: WriteOutcome, val out: String = "")
+
+    internal fun exec(cmd: String, timeoutMs: Int = 8_000): CommandReply {
         synchronized(execLock) {
-            return request(
+            writePreflight()?.let { return CommandReply(recordWrite(it)) }
+            val reply = requestDetail(
                 "/api/exec",
                 linkedMapOf("cmd" to cmd, "timeout" to timeoutMs.toString()),
                 timeoutMs + 5_000,
+            )
+            return CommandReply(
+                recordWrite(PrivilegeProtocol.dispatched(reply.failure, reply.json?.opt("out") is String)),
+                reply.json?.optString("out").orEmpty(),
             )
         }
     }
 
     // ------------------------------------------------------------------ HTTP
 
-    private fun request(api: String, params: Map<String, String>, timeoutMs: Int): JSONObject? {
-        val query = StringBuilder("t=").append(enc(token()))
+    private data class Reply(val json: JSONObject? = null, val failure: PrivilegeProtocol.Failure? = null)
+
+    @Synchronized
+    private fun failed(reason: PrivilegeProtocol.Failure): Reply {
+        // A later caller must re-probe, not reuse a cached positive response after loss/denial.
+        probedOnline = false
+        probeFailure = reason
+        lastProbeAt = 0L
+        lastInfo = "底座响应未确认"
+        lastError = reason.label
+        Logx.w(LogTags.VEHICLE, "底座通信未确认", "reason" to reason.name)
+        return Reply(failure = reason)
+    }
+
+    private fun request(api: String, params: Map<String, String>, timeoutMs: Int): JSONObject? =
+        requestDetail(api, params, timeoutMs).json
+
+    private fun requestDetail(api: String, params: Map<String, String>, timeoutMs: Int,
+                              authenticated: Boolean = true): Reply {
+        val query = StringBuilder()
+        if (authenticated) query.append("t=").append(enc(token()))
         for ((k, v) in params) {
-            query.append('&').append(enc(k)).append('=').append(enc(v))
+            if (query.isNotEmpty()) query.append('&')
+            query.append(enc(k)).append('=').append(enc(v))
         }
-        val url = "http://$HOST:$PORT$api?$query"
+        val url = "http://$HOST:$PORT$api" + if (query.isEmpty()) "" else "?$query"
+        val limit = if (api == "/api/info") PrivilegeProtocol.INFO_LIMIT else PrivilegeProtocol.RESPONSE_LIMIT
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        var conn: HttpURLConnection? = null
         return try {
-            val conn = URL(url).openConnection() as HttpURLConnection
+            conn = URL(url).openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection
             conn.connectTimeout = timeoutMs.coerceAtMost(3_000)
             conn.readTimeout = timeoutMs
+            conn.instanceFollowRedirects = false
             conn.requestMethod = "GET"
             conn.useCaches = false
+            conn.setRequestProperty("Connection", "close")
             val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
-            conn.disconnect()
-            if (code !in 200..299) {
-                lastError = "HTTP $code " + body.take(80)
-                return null
+            PrivilegeProtocol.responseFailure(code)?.let { return failed(it) }
+            if (conn.contentLengthLong > limit) return failed(PrivilegeProtocol.Failure.OVERSIZE)
+            val body = conn.inputStream.use {
+                PrivilegeProtocol.readBounded(it, limit) { SystemClock.elapsedRealtime() >= deadline }
             }
-            val json = runCatching { JSONObject(body) }.getOrNull()
-            if (json == null) {
-                lastError = "响应不是 JSON：" + body.take(80)
-            } else if (json.has("success") && !json.optBoolean("success", true)) {
-                lastError = json.optString("error").take(80)
-                Logx.w(LogTags.VEHICLE, "底座接口返回失败", "api" to api, "why" to lastError)
-                return null
+            val json = try {
+                val decoded = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(body)).toString()
+                val tokener = org.json.JSONTokener(decoded)
+                (tokener.nextValue() as? JSONObject)?.takeIf { tokener.nextClean() == '\u0000' }
+            } catch (_: Exception) { null }
+            when {
+                json == null -> failed(PrivilegeProtocol.Failure.INVALID)
+                json.opt("success") == false -> failed(PrivilegeProtocol.Failure.REJECTED)
+                json.opt("success") != true -> failed(PrivilegeProtocol.Failure.INVALID)
+                else -> Reply(json = json)
             }
-            json
-        } catch (t: Throwable) {
-            lastError = t.javaClass.simpleName + ": " + (t.message ?: "")
-            null
+        } catch (_: PrivilegeProtocol.ResponseTooLarge) {
+            failed(PrivilegeProtocol.Failure.OVERSIZE)
+        } catch (_: PrivilegeProtocol.DeadlineExceeded) {
+            failed(PrivilegeProtocol.Failure.TIMEOUT)
+        } catch (_: java.net.SocketTimeoutException) {
+            failed(PrivilegeProtocol.Failure.TIMEOUT)
+        } catch (_: java.net.ConnectException) {
+            failed(PrivilegeProtocol.Failure.OFFLINE)
+        } catch (_: Exception) {
+            failed(PrivilegeProtocol.Failure.IO)
+        } finally {
+            runCatching { conn?.disconnect() }
         }
     }
 

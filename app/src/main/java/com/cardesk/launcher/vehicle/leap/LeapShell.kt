@@ -32,33 +32,29 @@ object LeapShell {
     /** shell 通道当前可不可用（已连的 ADB，或底座在线）。 */
     fun available(): Boolean = LeapLink.connected() || PrivilegeBridge.online()
 
-    /**
-     * 执行一条 shell 命令并返回 stdout。
-     *
-     * @param timeoutMs 直连 ADB 时的超时；走底座时会自动抬到 [BASE_MIN_TIMEOUT_MS]
-     */
-    fun run(command: String, timeoutMs: Long = 8_000): String {
-        // 直连 ADB 活着就直接执行并原样返回（哪怕输出是空串）——
-        // 否则 `am force-stop` 这类本来就无输出的命令会再走一遍底座泵（多等 15~25 秒）。
+    internal data class Result(val outcome: WriteOutcome, val out: String = "")
+
+    /** A selected channel owns the attempt. Disconnect/empty output never re-dispatches it. */
+    internal fun runResult(command: String, timeoutMs: Long = 8_000, allowBridge: Boolean = true): Result {
         val direct = LeapLink.link()
         if (direct != null && direct.isAlive) {
-            val out = runCatching { direct.shell(command, timeoutMs) }.getOrDefault("")
-            if (direct.isAlive) return out
+            return try {
+                val out = direct.shell(command, timeoutMs)
+                Result(if (direct.isAlive && out.isNotEmpty()) WriteOutcome.ACCEPTED else WriteOutcome.UNCONFIRMED, out)
+            } catch (_: Exception) {
+                Result(WriteOutcome.UNCONFIRMED)
+            }
         }
-        // 直连掉线时顺手踢一次后台重连（不阻塞当前命令）。
-        LeapLink.revive()
-        if (!PrivilegeBridge.online()) return ""
-        val baseTimeout = maxOf(timeoutMs.toInt(), BASE_MIN_TIMEOUT_MS)
-        val started = System.currentTimeMillis()
-        val r = PrivilegeBridge.exec(command, baseTimeout) ?: return ""
-        val out = r.optString("out")
-        Logx.d(
-            LogTags.SYS,
-            "底座 shell 执行完成",
-            "cmd" to command.take(48),
-            "ms" to (System.currentTimeMillis() - started),
-            "chars" to out.length,
-        )
-        return out
+        // No automatic ADB connection/reconnection. Only the already existing optional service
+        // may be selected before a dispatch; it independently checks current authorization.
+        if (!allowBridge) return Result(WriteOutcome.NOT_DISPATCHED)
+        val baseTimeout = maxOf(timeoutMs.coerceIn(1L, 60_000L).toInt(), BASE_MIN_TIMEOUT_MS)
+        val result = PrivilegeBridge.exec(command, baseTimeout)
+        Logx.d(LogTags.SYS, "底座调用结果", "outcome" to result.outcome.name, "chars" to result.out.length)
+        return Result(result.outcome, result.out)
     }
+
+    /** Existing read callers retain stdout; writes must inspect runResult and an explicit receipt. */
+    fun run(command: String, timeoutMs: Long = 8_000): String = runResult(command, timeoutMs).out
+
 }

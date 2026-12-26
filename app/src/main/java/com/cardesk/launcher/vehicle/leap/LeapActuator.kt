@@ -57,37 +57,23 @@ object LeapActuator {
      * 再发广播让车机界面立刻跟着动。两者任一成功即认为生效。
      */
     private fun toggleWithKey(key: String, on: Boolean, broadcast: () -> Boolean): Boolean {
-        val wrote = LeapIo.putGlobal(key, if (on) 1 else 0)
-        val sent = broadcast()
-        if (!wrote && !sent) {
-            Logx.w(LogTags.SIGNAL, "开关下发失败：状态键与广播都没走通", "key" to key, "on" to on)
-        }
-        return wrote || sent
+        val wrote = writeSettingVerified(key, if (on) 1 else 0)
+        if (wrote == WriteOutcome.DENIED || wrote == WriteOutcome.UNCONFIRMED) return false
+        // Preserve the existing explicit paired signal only after verified setting readback
+        // or when the setting was definitely not dispatched. Not an automatic retry.
+        return broadcast() || wrote.accepted
     }
 
-    /**
-     * 写设置键 + 回读校验重试（第三百二十一轮，照作者 `DirectVehicleControl.setVerified`）。
-     *
-     * 车机 settings 落地存在时延；直写 `Settings.Global.putString` 返回 true 也不代表
-     * 车机的观察者已经消费到。写后回读不一致就补写，最多 3 次（间隔 0/150/300ms）。
-     */
-    private fun writeSettingVerified(key: String, value: Int, retries: Int = 3): Boolean {
-        var wrote = false
-        for (i in 0 until retries) {
+    /** At most one write, followed by read-only bounded verification. No re-dispatch on stale readback. */
+    private fun writeSettingVerified(key: String, value: Int): WriteOutcome {
+        if (LeapIo.readGlobalInt(key) == value) return WriteOutcome.ACCEPTED
+        val result = LeapIo.putGlobalOutcome(key, value)
+        if (!result.accepted) return result
+        for (i in 0..2) {
             if (i > 0) runCatching { Thread.sleep(150L * i) }
-            if (LeapIo.readGlobalInt(key) == value) { wrote = true; break }
-            if (LeapIo.putGlobal(key, value)) wrote = true
+            if (LeapIo.readGlobalInt(key) == value) return WriteOutcome.ACCEPTED
         }
-        // 最后一次回读确认（直写路径本身不做回读）
-        if (wrote && LeapIo.readGlobalInt(key) != value) {
-            for (i in 1..2) {
-                runCatching { Thread.sleep(150L * i) }
-                if (LeapIo.readGlobalInt(key) == value) return true
-                LeapIo.putGlobal(key, value)
-            }
-            return LeapIo.readGlobalInt(key) == value
-        }
-        return wrote
+        return WriteOutcome.UNCONFIRMED
     }
 
     /**
@@ -108,17 +94,19 @@ object LeapActuator {
      */
     fun acPower(on: Boolean): Boolean {
         val sip = SomeIpCtl.acPower(on)
-        val key = runCatching { LeapIo.putGlobal(LeapSpec.AC_SWITCH, if (on) 1 else 0) }.getOrDefault(false)
+        if (!sip.canFallback) return sip.accepted
+        val key = writeSettingVerified(LeapSpec.AC_SWITCH, if (on) 1 else 0)
+        if (key == WriteOutcome.UNCONFIRMED || key == WriteOutcome.DENIED) return false
         val sem = SpeechCtl.semantic(
             name = "",
             operation = if (on) LeapSpec.OP_OPEN else LeapSpec.OP_CLOSE,
             focus = LeapSpec.FOCUS_AIR,
-        ).delivered
+        )
         Logx.i(
             LogTags.HVAC, "零跑空调开关下发",
-            "on" to on, "sip" to sip, "key" to key, "sem" to sem,
+            "on" to on, "sip" to sip.name, "key" to key, "sem" to sem.outcome.name,
         )
-        return sip || key || sem
+        return if (sem.canFallback) key.accepted else sem.delivered
     }
 
     /**
@@ -138,17 +126,21 @@ object LeapActuator {
     fun autoMode(on: Boolean): Boolean {
         if (on) runCatching { Thread.sleep(180) }
         val sip = SomeIpCtl.autoMode(on)
+        if (!sip.canFallback) return sip.accepted
         val target = if (on) 0 else 1
         val before = runCatching { LeapIo.readGlobalInt(LeapSpec.AC_STATUS) }.getOrNull()
         var pulsed = false
         if (on && before == target) {
             // 键值已经是「自动」：做一次 1 → 0 的边沿，确保车机收到变化通知。
-            if (LeapIo.putGlobal(LeapSpec.AC_STATUS, 1)) {
+            val reset = writeSettingVerified(LeapSpec.AC_STATUS, 1)
+            if (!reset.accepted) return false
+            if (reset.accepted) {
                 runCatching { Thread.sleep(160) }
                 pulsed = true
             }
         }
         val key = writeSettingVerified(LeapSpec.AC_STATUS, target)
+        if (key == WriteOutcome.UNCONFIRMED || key == WriteOutcome.DENIED) return false
         val after = runCatching { LeapIo.readGlobalInt(LeapSpec.AC_STATUS) }.getOrNull()
         val sem = if (on) {
             SpeechCtl.semantic(
@@ -156,14 +148,14 @@ object LeapActuator {
                 operation = LeapSpec.OP_SET,
                 focus = LeapSpec.FOCUS_AIR,
                 semanticExtra = mapOf("mode" to "自动"),
-            ).delivered
-        } else false
+            )
+        } else null
         Logx.i(
             LogTags.HVAC, "零跑 AUTO 下发",
-            "on" to on, "sip" to sip, "key" to key, "sem" to sem,
+            "on" to on, "sip" to sip.name, "key" to key, "sem" to sem?.outcome?.name,
             "before" to before, "pulse" to pulsed, "after" to after,
         )
-        return sip || key || sem
+        return if (sem == null || sem.canFallback) key.accepted else sem.delivered
     }
 
     /**
@@ -174,7 +166,8 @@ object LeapActuator {
      */
     fun acCompressor(on: Boolean): Boolean {
         // ① SOME/IP 1400（本地反射不通时 SomeIpCtl 会自动走底座快通道 + native 兜底）
-        if (SomeIpCtl.acCompressor(on)) return true
+        val route = SomeIpCtl.acCompressor(on)
+        if (!route.canFallback) return route.accepted
         // ② 官方的语义通道（commands.json：ac_compressor_on =
         //    {focus: airControl, semantic: {operation: SET, mode: 制冷}}，原样无 name）。
         //    关闭方向全表没有语义条目，只能靠 SOME/IP 1400=1。
@@ -196,7 +189,10 @@ object LeapActuator {
 
     /** 最大制冷：先 SOME/IP `1401 = 2`，再广播 `HVACACMAXREQ`（2.0.60 起不再只押广播）。 */
     fun acMax(on: Boolean): Boolean {
-        if (on && SomeIpCtl.acMax()) return true
+        if (on) {
+            val route = SomeIpCtl.acMax()
+            if (!route.canFallback) return route.accepted
+        }
         return SpeechCtl.send(LeapSpec.ACT_AIR, LeapSpec.EXTRA_AC_MAX, if (on) 1 else 0).delivered
     }
 
@@ -209,13 +205,8 @@ object LeapActuator {
     fun setTempC(passenger: Boolean, celsius: Float): Boolean {
         val c = celsius.roundToInt().coerceIn(16, 32)
         // ① SOME/IP 1409 / 1410，值 = ℃×2（全表 verified，主副驾都通）。
-        if (SomeIpCtl.temp(passenger, c)) {
-            Logx.i(
-                LogTags.HVAC, "零跑温度下发（SOME/IP）",
-                "zone" to if (passenger) "副驾" else "主驾", "celsius" to c,
-            )
-            return true
-        }
+        val route = SomeIpCtl.temp(passenger, c)
+        if (!route.canFallback) return route.accepted
         val semantic = {
             SpeechCtl.semantic(
                 if (passenger) LeapSpec.NAME_TEMP_PASSENGER else LeapSpec.NAME_TEMP_DRIVER,
@@ -228,7 +219,8 @@ object LeapActuator {
             ).delivered
         }
         if (passenger) return semantic()
-        if (SpeechCtl.mainTemp(c).delivered) return true
+        val service = SpeechCtl.mainTemp(c)
+        if (!service.canFallback) return service.delivered
         return semantic()
     }
 
@@ -241,9 +233,9 @@ object LeapActuator {
      */
     fun setFan(level: Int): Boolean {
         val v = level.coerceIn(0, 7)
-        if (v in 1..7 && SomeIpCtl.fan(v)) {
-            Logx.i(LogTags.HVAC, "零跑风量下发（SOME/IP 1407）", "level" to v)
-            return true
+        if (v in 1..7) {
+            val route = SomeIpCtl.fan(v)
+            if (!route.canFallback) return route.accepted
         }
         return LeapIo.putGlobal(LeapSpec.AC_FAN, v)
     }
@@ -254,7 +246,8 @@ object LeapActuator {
      * 注意值域不是 1/0 —— 全表里外循环是 **2**，按 1/0 发会被当成「内循环」。
      */
     fun setInnerLoop(on: Boolean): Boolean {
-        if (SomeIpCtl.circulation(on)) return true
+        val route = SomeIpCtl.circulation(on)
+        if (!route.canFallback) return route.accepted
         return LeapIo.putGlobal(LeapSpec.AC_INNER, if (on) 1 else 0)
     }
 
@@ -265,7 +258,8 @@ object LeapActuator {
      * ② 前除霜退设置键 `strCarFrontDefrost`；后除霜退语义「后窗除霜」。
      */
     fun setDefrost(front: Boolean, on: Boolean): Boolean {
-        if (SomeIpCtl.defrost(front, on)) return true
+        val route = SomeIpCtl.defrost(front, on)
+        if (!route.canFallback) return route.accepted
         return if (front) {
             LeapIo.putGlobal(LeapSpec.FRONT_DEFROST, if (on) 1 else 0)
         } else {
@@ -326,18 +320,26 @@ object LeapActuator {
         // 车机那边收到多次 AirTemp，面板刚开又被按回去，用户看到的就是
         // 「打开就自动关闭，像点了一下变双击」。服务这条路 2.0.62 已被证实能把面板顶出来
         // （`打开原车空调面板 svc=true`），成功就不再叠加任何别的通道。
-        val svc = SpeechCtl.kanziService(LeapSpec.TYPE_AIR_PAGE, "1").delivered
-        if (svc) {
+        val svc = SpeechCtl.kanziService(LeapSpec.TYPE_AIR_PAGE, "1")
+        if (svc.delivered) {
             lastPanelOpen = "空调面板 服务=✓（单通道）"
             Logx.event(LogTags.HVAC, "打开原车空调面板", "svc" to true, "fallback" to "none")
             return true
         }
+        if (!svc.canFallback) {
+            lastPanelOpen = "服务投递未确认或拒绝"
+            return false
+        }
         // 服务不通才退广播，最后才碰状态键（都是兜底，不再并行）。
-        val bcCar = SpeechCtl.carText(LeapSpec.TYPE_AIR_PAGE, "1").delivered
-        if (bcCar) {
+        val bcCar = SpeechCtl.carText(LeapSpec.TYPE_AIR_PAGE, "1")
+        if (bcCar.delivered) {
             lastPanelOpen = "空调面板 服务=✗ 广播=✓"
             Logx.event(LogTags.HVAC, "打开原车空调面板", "svc" to false, "bcCar" to true)
             return true
+        }
+        if (!bcCar.canFallback) {
+            lastPanelOpen = "广播投递未确认或拒绝"
+            return false
         }
         val key = edgePanelKey()
         lastPanelOpen = "空调面板 服务=✗ 广播=✗ 键=" + ok(key)
@@ -361,14 +363,19 @@ object LeapActuator {
         }
         lastPanelAt = now
         OemPanelGuard.notePanelRequest(PANEL_HOLD_MS)
-        val svc = SpeechCtl.kanziService(LeapSpec.TYPE_SEAT_PAGE, "1").delivered
-        if (svc) {
+        val svc = SpeechCtl.kanziService(LeapSpec.TYPE_SEAT_PAGE, "1")
+        if (svc.delivered) {
             lastPanelOpen = "座椅面板 服务=✓（单通道）"
             Logx.event(LogTags.HVAC, "打开原车座椅面板", "svc" to true, "fallback" to "none")
             return true
         }
-        val bc = SpeechCtl.carText(LeapSpec.TYPE_SEAT_PAGE, "1").delivered ||
-            SpeechCtl.car(LeapSpec.EXTRA_SEAT_PAGE, 1).delivered
+        if (!svc.canFallback) {
+            lastPanelOpen = "服务投递未确认或拒绝"
+            return false
+        }
+        val first = SpeechCtl.carText(LeapSpec.TYPE_SEAT_PAGE, "1")
+        val bc = if (first.canFallback) SpeechCtl.car(LeapSpec.EXTRA_SEAT_PAGE, 1).delivered
+            else first.delivered
         lastPanelOpen = "座椅面板 服务=✗ 广播=" + ok(bc)
         Logx.event(LogTags.HVAC, "打开原车座椅面板", "svc" to false, "bc" to bc)
         return bc
@@ -462,7 +469,9 @@ object LeapActuator {
 
         // ① 档位通道（2.0.18 原路）。
         val cached = seatKeyCache[tag]
-        if (cached != null && LeapIo.putGlobal(cached, v)) {
+        val cachedResult = if (cached == null) WriteOutcome.NOT_DISPATCHED else LeapIo.putGlobalOutcome(cached, v)
+        if (!cachedResult.canFallback && !cachedResult.accepted) return false
+        if (cached != null && cachedResult.accepted) {
             Logx.i(
                 LogTags.HVAC, "座椅档位下发（已标定键）",
                 "key" to cached, "driver" to driver, "heat" to heat, "level" to v,
@@ -471,7 +480,9 @@ object LeapActuator {
         }
         var lastKey: String? = null
         for (key in seatCandidates(driver, heat)) {
-            if (!LeapIo.putGlobal(key, v)) continue
+            val result = LeapIo.putGlobalOutcome(key, v)
+            if (!result.canFallback && !result.accepted) return false
+            if (!result.accepted) continue
             lastKey = key
             // 写成功 ≠ 车机收到：必须回读到同值才认这条键
             if (LeapIo.readGlobalInt(key) == v) {
@@ -496,17 +507,18 @@ object LeapActuator {
         // 1517/1518 = 副驾加热/通风，四条都在 addEvent 白名单里，**按座位精确发**。
         // 2.0.32 那句「副驾也发会把主驾一起打开」是当时的猜测，全表已经把它否掉。
         val bus = if (heat) SomeIpCtl.seatHeat(on, driver) else SomeIpCtl.seatVent(on, driver)
+        if (!bus.canFallback) return bus.accepted
         val sem = SpeechCtl.semantic(
             name = name,
             operation = if (on) LeapSpec.OP_OPEN else LeapSpec.OP_CLOSE,
             focus = LeapSpec.FOCUS_CAR,
             semanticExtra = mapOf("mode" to if (heat) "座椅加热" else "座椅通风"),
         ).delivered
-        val ok = bus || sem
+        val ok = bus.accepted || sem
         Logx.w(
             LogTags.HVAC, "座椅档位键写不进去，退回开/关通道",
             "lastKey" to lastKey, "name" to name, "on" to on, "level" to v,
-            "bus" to bus, "semantic" to sem, "io" to LeapIo.statusLine(),
+            "bus" to bus.name, "semantic" to sem, "io" to LeapIo.statusLine(),
         )
         return ok
     }
@@ -526,10 +538,8 @@ object LeapActuator {
             Logx.w(LogTags.SIGNAL, "驾驶模式取值非法（车机无此档），已忽略", "mode" to mode)
             return false
         }
-        if (SomeIpCtl.driveMode(mode)) {
-            Logx.i(LogTags.SIGNAL, "驾驶模式（SOME/IP 1902）", "mode" to mode)
-            return true
-        }
+        val route = SomeIpCtl.driveMode(mode)
+        if (!route.canFallback) return route.accepted
         return SpeechCtl.car(LeapSpec.EXTRA_DRIVER_MODE, mode).delivered
     }
 
@@ -599,7 +609,8 @@ object LeapActuator {
             // 车机切模式要一点点时间才放开开关，隔 300ms 再发，否则会被判「当前无法开启」。
             // 只在**非主线程**等：自动任务在主线程跑，阻塞 300ms 会掉帧。
             if (!modeOk) {
-                Logx.w(LogTags.SIGNAL, "强制保电：切燃油优先未投递，仍尝试直接开")
+                Logx.w(LogTags.SIGNAL, "强制保电：前置模式投递未确认，本次停止")
+                return false
             } else if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
                 runCatching { Thread.sleep(300) }
             }
@@ -647,16 +658,13 @@ object LeapActuator {
      */
     fun trunk(open: Boolean): Boolean {
         val sip = SomeIpCtl.trunk(open)
-        if (sip) {
-            Logx.i(LogTags.SIGNAL, "后备箱（SOME/IP 1209）", "open" to open)
-            return true
-        }
+        if (!sip.canFallback) return sip.accepted
         val sem = SpeechCtl.semantic(
             LeapSpec.NAME_TRUNK,
             if (open) LeapSpec.OP_OPEN else LeapSpec.OP_CLOSE,
             LeapSpec.FOCUS_CAR,
         ).delivered
-        Logx.i(LogTags.SIGNAL, "后备箱下发", "open" to open, "sip" to sip, "sem" to sem)
+        Logx.i(LogTags.SIGNAL, "后备箱下发", "open" to open, "sip" to sip.name, "sem" to sem)
         return sem
     }
 
@@ -671,13 +679,16 @@ object LeapActuator {
     fun windowLock(on: Boolean): Boolean {
         val v = if (on) 1 else 0
         val key = writeSettingVerified(LeapSpec.ST_WINDOW_LOCK, v)
-        val bc = SpeechCtl.car(LeapSpec.EXTRA_WINDOW_LOCK, v).delivered
+        if (key == WriteOutcome.UNCONFIRMED || key == WriteOutcome.DENIED) return false
+        val broadcast = SpeechCtl.car(LeapSpec.EXTRA_WINDOW_LOCK, v)
+        if (!broadcast.canFallback && !broadcast.delivered) return false
+        val bc = broadcast.delivered
         val rb = runCatching { LeapIo.readGlobalInt(LeapSpec.ST_WINDOW_LOCK) }.getOrNull()
         Logx.i(
             LogTags.SIGNAL, "车窗锁下发",
             "on" to on, "key" to key, "bc" to bc, "readback" to rb,
         )
-        if (key || bc) return true
+        if (key.accepted || bc) return true
         Logx.w(LogTags.SIGNAL, "车窗锁两条免权限通道都不通，改走车身属性")
         return CarProperties.writeInt(VehicleIds.WINDOW_LOCK, 0, v)
     }
@@ -705,10 +716,8 @@ object LeapActuator {
      * 车机没有 `strCar*` 状态键可回读，界面亮暗只能以最后发过的值为准。
      */
     fun steerHeat(on: Boolean): Boolean {
-        if (SomeIpCtl.steerHeat(on)) {
-            Logx.i(LogTags.SIGNAL, "方向盘加热（SOME/IP 1214）", "on" to on)
-            return true
-        }
+        val route = SomeIpCtl.steerHeat(on)
+        if (!route.canFallback) return route.accepted
         return SpeechCtl.semantic(
             LeapSpec.NAME_STEER_HEAT,
             if (on) LeapSpec.OP_OPEN else LeapSpec.OP_CLOSE,
@@ -721,11 +730,11 @@ object LeapActuator {
      *
      * 全表三条都 verified；这三个事件也都在 addEvent 白名单里。
      */
-    fun massage(on: Boolean): Boolean = SomeIpCtl.massage(on)
+    fun massage(on: Boolean): Boolean = SomeIpCtl.massage(on).accepted
 
-    fun massageMode(mode: Int): Boolean = SomeIpCtl.massageMode(mode)
+    fun massageMode(mode: Int): Boolean = SomeIpCtl.massageMode(mode).accepted
 
-    fun massageLevel(level: Int): Boolean = SomeIpCtl.massageLevel(level)
+    fun massageLevel(level: Int): Boolean = SomeIpCtl.massageLevel(level).accepted
 
     /**
      * 四扇车窗开度（百分比 0..100）。
@@ -736,17 +745,22 @@ object LeapActuator {
      */
     fun windowPercent(percent: Int): Boolean {
         val pos = SomeIpCtl.positionOf(percent)
-        if (SomeIpCtl.windowAll(pos)) return true
+        val route = SomeIpCtl.windowAll(pos)
+        if (!route.canFallback) return route.accepted
         // 1120 不通时退逐窗（0..3 顺序与车机一致：左前 / 右前 / 左后 / 右后）。
         var any = false
-        for (i in 0 until 4) if (SomeIpCtl.window(i, pos)) any = true
+        for (i in 0 until 4) {
+            val item = SomeIpCtl.window(i, pos)
+            if (item == WriteOutcome.UNCONFIRMED || item == WriteOutcome.DENIED) return false
+            if (item.accepted) any = true
+        }
         return any
     }
 
     /** 天窗 / 遮阳帘（百分比 → 0..10）。 */
-    fun sunroofPercent(percent: Int): Boolean = SomeIpCtl.sunroof(SomeIpCtl.positionOf(percent))
+    fun sunroofPercent(percent: Int): Boolean = SomeIpCtl.sunroof(SomeIpCtl.positionOf(percent)).accepted
 
-    fun rolloPercent(percent: Int): Boolean = SomeIpCtl.rollo(SomeIpCtl.positionOf(percent))
+    fun rolloPercent(percent: Int): Boolean = SomeIpCtl.rollo(SomeIpCtl.positionOf(percent)).accepted
 
     /** 雨刷维护（`WIPER_MAINTENANCE`，1 进入 / 0 退出）。 */
     fun wiperMaintenance(on: Boolean): Boolean =
