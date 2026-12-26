@@ -1,6 +1,9 @@
 package com.cardesk.launcher.core
 
 import com.cardesk.launcher.vehicle.AdaptapiSensors
+import com.cardesk.launcher.vehicle.leap.LeapSignals
+import com.cardesk.launcher.vehicle.leap.LeapState
+import com.cardesk.launcher.vehicle.signal.SignalKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -612,6 +615,36 @@ class AutomationEngineTest {
         assertTrue(tick(0, 1500, 3000).isEmpty())
         assertTrue(tick(20, 1500, 4000).isEmpty())
         assertEquals(listOf(rule.id), tick(0, 1500, 400000).map { it.id })
+    }
+
+    @Test
+    fun outOfOrderInvalidSpeedStillFencesRecoveredZero() {
+        val base = 1_700_000_000_000L
+        val moving = "1700000000.000 D/tag: eventId: 10104 value: 20"
+        val invalid = "1700000001.000 D/tag: eventId: 10104 value: -1"
+        val stopped = "1700000002.000 D/tag: eventId: 10104 value: 0"
+        val first = LeapSignals.merge(LeapState(), listOf(moving), base).first
+        val rule = ScheduledTask(id = "mixed-gap", condition = ScheduledTasks.COND_SPEED_ZERO,
+            action = ScheduledTasks.ACTION_HVAC_AC_OFF, enabled = true)
+        fun tick(s: LeapState, now: Long) = AutomationEngine.evaluate(listOf(rule),
+            AutomationEngine.Snapshot(speedKmh = s.freshNumber(SignalKey.SPEED_KMH, now)?.toInt(),
+                speedFenceAt = maxOf(s.speedVetoAt, s.motionGapAt)), now)
+        assertTrue(tick(first, base).isEmpty())
+
+        // Mixed file + ADB input need not be globally sorted.
+        val recovered = LeapSignals.merge(first, listOf(stopped, invalid), base + 2000).first
+        val chronological = LeapSignals.merge(first, listOf(invalid, stopped), base + 2000).first
+        assertEquals(base + 1000, recovered.speedVetoAt)
+        assertEquals(chronological.observations, recovered.observations)
+        assertEquals(base + 2000, recovered.freshObservation(SignalKey.SPEED_KMH, base + 2000)?.timestampMs)
+        assertEquals(0, recovered.freshNumber(SignalKey.SPEED_KMH, base + 2000)?.toInt())
+        assertTrue(tick(recovered, base + 2000).isEmpty()) // Recovery, not a new edge.
+
+        val replay = LeapSignals.merge(recovered, listOf(moving,
+            "1700000001.000 D/tag: eventId: 10104 value: 30", invalid), base + 3000).first
+        assertEquals(recovered.speedVetoAt, replay.speedVetoAt)
+        assertEquals(recovered.observations, replay.observations)
+        assertTrue(tick(replay, base + 3000).isEmpty())
     }
 
 }

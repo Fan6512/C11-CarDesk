@@ -353,11 +353,15 @@ object LeapSignals {
                 val value = numeric?.takeIf { SignalFusionEngine.isValid(SignalKey.SPEED_KMH, it) }?.toFloat()
                 val invalid = value == null ||
                     (previous != null && timestamp == previous.timestampMs && value != previous.value)
-                if (invalid && timestamp >= (previous?.timestampMs ?: 0L)) {
+                if (invalid) {
+                    // Mixed file/ADB batches can contain an invalid event after a later
+                    // valid value. Preserve the gap even when the value has recovered.
                     speedVetoAt = timestamp
-                    samples.remove(SignalKey.SPEED_KMH)
-                    ranks.remove(SignalKey.SPEED_KMH)
-                } else if (!invalid) {
+                    if ((previous?.timestampMs ?: 0L) <= speedVetoAt) {
+                        samples.remove(SignalKey.SPEED_KMH)
+                        ranks.remove(SignalKey.SPEED_KMH)
+                    }
+                } else {
                     observe(SignalKey.SPEED_KMH, value)
                 }
             }
