@@ -106,6 +106,8 @@ object VehicleSignalHub {
         if (leapState != null) {
             if (leapState.gearObservedAt > 0L && leapState.observations[SignalKey.GEAR] == null)
                 engine.vetoLocalMotion(SignalKey.GEAR, leapState.gearObservedAt)
+            if (leapState.speedVetoAt > 0L)
+                engine.vetoLocalMotion(SignalKey.SPEED_KMH, leapState.speedVetoAt)
             if (leapState.motionGapAt > 0L) {
                 engine.vetoLocalMotion(SignalKey.GEAR, leapState.motionGapAt)
                 engine.vetoLocalMotion(SignalKey.SPEED_KMH, leapState.motionGapAt)

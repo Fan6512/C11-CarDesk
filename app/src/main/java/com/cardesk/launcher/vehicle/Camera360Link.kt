@@ -103,6 +103,7 @@ object Camera360Link {
         main.post {
             if (turnSource !== source) return@post
             main.removeCallbacks(closeTurnCamera)
+            VehicleController.cancelAutomatic360View()
             turnLampActive = false
         }
     }
@@ -122,11 +123,17 @@ object Camera360Link {
             if (active) {
                 if (GearSource.current(ctx) != 'D' ||
                     VehicleController.is360On || radarActive) return@post
-                if (VehicleController.set360(true)) {
-                    turnCameraVersion = VehicleController.camera360WriteVersion()
-                    scheduleView(p.camera360LampView, p.camera360DelayMs)
+                val guard = automaticGearGuard(source, 'D') ?: return@post
+                val receipt = VehicleController.open360ForAutomaticView(source)
+                if (receipt != null) {
+                    turnCameraVersion = receipt.openVersion
+                    scheduleView(p.camera360LampView, p.camera360DelayMs, receipt) {
+                        guard() && turnSource === source && turnLampActive &&
+                            prefs?.camera360TurnLogEnabled == true && !radarActive
+                    }
                 }
             } else if (turnCameraVersion != null) {
+                VehicleController.cancelAutomatic360View()
                 main.postDelayed(closeTurnCamera, TURN_CLOSE_DELAY_MS)
             }
         }
@@ -198,6 +205,7 @@ object Camera360Link {
         started = false
         main.removeCallbacks(gatewayRecheck)
         main.removeCallbacks(closeTurnCamera)
+        VehicleController.cancelAutomatic360View()
         turnCameraVersion = null
         turnLampActive = false
         turnSource = null
@@ -227,6 +235,7 @@ object Camera360Link {
      */
     fun refresh() {
         if (!started) return
+        VehicleController.cancelAutomatic360View()
         deduper.reset()
         evaluate("设置变化", lastGear)
     }
@@ -295,7 +304,17 @@ object Camera360Link {
 
     private fun bindGateway(gw: VehicleGateway) {
         if (!started) return
-        boundGateway?.let { old -> if (old !== gw) runCatching { old.unregisterListener(gatewayListener) } }
+        boundGateway?.let { old ->
+            if (old !== gw) {
+                VehicleController.cancelAutomatic360View()
+                main.removeCallbacks(closeTurnCamera)
+                turnCameraVersion = null
+                gearGap = true
+                lastGear = null
+                deduper.reset()
+                runCatching { old.unregisterListener(gatewayListener) }
+            }
+        }
         val channel = runCatching { gw.id }.getOrDefault("?")
         val ok = runCatching { gw.registerListener(gatewayListener) }.isSuccess
         boundGateway = gw
@@ -326,6 +345,9 @@ object Camera360Link {
     private fun onGearChanged(gear: Char?) {
         if (!started) return
         if (gear == null) {
+            VehicleController.cancelAutomatic360View()
+            main.removeCallbacks(closeTurnCamera)
+            turnCameraVersion = null
             lastGear = null
             gearGap = true
             deduper.reset()
@@ -333,12 +355,14 @@ object Camera360Link {
             return
         }
         if (gearGap) {
+            VehicleController.cancelAutomatic360View()
             lastGear = gear
             gearGap = false
             return // recovery is not a physical shift event
         }
         val prev = lastGear
         if (prev == gear) return
+        VehicleController.cancelAutomatic360View()
         lastGear = gear
         evaluate("挡位变化", prev)
     }
@@ -441,12 +465,18 @@ object Camera360Link {
                 Camera360Policy.Action.None -> Unit
 
                 is Camera360Policy.Action.OpenAndView -> {
-                    val ok = runCatching { VehicleController.set360(true) }.getOrDefault(false)
+                    val source = currentGateway() ?: continue
+                    val expectedGear = lastGear ?: continue
+                    val guard = automaticGearGuard(source, expectedGear) ?: continue
+                    val receipt = runCatching { VehicleController.open360ForAutomaticView(source) }.getOrNull()
+                    val ok = receipt != null
                     Logx.i(
                         LogTags.CAM360, "联动执行：开环影",
                         "reason" to action.reason, "view" to action.view, "ok" to ok,
                     )
-                    scheduleView(action.view, action.delayMs)
+                    if (receipt != null) scheduleView(action.view, action.delayMs, receipt) {
+                        guard() && prefs?.camera360Enabled == true
+                    }
                 }
 
                 Camera360Policy.Action.OpenOnly -> {
@@ -459,14 +489,31 @@ object Camera360Link {
                     Logx.i(LogTags.CAM360, "联动执行：关环影", "ok" to ok)
                 }
 
-                is Camera360Policy.Action.View -> scheduleView(action.view, action.delayMs)
+                // No matching successful automatic open receipt for this action.
+                is Camera360Policy.Action.View -> Unit
             }
         }
     }
 
-    private fun scheduleView(view: Int, delayMs: Int) {
+    /** A later same gear is not proof that the original C11 observation survived a gap.
+     * Retain its source event stamp, and reject replacements (even equal-valued ones). */
+    private fun automaticGearGuard(source: VehicleGateway, gear: Char): (() -> Boolean)? {
+        val ctx = appContext ?: return null
+        if (currentGateway() !== source || GearSource.current(ctx) != gear || gearGap) return null
+        val leap = source as? com.cardesk.launcher.vehicle.leap.LeapmotorGateway
+        val key = com.cardesk.launcher.vehicle.signal.SignalKey.GEAR
+        val stamp = leap?.state?.freshObservation(key, System.currentTimeMillis())?.timestampMs
+        if (leap != null && stamp == null) return null
+        return {
+            started && !gearGap && currentGateway() === source && GearSource.current(ctx) == gear &&
+                (leap == null || leap.state.freshObservation(key, System.currentTimeMillis())?.timestampMs == stamp)
+        }
+    }
+
+    private fun scheduleView(view: Int, delayMs: Int, receipt: VehicleController.AutomaticOpenReceipt,
+                             evidenceCurrent: () -> Boolean) {
         if (view < 0) return
-        runCatching { VehicleController.schedule360View(view, delayMs) }
+        runCatching { VehicleController.scheduleAutomatic360View(view, delayMs, receipt, evidenceCurrent) }
             .onFailure { Logx.w(LogTags.CAM360, "联动执行：切视角失败", it, "view" to view, "delayMs" to delayMs) }
         Logx.i(
             LogTags.CAM360, "联动执行：切视角",

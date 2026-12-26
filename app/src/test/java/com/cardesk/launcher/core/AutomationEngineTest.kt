@@ -601,4 +601,17 @@ class AutomationEngineTest {
         assertTrue(AutomationEngine.legacyMotionAllowed(false, false, true))
     }
 
+    @Test
+    fun speedVetoBetweenTicksCannotTriggerARecoveredZero() {
+        val rule = ScheduledTask(id = "hidden-gap", condition = ScheduledTasks.COND_SPEED_ZERO,
+            action = ScheduledTasks.ACTION_HVAC_AC_OFF, enabled = true)
+        fun tick(speed: Int, fence: Long, now: Long) = AutomationEngine.evaluate(listOf(rule),
+            AutomationEngine.Snapshot(speedKmh = speed, speedFenceAt = fence), now)
+        assertTrue(tick(20, 0, 1000).isEmpty())
+        assertTrue(tick(0, 1500, 2000).isEmpty()) // Veto and recovery both happened between ticks.
+        assertTrue(tick(0, 1500, 3000).isEmpty())
+        assertTrue(tick(20, 1500, 4000).isEmpty())
+        assertEquals(listOf(rule.id), tick(0, 1500, 400000).map { it.id })
+    }
+
 }

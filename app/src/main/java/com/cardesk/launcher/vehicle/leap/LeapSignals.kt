@@ -117,10 +117,15 @@ data class LeapState(
     val gearObservedAt: Long = 0L,
     val rawTpms: RawTpmsPositions = RawTpmsPositions(),
     val motionGapAt: Long = 0L,
+    /** Latest explicit invalid/conflicting speed event; retained after valid recovery. */
+    val speedVetoAt: Long = 0L,
 ) {
     /** A cached raw field is not evidence of a currently sampled value. */
     fun freshObservation(key: SignalKey, now: Long): SignalValue<Any>? =
-        observations[key]?.takeIf { it.timestampMs in 1L..now && now - it.timestampMs <= key.staleMsFor(it.source) }
+        observations[key]?.takeIf {
+            it.timestampMs in 1L..now && now - it.timestampMs <= key.staleMsFor(it.source) &&
+                (key != SignalKey.SPEED_KMH || it.timestampMs > maxOf(speedVetoAt, motionGapAt))
+        }
 
     fun invalidateMotion(at: Long): LeapState = copy(
         gear = null, speedKmh = null,
@@ -273,6 +278,7 @@ object LeapSignals {
         val ranks = into.observationRanks.toMutableMap()
         var gearAt = into.gearObservedAt
         var rawGear = into.rawGear
+        var speedVetoAt = into.speedVetoAt
         var rawTpms = into.rawTpms
         for (line in lines) {
             val timestamp = observedAt(line, now) ?: continue
@@ -281,7 +287,7 @@ object LeapSignals {
             val (sample, _) = mergeValues(LeapState(), listOf(line), timestamp)
             val eventId = (EVENT.find(line) ?: EVENT_MSG.find(line))?.groupValues?.get(1)?.toIntOrNull()
             fun observe(key: SignalKey, value: Any?) {
-                if (key == SignalKey.SPEED_KMH && timestamp <= into.motionGapAt) return
+                if (key == SignalKey.SPEED_KMH && timestamp <= maxOf(into.motionGapAt, speedVetoAt)) return
                 if (value == null || !SignalFusionEngine.isValid(key, value)) return
                 val previous = samples[key]
                 if (timestamp <= (previous?.timestampMs ?: 0L)) return
@@ -328,7 +334,33 @@ object LeapSignals {
                     ranks.remove(SignalKey.GEAR)
                 }
             }
-            observe(SignalKey.SPEED_KMH, sample.speedKmh)
+            // A timestamped explicit malformed/invalid speed is a veto, not absence.
+            // Ordinary unrelated lines still leave speed to its own TTL.
+            val speedEvent = SPEED_EVENT.containsMatchIn(line)
+            val speedNode = SPEED_NODE.containsMatchIn(line)
+            val speedTags = XML_TAG.findAll(line).filter { it.groupValues[1] == "speed" }.toList()
+            if ((speedEvent || speedNode || speedTags.isNotEmpty()) && timestamp > maxOf(into.motionGapAt, speedVetoAt)) {
+                val previous = samples[SignalKey.SPEED_KMH]
+                val numeric = when {
+                    speedEvent -> (EVENT.find(line) ?: EVENT_MSG.find(line))?.takeIf {
+                        it.groupValues[1] in setOf("10104", "11166") && wholeNumericToken(line, it)
+                    }?.groupValues?.get(2)?.toDoubleOrNull()
+                    speedNode -> XML_NODE.find(line)?.takeIf {
+                        it.groupValues[1] == "speed" && wholeNumericToken(line, it)
+                    }?.groupValues?.get(2)?.toDoubleOrNull()
+                    else -> speedTags.map { it.groupValues[2].trim().toDoubleOrNull() }.distinct().singleOrNull()
+                }
+                val value = numeric?.takeIf { SignalFusionEngine.isValid(SignalKey.SPEED_KMH, it) }?.toFloat()
+                val invalid = value == null ||
+                    (previous != null && timestamp == previous.timestampMs && value != previous.value)
+                if (invalid && timestamp >= (previous?.timestampMs ?: 0L)) {
+                    speedVetoAt = timestamp
+                    samples.remove(SignalKey.SPEED_KMH)
+                    ranks.remove(SignalKey.SPEED_KMH)
+                } else if (!invalid) {
+                    observe(SignalKey.SPEED_KMH, value)
+                }
+            }
             observe(SignalKey.OUTSIDE_TEMP_C, sample.outsideTempC)
             observe(SignalKey.INSIDE_TEMP_C, sample.insideTempC)
             observe(SignalKey.ODOMETER_KM, sample.odometerKm)
@@ -349,9 +381,12 @@ object LeapSignals {
             }
         }
         val gearValue = if (gearAt > 0L || into.motionGapAt > 0L) (samples[SignalKey.GEAR]?.value as? String)?.singleOrNull() else legacy.gear
-        return legacy.copy(gear = gearValue, rawGear = if (gearAt > 0L) rawGear else legacy.rawGear,
+        val speed = if (speedVetoAt > 0L || into.motionGapAt > 0L || samples[SignalKey.SPEED_KMH] != null)
+            (samples[SignalKey.SPEED_KMH]?.value as? Number)?.toFloat() else legacy.speedKmh
+        return legacy.copy(gear = gearValue, speedKmh = speed, speedVetoAt = speedVetoAt,
+            rawGear = if (gearAt > 0L) rawGear else legacy.rawGear,
             gearObservedAt = gearAt, observations = samples.toMap(), observationRanks = ranks.toMap(), rawTpms = rawTpms) to
-            (changed || samples != into.observations || gearAt != into.gearObservedAt || rawGear != into.rawGear || rawTpms != into.rawTpms)
+            (changed || samples != into.observations || gearAt != into.gearObservedAt || rawGear != into.rawGear || rawTpms != into.rawTpms || speedVetoAt != into.speedVetoAt)
     }
 
     private val EPOCH = Regex("""^\s*(\d{10})\.(\d{3,6})\s""")
@@ -585,6 +620,8 @@ object LeapSignals {
     }
 
     private val TPMS_EVENT_ID = Regex("""\beventId\s*:?\s*(22100|22107|22109)(?:\s|$)""", RegexOption.IGNORE_CASE)
+    private val SPEED_EVENT = Regex("""\beventId\s*:?\s*(10104|11166)(?:\s|$)""", RegexOption.IGNORE_CASE)
+    private val SPEED_NODE = Regex("""\bnode_name\s*:[-\s]*speed[-:\s]*setTextContent""")
     private val GEAR_EVENT = Regex("""\beventId\s*:?\s*1110(?:\s|$)""", RegexOption.IGNORE_CASE)
     private val GEAR_NODE = Regex("""\bnode_name\s*:[-\s]*gear[-:\s]*setTextContent""")
     // 2026-12-25 C11CarTool on-car comparison: 1=R, 2=N, 3=D; P is separate.

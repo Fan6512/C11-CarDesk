@@ -33,6 +33,32 @@ package com.cardesk.launcher.core
  */
 object Camera360Policy {
 
+    /** One automatic view request follows a successful open. It cannot survive cancellation,
+     * a newer request, a gateway binding change, an intervening open/close, or lost evidence. */
+    internal class AutomaticViewFence {
+        data class Ticket(val request: Long, val gateway: Any, val binding: Long, val openVersion: Long)
+        private var sequence = 0L
+
+        @Synchronized fun issue(gateway: Any, binding: Long, openVersion: Long, acceptedOpen: Boolean): Ticket? {
+            ++sequence
+            return if (acceptedOpen) Ticket(sequence, gateway, binding, openVersion) else null
+        }
+
+        @Synchronized fun cancel() { ++sequence }
+
+        @Synchronized fun current(ticket: Ticket, gateway: Any?, binding: Long, openVersion: Long): Boolean =
+            ticket.request == sequence && ticket.gateway === gateway && ticket.binding == binding && ticket.openVersion == openVersion
+
+        /** Confirmation comes from current read-only state, not from the open ACK.
+         * Consume even on denial: this automatic request is never retried. */
+        @Synchronized fun consume(ticket: Ticket, gateway: Any?, binding: Long, openVersion: Long,
+                                  openReadback: Boolean, evidenceCurrent: Boolean, dispatch: () -> Boolean = { true }): Boolean {
+            if (!current(ticket, gateway, binding, openVersion)) return false
+            ++sequence
+            return openReadback && evidenceCurrent && dispatch()
+        }
+    }
+
     // A firmware may emit only the side that changed. Retain the other side's
     // last observation and wait for an explicit off before closing.
     internal fun turnActive(left: Boolean?, right: Boolean?): Boolean? = when {

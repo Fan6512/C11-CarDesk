@@ -63,10 +63,14 @@ object AutomationEngine {
         val locked: Boolean? = null,
         /** 星期（1 = 周一 … 7 = 周日）。 */
         val dayOfWeek: Int? = null,
+        val speedFenceAt: Long = 0L,
     )
 
     private val lastMatched = HashMap<String, Boolean>()
     private val motionGaps = HashSet<String>()
+    private val speedFences = HashMap<String, Long>()
+    private fun speedCondition(condition: String): Boolean = condition in setOf(
+        ScheduledTasks.COND_SPEED_GT, ScheduledTasks.COND_SPEED_LT, ScheduledTasks.COND_SPEED_ZERO)
     private fun motionCondition(condition: String): Boolean = condition in setOf(
         ScheduledTasks.COND_GEAR_EQ, ScheduledTasks.COND_SPEED_GT, ScheduledTasks.COND_SPEED_LT, ScheduledTasks.COND_SPEED_ZERO)
 
@@ -153,6 +157,7 @@ object AutomationEngine {
             charging = leapState()?.charging,
             locked = leapState()?.locked,
             dayOfWeek = dayOfWeek(System.currentTimeMillis()),
+            speedFenceAt = liveMotion?.let { maxOf(it.speedVetoAt, it.motionGapAt) } ?: 0L,
         )
     }
 
@@ -333,6 +338,11 @@ object AutomationEngine {
         val triggered = mutableListOf<ScheduledTask>()
         for (task in tasks) {
             if (!task.enabled || !ScheduledTasks.isAutomaticActionAllowed(task.action) || ScheduledTasks.isStartupCondition(task.condition)) continue
+            if (speedCondition(task.condition)) {
+                val previous = speedFences.put(task.id, snapshot.speedFenceAt)
+                if (previous != null && previous != snapshot.speedFenceAt ||
+                    previous == null && snapshot.speedFenceAt > 0L) motionGaps.add(task.id)
+            }
             val matched = matches(task, snapshot)
             if (matched == null) {
                 if (motionCondition(task.condition)) motionGaps.add(task.id)
@@ -384,6 +394,7 @@ object AutomationEngine {
     fun resetState() {
         lastMatched.clear()
         motionGaps.clear()
+        speedFences.clear()
         lastFiredAtMs.clear()
         lastIgnitionState = null
         repeatJobs.clear()
@@ -405,6 +416,7 @@ object AutomationEngine {
     fun resetTask(taskId: String) {
         lastMatched.remove(taskId)
         motionGaps.remove(taskId)
+        speedFences.remove(taskId)
         lastFiredAtMs.remove(taskId)
         repeatJobs.remove(taskId)
     }
@@ -491,6 +503,11 @@ object AutomationEngine {
                 current.target != job.task.target ||
                 current.repeatCount != job.task.repeatCount
             ) {
+                iterator.remove()
+                continue
+            }
+            // A hidden veto/recovery between ticks cannot renew an in-flight speed repeat.
+            if (speedCondition(current.condition) && speedFences[id] != snapshot.speedFenceAt) {
                 iterator.remove()
                 continue
             }

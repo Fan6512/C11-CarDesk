@@ -114,14 +114,6 @@ class TimestampedLeapSignalsTest {
             "1700000000.000 D/tag: mChargingState = 1",
         ), base).first
         val invalid = listOf(
-            "eventId: 10104 value: -1",
-            "eventId: 10104 value: 260.1",
-            "eventId: 11166 value: -1",
-            "eventId: 11166 value: 261",
-            "eventId: 10104 value: 1e309",
-            "node_name:speed--------setTextContent:-0.1",
-            "node_name:speed--------setTextContent:260.1",
-            "<speed type=\"float\">NaN</speed>",
             "<figure type=\"int\">-0.1</figure>",
             "<figure type=\"int\">100.1</figure>",
             "<figure type=\"int\">NaN</figure>",
@@ -315,6 +307,42 @@ class TimestampedLeapSignalsTest {
         val mixed = LeapSignals.merge(LeapState(), lines, base + 200, pairRawTpms = false).first
         assertTrue(mixed.rawTpms.pressures.isEmpty())
         assertEquals(s.rawTpms, LeapSignals.merge(s, lines, base + 300).first.rawTpms)
+    }
+
+    @Test
+    fun invalidSpeedVetoSurvivesRecoveryAndRejectsOldZero() {
+        val base = 1_700_000_000_000L
+        val zero = "1700000000.000 D/tag: eventId: 10104 value: 0"
+        val initial = LeapSignals.merge(LeapState(), listOf(zero), base).first
+        assertEquals(0f, initial.freshObservation(SignalKey.SPEED_KMH, base)?.value)
+        for (invalid in listOf("eventId: 10104 value: -1", "eventId: 10104 value: 260.1",
+            "eventId: 11166 value: -1", "eventId: 11166 value: 261", "eventId: 10104 value: 1e309",
+            "node_name:speed--------setTextContent:-0.1", "node_name:speed--------setTextContent:260.1",
+            "<speed type=\"float\">NaN</speed>")) {
+            val bad = "1700000001.000 D/tag: " + invalid
+            val veto = LeapSignals.merge(initial, listOf(bad), base + 1000).first
+            assertEquals(base + 1000, veto.speedVetoAt)
+            assertNull(veto.freshObservation(SignalKey.SPEED_KMH, base + 1000))
+            assertNull(veto.speedKmh)
+            val replay = LeapSignals.merge(veto, listOf(zero), base + 2000).first
+            assertNull(replay.freshObservation(SignalKey.SPEED_KMH, base + 2000))
+            val fresh = LeapSignals.merge(initial, listOf(bad, "1700000002.000 D/tag: eventId: 10104 value: 0"), base + 2000).first
+            assertEquals(base + 1000, fresh.speedVetoAt)
+            assertEquals(0f, fresh.freshObservation(SignalKey.SPEED_KMH, base + 2000)?.value)
+        }
+        val unrelated = LeapSignals.merge(initial, listOf("1700000001.000 D/tag: eventId: 3160 value: 60"), base + 1000).first
+        assertEquals(0L, unrelated.speedVetoAt)
+        assertEquals(0f, unrelated.freshObservation(SignalKey.SPEED_KMH, base + 1000)?.value)
+        assertNull(unrelated.freshObservation(SignalKey.SPEED_KMH, base + 15_001))
+        val conflict = LeapSignals.merge(initial, listOf("1700000000.000 D/tag: eventId: 10104 value: 1"), base).first
+        assertEquals(base, conflict.speedVetoAt)
+        assertNull(conflict.freshObservation(SignalKey.SPEED_KMH, base))
+        val e = SignalFusionEngine()
+        assertTrue(e.offer(SignalKey.SPEED_KMH, 0f, SignalOrigin.LOCAL_LOG, base))
+        e.vetoLocalMotion(SignalKey.SPEED_KMH, base + 1000)
+        assertNull(e.resolve(SignalKey.SPEED_KMH, base + 1000))
+        assertFalse(e.offer(SignalKey.SPEED_KMH, 0f, SignalOrigin.LOCAL_LOG, base))
+        assertTrue(e.offer(SignalKey.SPEED_KMH, 20f, SignalOrigin.LOCAL_LOG, base + 2000))
     }
 
 }
