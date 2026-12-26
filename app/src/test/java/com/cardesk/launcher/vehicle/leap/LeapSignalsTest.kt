@@ -45,14 +45,12 @@ class LeapSignalsTest {
     }
 
     @Test
-    fun `电量三个 eventId 都收 SOC 优先`() {
-        // 只有 SOE（3162）时也能出数
-        assertEquals(71, merge("eventId: 3162 value: 71").socPercent)
-        // 真实 SOC（3160）到了就覆盖
-        assertEquals(
-            68,
-            merge("eventId: 3162 value: 71", "eventId: 3160 value: 68").socPercent,
-        )
+    fun `SOE 不属于 SOC 保留真实电量与百分比兜底`() {
+        assertNull(merge("eventId: 3162 value: 71").socPercent)
+        assertEquals(71, merge("eventId: 3165 value: 71").socPercent)
+        assertEquals(68, merge("eventId: 3165 value: 71", "eventId: 3160 value: 68").socPercent)
+        assertEquals(68, merge("eventId: 3162 value: 71", "eventId: 3160 value: 68").socPercent)
+        assertEquals(68, merge("eventId: 3160 value: 68", "eventId: 3162 value: 0").socPercent)
     }
 
     @Test
@@ -65,12 +63,17 @@ class LeapSignalsTest {
     }
 
     @Test
-    fun `车外温度优先环境温度 不吃 PTC 出口温度`() {
+    fun `环境温度与主驾设定温度分离 PTC 不能兜底`() {
+        assertNull(merge("eventId: 33110 value: 55").outsideTempC)
+        assertNull(merge("eventId: 28110 value: 26").tempDriverC)
+        assertNull(merge("eventId: 28110 value: 70").tempDriverC)
+        assertEquals(4f, merge("eventId: 16106 value: 4", "eventId: 33110 value: 55").outsideTempC)
         val s = merge(
-            "eventId: 33110 value: 55",   // PTC 出口温度（不是环境温度）
-            "eventId: 28110 value: 4",    // HVAC 环境温度
+            "--------node_name:LeftTempValue--------setTextContent:22",
+            "eventId: 33110 value: 55", "eventId: 28110 value: 4", "eventId: 33110 value: 50",
         )
         assertEquals(4f, s.outsideTempC)
+        assertEquals(22f, s.tempDriverC)
     }
 
     @Test

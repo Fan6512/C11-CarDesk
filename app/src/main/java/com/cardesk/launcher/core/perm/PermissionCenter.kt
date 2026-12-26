@@ -10,7 +10,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
-import com.cardesk.launcher.core.Permissions
 import com.cardesk.launcher.core.Prefs
 import com.cardesk.launcher.core.a11y.LeapA11y
 import com.cardesk.launcher.core.log.LogTags
@@ -18,9 +17,7 @@ import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.core.media.NotificationAccess
 import com.cardesk.launcher.vehicle.leap.LeapIo
 import com.cardesk.launcher.vehicle.leap.LeapLink
-import com.cardesk.launcher.vehicle.leap.LeapShell
 import com.cardesk.launcher.vehicle.leap.PermGrant
-import com.cardesk.launcher.vehicle.leap.PrivilegeBridge
 
 /**
  * 统一权限探针与授予中心。
@@ -33,10 +30,9 @@ import com.cardesk.launcher.vehicle.leap.PrivilegeBridge
  *    `MODE_ERRORED(2)`（上游 `appOpsModeName` 注释已指出）。因此只有明确的 `MODE_IGNORED(1)` 才判「AppOps 拦截」，
  *    读不到（ERRORED / 异常 / null）时退回 permission grant 结果，避免制造永远授不掉的假阴性。
  * 3. [PermGrant.secureGranted] 只读检查可能假阴性，未确认项仅供手动复核。
- * 4. **本类绝不主动弹 USB 调试框**：`grantViaShellBlocking` 只借用**已经连上**的 `LeapLink` 或底座 `/api/exec`。
- *    无线 ADB 开启与有边界的一次性「允许 USB 调试」授权框由 [AutoAdbPermissioner] 统一编排（用户已确认允许该框按边界弹出）。
- *
- * 注意：[checkAll]、[tryPrivilegedSelfGrant]、[grantViaShellBlocking] 含跨进程 IPC / 文件写探针，**必须在后台线程调用**。
+ * 4. 普通权限面板只使用车主已连接的 ADB 补授开发权限；不打开调试端口，不借通用命令底座。
+ * 状态待确认时不猜测权限，不进行写入探针；普通权限通过 Android 系统窗口。
+ * 注意：checkAll 与授权回查均在后台线程调用。
  */
 object PermissionCenter {
 
@@ -85,7 +81,8 @@ object PermissionCenter {
             LogTags.SETTING,
             "权限自查完成",
             "summary" to PermCatalog.summary(out),
-            "missing" to PermCatalog.missingTitles(out).joinToString("/"),
+            "missing" to PermCatalog.deniedIds(out).joinToString("/"),
+            "unconfirmed" to PermCatalog.unconfirmedIds(out).joinToString("/"),
         )
         return out
     }
@@ -106,10 +103,12 @@ object PermissionCenter {
                 val g = permGranted(app, "android.permission.READ_LOGS")
                 val mode = opMode(app, "android:read_logs")
                 val blocked = mode == AppOpsManager.MODE_IGNORED
-                PermItemStatus(
-                    id,
-                    granted = g && !blocked,
-                    detail = grantDetail("READ_LOGS", g, mode, blocked),
+                val allowed = mode == AppOpsManager.MODE_ALLOWED
+                val evidence = LeapIo.logReadEvidence()
+                PermCatalog.readLogsStatus(
+                    g, allowed, blocked,
+                    readable = evidence == com.cardesk.launcher.vehicle.leap.LogReadEvidence.READABLE,
+                    detail = grantDetail("READ_LOGS", g, mode, blocked) + " · " + evidence.label,
                 )
             }
             PermId.STORAGE -> {
@@ -235,106 +234,48 @@ object PermissionCenter {
         else -> mode.toString()
     }
 
-    // ------------------------------------------------------------------ 特权自授与 shell 批量授予
+    /** A live, user-established local debugging session is the only panel grant channel. */
+    fun shellChannelLabel(): String =
+        if (LeapLink.connected()) "已连接 ADB" else ""
 
-    /**
-     * 系统特权自授（不弹窗、不需要 ADB）：若本包是平台签名的 system app 且拿到 `SET_APPOP`，
-     * 反射 `AppOpsManager.setMode` 直接把定位/录音/悬浮窗/写设置 AppOps 打开；普通应用调用静默失败无副作用。
-     */
-    fun tryPrivilegedSelfGrant(context: Context) {
-        val app = context.applicationContext
-        runCatching { Permissions.tryGrantAppOps(app) }
-        runCatching { Permissions.tryGrantRecordAudioAppOps(app) }
-        val appOps = app.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return
-        val m = runCatching {
-            AppOpsManager::class.java.getMethod(
-                "setMode",
-                String::class.java,
-                Int::class.javaPrimitiveType,
-                String::class.java,
-                Int::class.javaPrimitiveType,
-            )
-        }.getOrNull() ?: return
-        val ops = listOf("android:system_alert_window", "android:write_settings", "android:read_logs")
-        for (op in ops) {
-            runCatching {
-                m.invoke(appOps, op, Process.myUid(), app.packageName, AppOpsManager.MODE_ALLOWED)
-            }
-        }
-    }
-
-    /** 当前可用的静默 shell 通道名称（空串 = 无可用静默通道）。 */
-    fun shellChannelLabel(): String = when {
-        runCatching { LeapLink.connected() }.getOrDefault(false) -> "静默 ADB"
-        PrivilegeBridge.online() -> "权限底座 /api/exec"
-        else -> ""
-    }
-
-    /**
-     * 在**后台线程**执行批量静默授权：
-     * 1. 先试系统特权 `setMode` 自授；
-     * 2. 对仍缺失的项，若 `LeapShell.available()`（已连 ADB 或底座在线）则**拼成一条脚本**一次执行——
-     *    走底座命令泵时只等一次泵周期（15~25s），而不是每项各等一次；
-     * 3. 清权限缓存并回读实测，绝不只看脚本 echo。
-     */
-    fun grantViaShellBlocking(
+    /** Apply only our developer permission allowlist through an already connected executor.
+     * All other permissions continue through Android's normal runtime/settings UI. */
+    internal fun grantViaShellBlocking(
         context: Context,
         ids: Collection<PermId>,
-        executor: ShellExecutor? = null,
+        executor: ShellExecutor,
         onProgress: (String) -> Unit = {},
-        channelName: String? = null,
+        channelName: String = "已连接 ADB",
     ): ShellGrantOutcome {
         val app = context.applicationContext
-        onProgress("正在尝试系统特权开启 AppOps…")
-        runCatching { tryPrivilegedSelfGrant(app) }
-
-        val targets = ids.toSet()
-        val afterSelf = checkAll(app, freshProbe = true).filter { it.id in targets }
-        val remaining = afterSelf.filter { !it.granted }.map { it.id }
-        if (remaining.isEmpty()) {
-            val all = checkAll(app)
-            return ShellGrantOutcome(all, shellTried = false, message = "所选权限均已具备")
+        val current = checkAll(app, freshProbe = true)
+        val targets = PermCatalog.adbGrantIds(ids)
+        val remaining = current.filter { it.id in targets && !it.granted }.map { it.id }.filterNot {
+            it == PermId.READ_LOGS && PermGrant.logGranted(app) && opMode(app, "android:read_logs") != AppOpsManager.MODE_IGNORED
         }
-
-        val directShell = executor ?: if (LeapShell.available()) {
-            ShellExecutor { script, timeout -> LeapShell.run(script, timeout) }
-        } else null
-
-        if (directShell == null) {
-            return ShellGrantOutcome(
-                statuses = checkAll(app),
-                shellTried = false,
-                message = "静默授权通道不可用（未连 ADB 且权限底座不在线）；可改走系统弹窗或设置页手动开启",
-            )
+        if (remaining.isEmpty()) {
+            return ShellGrantOutcome(current, false, "无需重复补授系统权限；实际日志待确认时可手动复核")
         }
 
         val pkg = app.packageName
-        val nl = NotificationAccess.candidateComponents(app)
-        val a11yFlat = LeapA11y.component(app).flattenToString()
-        val script = PermCatalog.buildShellScript(pkg, remaining, nl, a11yFlat)
-        val channel = channelName ?: (if (executor == null) shellChannelLabel().ifEmpty { "shell" } else "shell")
-        val slowHint = if (executor == null && channel != "静默 ADB") "（底座命令泵约需 15~25 秒）" else ""
-        onProgress("正在通过 $channel 批量授予 ${remaining.size} 项权限$slowHint…")
-        Logx.i(LogTags.SETTING, "开始静默批量授权", "ids" to remaining.joinToString(","), "channel" to channel)
-        val out = runCatching { directShell.run(script, 30_000L) }.getOrDefault("")
-
+        val script = PermCatalog.buildShellScript(pkg, remaining, emptyList(), "")
+        onProgress("正在通过已连接 ADB 补授权，完成后逐项回查…")
+        val out = runCatching { executor.run(script, 30_000L) }.getOrDefault("")
+        if (PermId.READ_LOGS in remaining) LeapIo.requestLogReadRetry()
         PermGrant.invalidateProbe()
-        // 让车控 IO 把之前记下的「写设置/读日志被拦截」锁清掉，切回直连
         runCatching { LeapIo.refreshChannelLocks() }
         val fresh = checkAll(app, freshProbe = true)
         val pending = remaining.filter { id -> fresh.none { st -> st.id == id && st.granted } }
-        val unconfirmed = fresh.filter { it.id in pending && it.unconfirmed }
+        val unknown = fresh.filter { it.id in pending && it.unconfirmed }
         val msg = when {
-            pending.isEmpty() -> "静默授权完成，所选 ${remaining.size} 项已全部生效"
-            unconfirmed.isNotEmpty() -> {
-                val titles = pending.map { PermCatalog.spec(it).title }.joinToString("、")
-                "已尝试授权，待确认或未生效：$titles。部分系统只读检测无法确认权限。"
-            }
+            pending.isEmpty() -> "ADB 补授权完成，所选 ADB 权限已回查"
+            unknown.isNotEmpty() -> "ADB 补授权结果部分待确认；未以写入探针推断权限"
             out.lineSequence().none { it.trim() == PermCatalog.SCRIPT_DONE_MARK } ->
-                "静默授权执行结果未确认，请查看权限自查或在系统设置中手动授权"
-            else -> "静默授权后部分权限未生效，请在权限面板查看各项结果"
+                "ADB 操作结果未确认，请检查连接或手动重查"
+            else -> "ADB 补授权后部分权限仍未生效，请逐项复核"
         }
-        return ShellGrantOutcome(fresh, shellTried = true, message = msg)
+        Logx.i(LogTags.SETTING, "权限补授权回查", "channel" to channelName, "pending" to pending.size)
+        return ShellGrantOutcome(fresh, true, msg)
     }
 
     // ------------------------------------------------------------------ 手动兜底：系统弹窗与设置页

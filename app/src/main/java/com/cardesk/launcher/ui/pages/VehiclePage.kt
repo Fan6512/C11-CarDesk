@@ -623,7 +623,7 @@ class VehiclePage(context: Context, private val pal: Palette) : FrameLayout(cont
                 String.format(java.util.Locale.US, "%,d km", it)
             } ?: "--",
         )
-        setTextIfChanged(speedValue, com.cardesk.launcher.vehicle.signal.VehicleSignalHub.speedKmh()?.let { "$it km/h" } ?: "--")
+        setTextIfChanged(speedValue, com.cardesk.launcher.vehicle.signal.VehicleSignalHub.speedForDisplay()?.let { "$it km/h" } ?: "--")
         // 瞬时功率：车机只给高压侧电压×电流，正数放电、负数充电。
         // 读不到就是 `--`，不拿 0 冒充分明没数据的情况。
         setTextIfChanged(

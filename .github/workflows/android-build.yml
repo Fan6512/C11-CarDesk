@@ -62,6 +62,10 @@ jobs:
             --tests "com.cardesk.launcher.ui.DriveModePanelTest" \
             --tests "com.cardesk.launcher.vehicle.powertrain.*" \
             --tests "com.cardesk.launcher.vehicle.signal.*" \
+            --tests "com.cardesk.launcher.vehicle.leap.LeapSignalsTest" \
+            --tests "com.cardesk.launcher.vehicle.leap.AdbConnectionFenceTest" \
+            --tests "com.cardesk.launcher.vehicle.leap.BoundedProcessReadTest" \
+            --tests "com.cardesk.launcher.vehicle.leap.LogReadBackoffTest" \
             --tests "com.cardesk.launcher.core.perm.*" \
             --tests "com.cardesk.launcher.blind.*" \
             --tests "com.cardesk.launcher.core.log.LogAnalyzerTest" \

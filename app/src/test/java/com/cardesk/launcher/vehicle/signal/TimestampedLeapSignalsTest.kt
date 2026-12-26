@@ -209,4 +209,26 @@ class TimestampedLeapSignalsTest {
         assertEquals(7.2f, engine.resolveFloat(SignalKey.AVG_OIL_L100, base)?.value)
         assertNull(engine.resolveFloat(SignalKey.AVG_OIL_L100, base + SignalKey.AVG_OIL_L100.staleMs + 1))
     }
+
+    @Test
+    fun `SOE never creates or refreshes SOC observation or BEV evidence`() {
+        val base = 1_700_000_000_000L
+        val soe = "1700000001.000 D/tag: eventId: 3162 value: 71"
+        val only = LeapSignals.merge(LeapState(), listOf(soe), base + 1000).first
+        assertNull(only.socPercent)
+        assertNull(only.freshObservation(SignalKey.SOC_PERCENT, base + 1000))
+        val evidence = com.cardesk.launcher.vehicle.powertrain.PowertrainEvidence.of(
+            socPercent = (only.freshObservation(SignalKey.SOC_PERCENT, base + 1000)?.value as? Number)?.toInt(),
+            rangeEvKm = (only.freshObservation(SignalKey.RANGE_EV_KM, base + 1000)?.value as? Number)?.toInt())
+        assertFalse(evidence.socValid)
+        assertEquals(com.cardesk.launcher.vehicle.powertrain.PowertrainType.UNKNOWN,
+            com.cardesk.launcher.vehicle.powertrain.PowertrainDetector.decideLocal(evidence, base + 1000).type)
+
+        val real = LeapSignals.merge(LeapState(), listOf(
+            "1700000000.000 D/tag: eventId: 3160 value: 65"), base).first
+        val later = LeapSignals.merge(real, listOf(soe), base + 1000).first
+        assertEquals(real.observations, later.observations)
+        assertEquals(65, later.socPercent)
+        assertNull(later.freshObservation(SignalKey.SOC_PERCENT, base + SignalKey.SOC_PERCENT.staleMs + 1))
+    }
 }

@@ -8787,7 +8787,9 @@ fun toggleCam360() {
             fuelLiters = lastVehicleInfo?.fuelLiters?.takeIf { ptCaps.showFuelPercent && hubFuel != null && hubFuel == lastVehicleInfo?.fuelPercent },
             fuelPercent = if (ptCaps.showFuelPercent) hubFuel else null,
         )
-        quickPanel?.refresh(infoForPanel)
+        quickPanel?.refresh(infoForPanel,
+            gearDisplay = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.gearForDisplay(),
+            speedDisplay = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.speedForDisplay())
     }
 
     /**

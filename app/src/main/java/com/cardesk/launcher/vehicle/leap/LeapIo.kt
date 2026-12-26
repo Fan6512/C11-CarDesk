@@ -3,11 +3,10 @@ package com.cardesk.launcher.vehicle.leap
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import android.os.SystemClock
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.core.perm.ManualGrantReadback
-import java.io.BufferedReader
-import java.io.InputStreamReader
 
 /**
  * 零跑车控的**通道选择层**：同一件事，先试「直连」，不行再走 ADB。
@@ -51,21 +50,10 @@ object LeapIo {
     @Volatile
     private var broadcastBlocked = false
 
-    /** 直接 fork `logcat` 读不到系统日志（只看到本进程那几行），试一次就够。 */
-    @Volatile
-    private var logcatBlocked = false
-
-    /**
-     * 直读被判定不可用后，**隔多久再试一次**（毫秒）。
-     *
-     * 第三百四十轮修：原来 `logcatBlocked` 是永久的开关，一旦某次判定失败，
-     * 这台机器上就再也回不到直读 —— 而失败原因可能只是「那一轮恰好没有车辆事件」。
-     * 现在改成时间窗，到点自动重试。
-     */
-    private const val LOGCAT_RETRY_MS = 60_000L
-
-    @Volatile
-    private var logcatBlockedUntil = 0L
+    // Manifest permission and actual readable logd output are separate evidence.
+    private val logReadBackoff = LogReadBackoff()
+    private var lastProbeGrant: Boolean? = null
+    private val probeReset = java.util.concurrent.atomic.AtomicBoolean(false)
 
     @Volatile
     var settingsPath: Path = Path.NONE
@@ -114,33 +102,27 @@ object LeapIo {
      */
     internal fun grantNow(): ManualGrantReadback {
         val ctx = app ?: return ManualGrantReadback.UNAVAILABLE
-        if (!LeapShell.available()) return ManualGrantReadback.UNAVAILABLE
-        val pkg = ctx.packageName
-        // 不记录 shell 原文；仅解析完整回执行，权限仍以只读回查为准。
-        val out = runCatching {
-            LeapShell.run(
-                "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS; " +
-                    "pm grant $pkg android.permission.READ_LOGS; " +
-                    // 2.0.58：`WRITE_SETTINGS` 是「特殊应用访问」，`pm grant` 授不了，
-                    // 只能改 appop。授好之后快捷面板的屏幕亮度就是**直连写**
-                    // （不用每次拖滑杆都等一次 shell 往返）。
-                    "appops set $pkg WRITE_SETTINGS allow; " +
-                    "echo grant-done",
-                15_000,
-            )
-        }.getOrDefault("")
-        // 无论脚本是否返回哨兵，仅在权限已确认时解除对应直连锁。
-        refreshChannelLocks()
-        val completed = out.lineSequence().any { it.trim() == "grant-done" }
         val secure = PermGrant.secureGranted(ctx)
         val logs = PermGrant.logGranted(ctx)
-        Logx.i(
-            LogTags.VEHICLE, "借 shell 自授权",
-            "completed" to completed,
-            "secure" to secure,
-            "logs" to logs,
+        val logNeedsGrant = !logs || com.cardesk.launcher.core.perm.PermissionCenter.opMode(ctx, "android:read_logs") ==
+            android.app.AppOpsManager.MODE_IGNORED
+        val targets = mutableListOf<com.cardesk.launcher.core.perm.PermId>()
+        if (!secure) targets.add(com.cardesk.launcher.core.perm.PermId.SECURE_SETTINGS)
+        if (logNeedsGrant) targets.add(com.cardesk.launcher.core.perm.PermId.READ_LOGS)
+        if (targets.isEmpty()) return ManualGrantReadback.fromChecks(
+            false, secure, logs, readable = logReadEvidence() == LogReadEvidence.READABLE,
         )
-        return ManualGrantReadback.fromChecks(completed, secure, logs)
+        val connection = LeapLink.authorizedConnection() ?: return ManualGrantReadback.UNAVAILABLE
+        val script = com.cardesk.launcher.core.perm.PermCatalog.buildShellScript(ctx.packageName, targets, emptyList(), "")
+        val out = connection.shell(script, 15_000) ?: return ManualGrantReadback.NOT_CONFIRMED
+        if (!connection.isCurrent()) return ManualGrantReadback.NOT_CONFIRMED
+        if (logNeedsGrant) requestLogReadRetry()
+        refreshChannelLocks()
+        val completed = out.lineSequence().any { it.trim() == com.cardesk.launcher.core.perm.PermCatalog.SCRIPT_DONE_MARK }
+        return ManualGrantReadback.fromChecks(
+            completed, PermGrant.secureGranted(ctx), PermGrant.logGranted(ctx),
+            readable = logReadEvidence() == LogReadEvidence.READABLE,
+        )
     }
 
     /** 给 [SpeechCtl] / [LeapStates] 用的上下文（同一份 applicationContext）。 */
@@ -156,10 +138,6 @@ object LeapIo {
         if (settingsBlocked && PermGrant.secureGranted(ctx)) {
             settingsBlocked = false
             Logx.i(LogTags.VEHICLE, "写设置已获权限，改回直连")
-        }
-        if (logcatBlocked && PermGrant.logGranted(ctx)) {
-            logcatBlocked = false
-            Logx.i(LogTags.VEHICLE, "读日志已获权限，改回直读")
         }
     }
 
@@ -340,22 +318,13 @@ object LeapIo {
         // 权限到位后这条直读是**真能看见系统日志**的（READ_LOGS 已授予），
         // 于是完全不用 ADB —— 也就不会再触发 USB 授权弹窗。
         refreshChannelLocks()
-        if (!logcatBlocked || System.currentTimeMillis() >= logcatBlockedUntil) {
-            val direct = directLogcat()
-            if (direct != null) {
-                logcatBlocked = false
-                logPath = Path.DIRECT
-                return LogDump(direct, Path.DIRECT)
-            }
-            if (!logcatBlocked) {
-                logcatBlocked = true
-                logcatBlockedUntil = System.currentTimeMillis() + LOGCAT_RETRY_MS
-                Logx.i(LogTags.VEHICLE, "直读 logcat 本轮不可用，60 秒后重试（期间走 ADB / 日志文件）")
-            }
+        tryDirectLogcat()?.let {
+            logPath = Path.DIRECT
+            return LogDump(it, Path.DIRECT)
         }
         // ② /sdcard/leap_logcat：车机日志服务落的文件，**不需要 READ_LOGS**，
         //    只要存储权限 —— 车友那份 App 就是靠它读车辆信息的。
-        val fromFile = LogFileChannel.readBatch(logcatBlocked)
+        val fromFile = LogFileChannel.readBatch(logReadBackoff.lastProbeFailed())
         if (fromFile != null && (!LeapLink.connected() ||
                 LeapSignals.hasFreshSignal(fromFile.text, System.currentTimeMillis()))) {
             logPath = Path.FILE
@@ -399,9 +368,9 @@ object LeapIo {
      *
      * @return 原始日志文本；一条都读不到返回空串
      */
-    fun logDeepDump(): String {
+    fun logDeepDump(manual: Boolean = false): String {
         refreshChannelLocks()
-        directLogcat(LeapSpec.LOG_TAIL_DEEP, LeapSpec.LOG_TAGS_DEEP, 20_000)?.let {
+        tryDirectLogcat(LeapSpec.LOG_TAIL_DEEP, LeapSpec.LOG_TAGS_DEEP, 20_000, manual)?.let {
             logPath = Path.DIRECT
             return it
         }
@@ -426,20 +395,22 @@ object LeapIo {
      * 省掉一轮「改代码 → 出包 → 上车 → 还是 `--`」。
      */
     fun deepScanSummary(): String {
-        val txt = logDeepDump()
+        val txt = logDeepDump(manual = true)
         if (txt.isBlank()) {
             lastDeepScan = "抓不到日志（" + statusLine() + "）"
             return lastDeepScan
         }
         val lines = txt.lineSequence().filter { it.isNotBlank() }.toList()
         fun hit(vararg keys: String): Int = lines.count { l -> keys.any { l.contains(it) } }
-        val soc = hit("eventId: 3160", "eventId: 3162", "<figure", "node_name:figure")
+        val soc = hit("eventId: 3160", "eventId: 3165", "<figure", "node_name:figure")
+        val soe = hit("eventId: 3162")
         val range = hit("eventId: 301 ", "<rangeStandard", "<rangeDynamic", "rangeStandard", "rangeDynamic")
         val fuel = hit("eventId: 3161", "<fuel")
         val energy = hit("updateEnergyData", "CHARGE_REMAIN_DISTANCE")
         val summary = buildString {
             append("深挖 ").append(lines.size).append(" 行：")
-            append("电量 ").append(if (soc > 0) "有($soc)" else "无")
+            append("SOC ").append(if (soc > 0) "有($soc)" else "无")
+            append(" · SOE(非SOC) ").append(if (soe > 0) "有($soe)" else "无")
             append(" · 续航 ").append(if (range > 0) "有($range)" else "无")
             append(" · 油量 ").append(if (fuel > 0) "有($fuel)" else "无")
             append(" · 能耗 ").append(if (energy > 0) "有($energy)" else "无")
@@ -450,126 +421,101 @@ object LeapIo {
         return summary
     }
 
-    private fun directLogcat(
-        tail: Int = LeapSpec.LOG_TAIL,
-        tags: String = LeapSpec.LOG_TAGS,
-        maxLines: Int = 4_000,
-    ): String? {
-        return try {
-            // 和 shell 那条用**同一个 tag 过滤器**：不滤的话每秒两万行全读进来再挑，
-            // 光是字符串扫描就能把一个核吃掉（这台车机是 MSM8996）。
-            val cmd = ArrayList<String>(16)
-            cmd.add("logcat")
-            cmd.add("-d")
-            cmd.add("-b")
-            cmd.add("all")
-            cmd.add("-v")
-            cmd.add("epoch")
-            cmd.add("-t")
-            cmd.add(tail.toString())
-            tags.split(' ').filter { it.isNotBlank() }.forEach {
-                cmd.add("-s")
-                cmd.add(it)
+    /** System declarations and verified logd output are distinct evidence. */
+    internal fun logReadEvidence(): LogReadEvidence = logReadBackoff.evidence()
+    internal fun logReadObservation(): String = logReadEvidence().label
+
+    internal fun requestLogReadRetry() {
+        probeReset.set(true)
+        logReadBackoff.requestRetry()
+    }
+
+    private data class LogProbe(val text: String?, val evidence: LogReadEvidence)
+    private val processRead = BoundedProcessRead()
+    private const val LOG_IO_TIMEOUT_MS = 3_000L
+
+    /** All direct probes share one flight and one short monotonic wall budget, including fallback. */
+    private fun runLogProbe(manual: Boolean, read: (IoDeadline) -> LogProbe): LogProbe? {
+        val declared = app?.let { PermGrant.logGranted(it) } ?: false
+        if (!logReadBackoff.begin(SystemClock.elapsedRealtime(), declared, manual)) return null
+        val previousFailure = logReadBackoff.lastProbeFailed()
+        val resetRequested = probeReset.getAndSet(false)
+        if (manual || previousFailure || resetRequested || lastProbeGrant != declared) probeAt = -1L
+        lastProbeGrant = declared
+        var result = LogProbe(null, LogReadEvidence.UNCONFIRMED)
+        try {
+            result = read(IoDeadline(SystemClock::elapsedRealtime, LOG_IO_TIMEOUT_MS))
+            if (result.evidence != LogReadEvidence.READABLE && !previousFailure) {
+                Logx.i(LogTags.VEHICLE, "直读 logcat 本轮未确认，60 秒后重试（期间走 ADB / 日志文件）")
             }
-            val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
-            val sb = StringBuilder()
-            BufferedReader(InputStreamReader(p.inputStream, "UTF-8")).use { r ->
-                var n = 0
-                while (n < maxLines) {
-                    val line = r.readLine() ?: break
-                    sb.append(line).append('\n')
-                    n++
-                }
-            }
-            runCatching { p.waitFor() }
-            if (seesSystemLog(sb)) sb.toString() else null
-        } catch (t: Throwable) {
-            null
+            return result
+        } finally {
+            logReadBackoff.finish(SystemClock.elapsedRealtime(), result.evidence)
         }
     }
 
-    /**
-     * 判据：这段日志里有没有**别的进程**的东西。
-     *
-     * ## 第三百四十轮修正
-     *
-     * 原来只看「有没有 C11 那几个 tag / ActivityManager / zygote」，于是
-     * **这一轮恰好没有车辆事件时会被误判成「没权限」**，然后把直读永久关掉 ——
-     * 界面上就是车辆信息一片空白。
-     *
-     * 现在改成三层判定：
-     * 1. 输出里明确带错误字样（`Unable to open log device` / `Permission denied`…）→ 不可用；
-     * 2. 输出里出现已知车辆 tag → 可用；
-     * 3. 其它情况（含**空输出**）→ 跑一次便宜的探针，看 brief 行里的 pid
-     *    有没有不是本进程的（结果缓存 5 分钟，不会每轮都探）。
-     */
-    private fun seesSystemLog(sb: StringBuilder): Boolean {
-        val s = sb.toString()
-        if (s.isBlank()) return probeCanSeeSystem()
-        if (LOG_ERROR_HINTS.any { s.contains(it, true) }) return false
-        if (KNOWN_LOG_TAGS.any { s.contains(it) }) return true
-        return probeCanSeeSystem()
+    private fun tryDirectLogcat(
+        tail: Int = LeapSpec.LOG_TAIL,
+        tags: String = LeapSpec.LOG_TAGS,
+        maxLines: Int = 4_000,
+        manual: Boolean = false,
+    ): String? = runLogProbe(manual) { deadline ->
+        directLogcat(tail, tags, maxLines, deadline)
+    }?.takeIf { it.evidence == LogReadEvidence.READABLE && logReadEvidence() == LogReadEvidence.READABLE }?.text
+
+    /** Explicit user recheck. No duplicate child if a direct probe is already in progress. */
+    internal fun verifyDirectLogRead(): Boolean =
+        runLogProbe(true) { deadline -> LogProbe(null, probeCanSeeSystem(deadline)) }?.evidence == LogReadEvidence.READABLE &&
+            logReadEvidence() == LogReadEvidence.READABLE
+
+    private fun directLogcat(tail: Int, tags: String, maxLines: Int, deadline: IoDeadline): LogProbe {
+        val cmd = mutableListOf("logcat", "-d", "-b", "all", "-v", "epoch", "-t", tail.toString())
+        tags.split(' ').filter { it.isNotBlank() }.forEach { cmd.add("-s"); cmd.add(it) }
+        val result = processRead.read(cmd, deadline, maxLines)
+            ?: return LogProbe(null, LogReadEvidence.UNCONFIRMED)
+        val evidence = inspectProcess(result, EPOCH_PID)
+        if (evidence == LogReadEvidence.READABLE) return LogProbe(result.text, evidence)
+        if (evidence == LogReadEvidence.DENIED || !result.complete || result.exitCode != 0)
+            return LogProbe(null, evidence)
+        // No relevant event may be emitted while stationary. Check actual other-process PID.
+        val fallback = probeCanSeeSystem(deadline)
+        return LogProbe(result.text.takeIf { fallback == LogReadEvidence.READABLE }, fallback)
     }
 
-    private val LOG_ERROR_HINTS = arrayOf(
-        "Unable to open log device", "Permission denied", "not allowed",
-        "logcat: invalid option", "couldn't open",
-    )
-
-    private val KNOWN_LOG_TAGS = arrayOf(
-        "C11CarSomeIp", "C11CarXml", "C11SmartXml", "C11SmartContrl", "C11AirConditioner",
-        "ActivityManager", "zygote", "Zygote",
-    )
-
-    /** brief 行格式：`D/Tag( 1234): msg` —— 提取 pid。 */
+    private val EPOCH_PID = Regex("""^\s*\d+(?:\.\d+)?\s+(\d+)\s+\d+\s+""")
     private val BRIEF_PID = Regex("""\(\s*(\d+)\)\s*:""")
 
-    @Volatile
-    private var probeResult = false
+    private fun inspectProcess(result: ProcessOutput, pidPattern: Regex): LogReadEvidence {
+        val lines = result.text.lineSequence()
+        val denied = lines.any { raw ->
+            val line = raw.trim()
+            val diagnostic = line.startsWith("logcat:", true) || line.startsWith("Unable to open log", true) ||
+                line.equals("Permission denied", true)
+            diagnostic && (line.contains("Permission denied", true) || line.contains("not allowed", true))
+        }
+        if (denied) return LogReadEvidence.DENIED
+        if (!result.complete || result.exitCode != 0) return LogReadEvidence.UNCONFIRMED
+        val myPid = android.os.Process.myPid()
+        return if (result.text.lineSequence().any { line ->
+            val pid = pidPattern.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            pid != null && pid != myPid
+        }) LogReadEvidence.READABLE else LogReadEvidence.UNCONFIRMED
+    }
 
-    @Volatile
-    private var probeAt = 0L
+    @Volatile private var probeResult = LogReadEvidence.NOT_TESTED
+    @Volatile private var probeAt = -1L
 
-    /**
-     * 探针：抓 200 行**不限 tag** 的日志，看有没有任何一条不是本进程打的。
-     *
-     * 成本约 30~80ms，结果缓存 [PROBE_TTL_MS]，不会拖慢 900ms 的轮询。
-     */
-    private fun probeCanSeeSystem(): Boolean {
-        val now = System.currentTimeMillis()
-        if (now - probeAt < PROBE_TTL_MS) return probeResult
-        probeAt = now
-        val result = runCatching {
-            val p = ProcessBuilder("logcat", "-d", "-v", "brief", "-t", "200")
-                .redirectErrorStream(true).start()
-            val myPid = android.os.Process.myPid()
-            var sawOther = false
-            var sawError = false
-            val r = BufferedReader(InputStreamReader(p.inputStream, "UTF-8"))
-            try {
-                var n = 0
-                while (n < 220) {
-                    val line = r.readLine() ?: break
-                    n++
-                    if (LOG_ERROR_HINTS.any { line.contains(it, true) }) {
-                        sawError = true
-                        break
-                    }
-                    val pid = BRIEF_PID.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    if (pid != null && pid != myPid) {
-                        sawOther = true
-                        break
-                    }
-                }
-            } finally {
-                runCatching { r.close() }
-            }
-            runCatching { p.waitFor() }
-            sawOther && !sawError
-        }.getOrDefault(false)
-        probeResult = result
-        Logx.i(LogTags.VEHICLE, "logcat 直读探针", "可读系统日志" to result)
-        return result
+    /** Bounded brief PID probe; positive cache is only previously observed evidence. */
+    private fun probeCanSeeSystem(deadline: IoDeadline): LogReadEvidence {
+        val now = SystemClock.elapsedRealtime()
+        if (probeAt >= 0L && now - probeAt < PROBE_TTL_MS) return probeResult
+        if (deadline.remaining() == 0L) return LogReadEvidence.UNCONFIRMED
+        val result = processRead.read(listOf("logcat", "-d", "-v", "brief", "-t", "200"), deadline, 220)
+        val observed = result?.let { inspectProcess(it, BRIEF_PID) } ?: LogReadEvidence.UNCONFIRMED
+        probeAt = SystemClock.elapsedRealtime()
+        probeResult = observed
+        Logx.i(LogTags.VEHICLE, "logcat 直读探针", "可读系统日志" to (observed == LogReadEvidence.READABLE))
+        return observed
     }
 
     private const val PROBE_TTL_MS = 300_000L
@@ -614,10 +560,10 @@ object LeapIo {
         }
         val ctx = app
         val perm = if (ctx == null) "权限未知" else {
-            "权限 " + (if (PermGrant.logGranted(ctx)) "日志✓" else "日志✗") +
+            "系统声明 " + (if (PermGrant.logGranted(ctx)) "日志已授" else "日志未授") +
                 (if (PermGrant.secureGranted(ctx)) " 设置✓" else " 设置待确认")
         }
-        return "$perm · 日志 " + name(logPath) + " · 设置 " + name(settingsPath) +
+        return "$perm · " + logReadObservation() + " · 日志 " + name(logPath) + " · 设置 " + name(settingsPath) +
             " · 广播 " + name(broadcastPath) +
             " · " + SomeIpCtl.statusLine() +
             " · 文件 " + LogFileChannel.statusLine() +

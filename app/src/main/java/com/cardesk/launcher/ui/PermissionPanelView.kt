@@ -31,16 +31,9 @@ import java.util.ArrayDeque
 /**
  * 权限自查与一键授权面板（风格对齐 [NavSlotDialog]：全屏遮罩 + Palette/Skin 圆角面板，1920×1080 设计坐标）。
  *
- * 交互规则：
- * - **自动开通模式**（启动缺必需/推荐权限自动弹出时）：面板打开即后台跑 [AutoAdbPermissioner]：
- *   已有 ADB/底座直接 shell 批量授 → 静默 ADB 连接 → 未开 5555 时调用内嵌已授权原生组件开无线 ADB →
- *   未信任公钥时按「每次开机/会话最多一次」弹一次「允许 USB 调试」→ 连上后直连 ADB 批量授并回读。
- *   自动模式下**不**自动连环弹运行时框或跳设置页；全部就绪后自动收起面板，不影响驾驶。
- * - **「一键授权全部缺失」**：走同一开通流程（手动模式允许重试与再次请求公钥授权）；剩余可用系统弹窗申请的
- *   运行时权限（定位 → 存储 → 录音）**严格串行**弹出；仍剩的特殊设置项明确提示逐行处理。
- * - **单项「去授权」**：对该项先走静默/ADB 流程，未成功则立刻走该项的系统弹窗或系统设置页。
- * - 从系统设置页返回桌面（`MainActivity.onResume`）会回调 [onHostResume] **自动复检刷新**，无需手动点重查。
- * - 关闭面板**不会**中断已在后台执行的授权，跑完会刷新 `PermissionCenter.lastSnapshot`（面板已关则 Toast 汇报）。
+ * 启动仅自查。批量处理仅包含确认缺失；待确认项逐项复核。
+ * 已连接且用户授权的 ADB 只补开发权限，普通权限走系统窗口或设置页。
+ * 关闭面板不再发起新的授权操作，已在途操作仍须正常完成回查。
  */
 class PermissionPanelView(
     context: Context,
@@ -227,21 +220,19 @@ class PermissionPanelView(
         summaryTv.text = PermCatalog.summary(statuses)
         val adbState = if (wifiAdbOnCached) "无线 ADB 开关已开" else "无线 ADB 未开启"
         channelTv.text = when {
-            channelLabelCached.isNotEmpty() -> "当前静默授权通道：$channelLabelCached · $adbState（可直接后台授予，无需逐个跳设置）"
-            else -> "当前通道：$adbState（缺少权限时将自动开通无线 ADB 并走一次性授权，也可点「去授权」用系统弹窗/设置页）"
+            channelLabelCached.isNotEmpty() -> "$channelLabelCached · $adbState（仅补开发权限；其他权限通过系统窗口）"
+            else -> "$adbState · ADB 未连接。请先在 ADB 调试页主动连接；普通权限可直接走系统窗口/设置页。"
         }
         updateAutoCheckBtn()
-        val missingRequired = PermCatalog.missingIds(statuses, PermTier.REQUIRED).size
+        val missingRequired = PermCatalog.deniedIds(statuses, PermTier.REQUIRED).size
         grantRequiredBtn.alpha = if (missingRequired > 0 && !granting) 1f else 0.45f
         grantAllBtn.text = when {
-            granting -> "正在自动开通并授权…"
-            missingIdsAll().isEmpty() -> "权限已全部就绪"
-            statuses.any { it.unconfirmed } -> "手动复核与授权"
-            else -> "一键授权全部缺失（${missingIdsAll().size} 项）"
+            granting -> "正在处理并回查授权…"
+            PermCatalog.allConfirmed(statuses) -> "权限已全部确认"
+            PermCatalog.deniedIds(statuses).isEmpty() -> "重新检查待确认项"
+            else -> "处理确认缺失（${PermCatalog.deniedIds(statuses).size} 项）"
         }
     }
-
-    private fun missingIdsAll(): List<PermId> = PermCatalog.missingIds(statuses)
 
     private fun renderList() {
         listCol.removeAllViews()
@@ -312,7 +303,7 @@ class PermissionPanelView(
         right.addView(statusPill, LinearLayout.LayoutParams(-2, 60))
 
         if (!st.granted) {
-            val goBtn = button("去授权", primary = true, width = 150, height = 60) {
+            val goBtn = button(if (st.unconfirmed) "复核/授权" else "去授权", primary = true, width = 150, height = 60) {
                 grantSingle(st.id)
             }
             right.addView(goBtn, LinearLayout.LayoutParams(150, 60).apply { leftMargin = 16 })
@@ -356,7 +347,10 @@ class PermissionPanelView(
     fun refreshStatuses(silent: Boolean) {
         if (checking || closed || granting) return
         checking = true
-        if (!silent) progressTv.text = "正在后台检查权限状态…"
+        if (!silent) {
+            progressTv.text = "正在后台检查权限状态…"
+            com.cardesk.launcher.vehicle.leap.LeapIo.requestLogReadRetry()
+        }
         val fallbackStatuses = statuses
         Thread({
             val app = activity.applicationContext
@@ -374,7 +368,7 @@ class PermissionPanelView(
                 if (!granting) progressTv.text = ""
                 renderList()
                 updateHeader()
-                if (missingIdsAll().isEmpty() && !notifiedAllReady) {
+                if (PermCatalog.allConfirmed(statuses) && !notifiedAllReady) {
                     notifiedAllReady = true
                     Toast.makeText(context, "所有权限均已就绪", Toast.LENGTH_SHORT).show()
                 }
@@ -384,19 +378,19 @@ class PermissionPanelView(
 
     private fun scheduleAutoCloseIfReady() {
         handler.postDelayed({
-            if (!closed && !granting && missingIdsAll().isEmpty()) close()
+            if (!closed && !granting && PermCatalog.allConfirmed(statuses)) close()
         }, AUTO_CLOSE_ALL_READY_MS)
     }
 
     private fun grantAll(requiredOnly: Boolean) {
         if (granting || closed || activeRuntimeCode != null || runtimeQueue.isNotEmpty()) return
         val ids = if (requiredOnly) {
-            PermCatalog.missingIds(statuses, PermTier.REQUIRED)
+            PermCatalog.deniedIds(statuses, PermTier.REQUIRED)
         } else {
-            missingIdsAll()
+            PermCatalog.deniedIds(statuses)
         }
         if (ids.isEmpty()) {
-            refreshStatuses(silent = true)
+            refreshStatuses(silent = false)
             return
         }
         granting = true
@@ -413,7 +407,7 @@ class PermissionPanelView(
         runShellThenFollowUp(listOf(id), single = true)
     }
 
-    /** 后台走自动 ADB 开通 + shell 批量授权；回主线程刷新，手动点击允许对剩余项接续运行时弹窗/设置页。 */
+    /** 用户主动发起后，仅借已连接 ADB 回查；其余权限走系统窗口。 */
     private fun runShellThenFollowUp(ids: List<PermId>, single: Boolean = false) {
         val snapshotOnMain = statuses
         Thread({
@@ -424,6 +418,7 @@ class PermissionPanelView(
                     ids = ids,
                     manual = true,
                     onProgress = { msg -> handler.post { if (!closed) progressTv.text = msg } },
+                    shouldContinue = { !closed },
                 )
             }.getOrElse {
                 PermissionCenter.ShellGrantOutcome(
@@ -449,8 +444,13 @@ class PermissionPanelView(
                 updateHeader()
                 Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
 
-                val stillMissing = ids.filter { id -> statuses.any { st -> st.id == id && !st.granted } }
-                if (stillMissing.isEmpty()) {
+                val stillMissing = PermCatalog.deniedIds(statuses).filter { it in ids }
+                val stillUnknown = PermCatalog.unconfirmedIds(statuses).filter { it in ids }
+                if (stillUnknown.isNotEmpty() && stillMissing.isEmpty()) {
+                    progressTv.text = "授权结果待确认：" + stillUnknown.joinToString("、") { PermCatalog.spec(it).title }
+                    return@post
+                }
+                if (stillMissing.isEmpty() && ids.all { id -> statuses.any { st -> st.id == id && st.granted } }) {
                     progressTv.text = "所选权限均已就绪"
                     scheduleAutoCloseIfReady()
                     return@post
@@ -458,12 +458,12 @@ class PermissionPanelView(
                 val batches = PermCatalog.runtimeBatches(stillMissing)
                 if (batches.isNotEmpty()) {
                     startRuntimeBatches(batches)
-                } else if (single) {
-                    // 单项授权且不支持运行时弹窗：直接帮用户跳到对应系统设置页
+                } else if (single && stillMissing.isNotEmpty()) {
+                    // 单项确认缺失且无运行时弹窗时走系统设置页。
                     openManualSettings(stillMissing.first(), quiet = true)
                 } else {
                     val titles = stillMissing.map { PermCatalog.spec(it).title }.joinToString("、")
-                    progressTv.text = "仍需手动开启：$titles（点对应行的「去授权」可直接跳转设置页）"
+                    if (titles.isNotEmpty()) progressTv.text = "仍需手动处理：$titles（待确认项请单独复核）"
                 }
             }
         }, "perm-center-grant").apply { isDaemon = true }.start()
