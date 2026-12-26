@@ -109,13 +109,20 @@ internal class AisParkedObservations(private val now: () -> Long) {
 /** Only a verified OEM coordinator for the actual camera resources may implement this port.
  * A local mutex, package signature, inactive window or READY/FINISHED is not such a coordinator. */
 internal fun interface AisAuthority {
-    /** Atomic revocable reservation. null = definite denial with NO claim; uncertain claim must throw. */
+    /** Atomic OEM revocable reservation for the very resources used by the capture worker.
+     * An authorized session/handle can be the grant; a second independent camera open cannot
+     * inherit it without a verified OEM contract. OEM precedence must be enforced by the provider.
+     * Arm and correlate loss/health notifications (or a verified equivalent) before exposing a
+     * Grant, including loss in flight.
+     * null = definite denial with NO claim; an ambiguous open, timeout or transport loss must throw. */
     fun reserve(): Grant?
 
     interface Grant {
-        /** Bounded, thread safe. Loss is irreversible for this token, including a revoke/regrant (ABA). */
+        /** Bounded, thread safe. Loss or loss of observation is irreversible for this session,
+         * even if a subsequent event reports recovery (ABA). Never infer ownership from no events. */
         fun stillOwned(): Boolean
-        /** True only for positive OEM handback acknowledgement for this exact token. */
+        /** True only for positive OEM handback acknowledgement for this exact reservation.
+         * Do not retry a consumed native handle or infer handback from local handle disposal. */
         fun returnConfirmed(): Boolean
     }
 }
