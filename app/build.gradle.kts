@@ -228,14 +228,22 @@ providers.gradleProperty("ais839Input").orNull?.let { input ->
     val script = rootProject.file("scripts/extract-ais839.py")
     val python = providers.gradleProperty("ais839Python").orElse(
         if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3")
+    val isWindows = System.getProperty("os.name").startsWith("Windows")
+    val suffix = if (isWindows) ".exe" else ""
     val staging = layout.buildDirectory.dir("generated/ais839/jni")
+    val checkPython = tasks.register<Exec>("checkAis839Python") {
+        // Use the selected executable verbatim (including paths with spaces), never shell commands.
+        commandLine(python.get(), "-c",
+            "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 'AIS packaging requires Python 3.8+; set -Pais839Python=...')")
+    }
     android.packaging.jniLibs.keepDebugSymbols.add("**/liblegacyais.so")
     val extract = tasks.register<Exec>("stageAis839") {
+        dependsOn(checkPython)
         inputs.files(apk, script)
         outputs.dir(staging)
         outputs.upToDateWhen { false }
         doFirst { project.delete(staging.get().asFile) }
-        commandLine(python.get(), script, apk, staging.get().file("arm64-v8a/liblegacyais.so").asFile)
+        commandLine(python.get(), "-B", script, apk, staging.get().file("arm64-v8a/liblegacyais.so").asFile)
     }
     android.sourceSets.getByName("debug").apply {
         manifest.srcFile("src/aisParked/AndroidManifest.xml")
@@ -247,7 +255,11 @@ providers.gradleProperty("ais839Input").orNull?.let { input ->
         group = "verification"
         description = "Build and verify the local opt-in debug APK archive (not for distribution)."
         dependsOn("assembleDebug")
-        commandLine(python.get(), script, "--verify-debug-output",
-            layout.buildDirectory.dir("outputs/apk/debug").get().asFile)
+        val buildTools = File(android.sdkDirectory, "build-tools/" + android.buildToolsVersion)
+        commandLine(python.get(), "-B", script, "--verify-debug-output",
+            layout.buildDirectory.dir("outputs/apk/debug").get().asFile,
+            File(buildTools, "aapt" + suffix),
+            File(System.getProperty("java.home"), "bin/java" + suffix),
+            File(buildTools, "lib/apksigner.jar"))
     }
 }

@@ -44,13 +44,14 @@ def verify_debug_output(directory):
     if len(apks) != 1:
         raise ValueError("Expected exactly one local debug APK")
     verify_package(apks[0])
-    print(f"Local AIS archive content verified: {apks[0].name}; NOT a release or vehicle acceptance")
+    return apks[0]
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--verify-debug-output":
-        verify_debug_output(Path(sys.argv[2]))
-    elif len(sys.argv) == 3:
+    if len(sys.argv) == 6 and sys.argv[1] == "--verify-debug-output":
+        from verify_ais839_artifact import check_final
+        check_final(verify_debug_output(Path(sys.argv[2])), *map(Path, sys.argv[3:]))
+    elif len(sys.argv) == 3 and sys.argv[1] != "--verify-debug-output":
         stage(Path(sys.argv[1]), Path(sys.argv[2]))
     else:
-        raise SystemExit("Usage: extract-ais839.py INPUT OUTPUT | --verify-debug-output DIRECTORY")
+        raise SystemExit("Usage: extract-ais839.py INPUT OUTPUT | --verify-debug-output DIRECTORY AAPT JAVA APKSIGNER_JAR")
