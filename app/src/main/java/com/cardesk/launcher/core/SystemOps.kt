@@ -51,26 +51,35 @@ object SystemOps {
         return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun isAvailable(context: Context, capability: Capability): Boolean {
-        val ok = when (capability) {
-            Capability.SYSTEM_UID -> isSystemUid(context)
-            else -> hasPermission(context, capability.permission) || isPlatformSigned(context)
+    /** Read-only authorization evidence, not confirmation that an operation will succeed. */
+    fun capabilityEvidence(context: Context, capability: Capability): com.cardesk.launcher.core.perm.SystemCapabilityEvidence {
+        val granted = capability.permission?.let { permission ->
+            runCatching { hasPermission(context, permission) }.getOrNull()
         }
-        // 排障场景：设置页显示「不可用」时，确认到底是缺权限还是签名不匹配
-        Logx.d(
-            LogTags.SYS,
-            "系统能力检测",
-            "capability" to capability.name,
-            "label" to capability.label,
-            "permission" to capability.permission,
-            "available" to ok,
+        val evidence = com.cardesk.launcher.core.perm.SystemCapabilityEvidence.assess(
+            granted, isPlatformSigned(context), isSystemUid(context),
+            uidCapability = capability == Capability.SYSTEM_UID,
+            unreliableReadback = capability == Capability.SECURE_SETTINGS,
         )
-        return ok
+        Logx.d(
+            LogTags.SYS, "系统授权自查",
+            "capability" to capability.name,
+            "authorization" to evidence.authorization.name,
+            "platformSigned" to evidence.platformSigned,
+            "systemUid" to evidence.systemUid,
+        )
+        return evidence
     }
 
-    /** 能力矩阵，用于设置页展示「当前构建能做什么」。 */
+    fun isAvailable(context: Context, capability: Capability): Boolean =
+        capabilityEvidence(context, capability).authorized
+
+    fun capabilityEvidenceReport(context: Context): List<Pair<Capability, com.cardesk.launcher.core.perm.SystemCapabilityEvidence>> =
+        Capability.entries.map { it to capabilityEvidence(context, it) }
+
+    /** Compatibility: boolean means authorization confirmed, not an operation's effect. */
     fun capabilityReport(context: Context): List<Pair<Capability, Boolean>> =
-        Capability.entries.map { it to isAvailable(context, it) }
+        capabilityEvidenceReport(context).map { (capability, evidence) -> capability to evidence.authorized }
 
     // ---------------------------------------------------------------- 静默安装
 

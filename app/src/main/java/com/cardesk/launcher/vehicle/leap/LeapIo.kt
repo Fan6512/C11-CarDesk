@@ -173,124 +173,93 @@ object LeapIo {
      *
      * 现在直写返回 false 也算失败，继续落到 shell 那条路，并且**回读校验**。
      */
-    fun putGlobal(key: String, value: Int): Boolean {
+    fun putGlobal(key: String, value: Int): Boolean = putGlobalOutcome(key, value).accepted
+
+    internal fun putGlobalOutcome(key: String, value: Int): WriteOutcome {
         val ctx = app
         refreshChannelLocks()
-        if (ctx != null && !settingsBlocked) {
-            try {
-                val written = Settings.Global.putString(ctx.contentResolver, key, value.toString())
-                if (written) {
-                    settingsPath = Path.DIRECT
-                    return true
-                }
-                Logx.w(LogTags.VEHICLE, "Settings.Global 直写被拒（返回 false），改走 ADB", "key" to key)
-            } catch (e: SecurityException) {
-                settingsBlocked = true
-                Logx.w(
-                    LogTags.VEHICLE, "Settings.Global 直写被拒，改走 ADB",
-                    "key" to key, "why" to (e.message ?: "SecurityException"),
-                )
-            } catch (t: Throwable) {
-                settingsBlocked = true
-                Logx.w(LogTags.VEHICLE, "Settings.Global 直写异常，改走 ADB", "key" to key, "err" to t.message)
-            }
+        // A connected, manually authorized ADB channel may be selected before attempting a write.
+        // Never jump to it (or a privileged relay) after Android rejects/partially handles a write.
+        val authorizedDirect = ctx != null && PermGrant.secureGranted(ctx)
+        if (!authorizedDirect && LeapLink.connected()) {
+            val result = LeapShell.runResult("settings put global $key $value; settings get global $key", 8_000, allowBridge = false)
+            if (result.outcome != WriteOutcome.ACCEPTED) return result.outcome
+            val last = result.out.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }
+            if (last != value.toString()) return WriteOutcome.UNCONFIRMED
+            settingsPath = Path.ADB
+            return WriteOutcome.ACCEPTED
         }
-        // ADB 只有在**已经连着**的时候才借用：为了写一个键去拉 adbd，
-        // 代价就是屏幕上再弹一次 USB 授权框，不能这么干。
-        if (!LeapLink.connected()) {
-            // 走车友权限底座（C11Privilege）的命令泵：uid=0，不需要 USB 授权框。
-            if (!PrivilegeBridge.online()) {
-                Logx.w(LogTags.VEHICLE, "写车控设置失败：权限/底座都不可用", "key" to key)
-                return false
+        if (ctx == null) return WriteOutcome.NOT_DISPATCHED
+        if (settingsBlocked) return WriteOutcome.DENIED
+        return try {
+            if (!Settings.Global.putString(ctx.contentResolver, key, value.toString()))
+                WriteOutcome.UNCONFIRMED
+            else {
+                settingsPath = Path.DIRECT
+                WriteOutcome.ACCEPTED
             }
-            val out = LeapShell.run(
-                "settings put global $key $value; settings get global $key", 12_000,
-            )
-            val last = out.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }
-            val ok = last == value.toString()
-            if (ok) settingsPath = Path.ADB
-            Logx.i(LogTags.VEHICLE, "写设置(底座 shell)", "key" to key, "ok" to ok)
-            return ok
+        } catch (_: SecurityException) {
+            settingsBlocked = true
+            WriteOutcome.DENIED
+        } catch (_: Exception) {
+            WriteOutcome.UNCONFIRMED
         }
-        val out = LeapLink.shell("settings put global $key $value; settings get global $key", 8_000)
-        val last = out.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }
-        val ok = last == value.toString()
-        if (ok) settingsPath = Path.ADB
-        return ok
     }
 
-    /** 发一条带 int extra 的官方广播。 */
+    private fun directBroadcast(send: (Context) -> Unit): WriteOutcome {
+        val ctx = app ?: return WriteOutcome.NOT_DISPATCHED
+        return try {
+            send(ctx)
+            broadcastBlocked = false
+            noteBroadcast(Path.DIRECT)
+            WriteOutcome.ACCEPTED
+        } catch (_: SecurityException) {
+            broadcastBlocked = true
+            WriteOutcome.DENIED
+        } catch (_: Exception) {
+            WriteOutcome.UNCONFIRMED
+        }
+    }
+
+    private fun broadcastReceipt(result: LeapShell.Result): WriteOutcome {
+        if (!result.outcome.accepted) return result.outcome
+        if (!result.out.contains("Broadcast completed") && !result.out.contains("result=0"))
+            return WriteOutcome.UNCONFIRMED
+        noteBroadcast(Path.ADB)
+        return WriteOutcome.ACCEPTED
+    }
+
+    /** Existing official broadcast. An authorized connection is chosen before dispatch. */
     fun broadcast(action: String, extra: String, value: Int): Boolean {
-        val ctx = app
-        if (ctx != null && !broadcastBlocked) {
-            try {
-                ctx.sendBroadcast(Intent(action).putExtra(extra, value))
-                broadcastPath = Path.DIRECT
-                return true
-            } catch (e: SecurityException) {
-                broadcastBlocked = true
-                Logx.w(
-                    LogTags.VEHICLE, "官方广播直发被拒，改走 ADB",
-                    "action" to action, "extra" to extra, "why" to (e.message ?: "SecurityException"),
-                )
-            } catch (t: Throwable) {
-                broadcastBlocked = true
-                Logx.w(LogTags.VEHICLE, "官方广播直发异常，改走 ADB", "action" to action, "err" to t.message)
-            }
+        if (LeapLink.connected()) {
+            val result = LeapShell.runResult("am broadcast -a $action --ei $extra $value", 10_000, allowBridge = false)
+            return broadcastReceipt(result).accepted
         }
-        if (!LeapShell.available()) return false
-        val out = LeapShell.run("am broadcast -a $action --ei $extra $value", 10_000)
-        return out.contains("Broadcast completed") || out.contains("result=0")
+        return directBroadcast { it.sendBroadcast(Intent(action).putExtra(extra, value)) }.accepted
     }
 
-    /** 发一条**无参数**的官方广播（例如 `com.leapmotor.speech.backtohome`）。 */
-    fun broadcastRaw(action: String): Boolean {
-        val ctx = app
-        if (ctx != null && !broadcastBlocked) {
-            try {
-                ctx.sendBroadcast(Intent(action))
-                broadcastPath = Path.DIRECT
-                return true
-            } catch (e: SecurityException) {
-                broadcastBlocked = true
-                Logx.w(LogTags.VEHICLE, "官方广播直发被拒，改走 ADB", "action" to action)
-            } catch (t: Throwable) {
-                broadcastBlocked = true
-                Logx.w(LogTags.VEHICLE, "官方广播直发异常，改走 ADB", "action" to action, "err" to t.message)
-            }
+    fun broadcastRaw(action: String): Boolean = broadcastRawOutcome(action).accepted
+
+    internal fun broadcastRawOutcome(action: String): WriteOutcome {
+        if (LeapLink.connected()) {
+            val result = LeapShell.runResult("am broadcast -a $action", 8_000, allowBridge = false)
+            return broadcastReceipt(result)
         }
-        if (!LeapShell.available()) return false
-        val out = LeapShell.run("am broadcast -a $action", 8_000)
-        return out.contains("Broadcast completed") || out.contains("result=0")
+        return directBroadcast { it.sendBroadcast(Intent(action)) }
     }
 
-    /** 讯飞语义通道（`handMessage`）：空调开关、童锁都走它。 */
     fun handMessage(json: String): Boolean {
-        val ctx = app
-        if (ctx != null && !broadcastBlocked) {
-            try {
-                ctx.sendBroadcast(
-                    Intent(LeapSpec.ACT_HAND)
-                        .setPackage(LeapSpec.PKG_SPEECH)
-                        .putExtra("value", json),
-                )
-                broadcastPath = Path.DIRECT
-                return true
-            } catch (e: SecurityException) {
-                broadcastBlocked = true
-                Logx.w(LogTags.VEHICLE, "handMessage 直发被拒，改走 ADB", "why" to (e.message ?: ""))
-            } catch (t: Throwable) {
-                broadcastBlocked = true
-                Logx.w(LogTags.VEHICLE, "handMessage 直发异常，改走 ADB", "err" to t.message)
-            }
+        if (LeapLink.connected()) {
+            val quoted = "'" + json.replace("'", "'\\''") + "'"
+            val result = LeapShell.runResult(
+                "am broadcast -a ${LeapSpec.ACT_HAND} -p ${LeapSpec.PKG_SPEECH} --es value $quoted",
+                10_000, allowBridge = false,
+            )
+            return broadcastReceipt(result).accepted
         }
-        if (!LeapShell.available()) return false
-        val quoted = "'" + json.replace("'", "'\\''") + "'"
-        val out = LeapShell.run(
-            "am broadcast -a ${LeapSpec.ACT_HAND} -p ${LeapSpec.PKG_SPEECH} --es value $quoted",
-            10_000,
-        )
-        return out.contains("Broadcast completed") || out.contains("result=0")
+        return directBroadcast {
+            it.sendBroadcast(Intent(LeapSpec.ACT_HAND).setPackage(LeapSpec.PKG_SPEECH).putExtra("value", json))
+        }.accepted
     }
 
     // ------------------------------------------------------------------ 日志

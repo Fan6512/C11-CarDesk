@@ -7,8 +7,8 @@ import com.cardesk.launcher.core.log.Logx
  * 桌面需要展示的车辆概览信息。真车通道读不到时保留上一次值并标记来源。
  */
 data class VehicleInfo(
-    val ambientTemp: Float = 26.5f,
-    val rangeKm: Int = 386,
+    val ambientTemp: Float = Float.NaN,
+    val rangeKm: Int = -1,
     /**
      * 总里程（公里）；读不到时为 -1。
      *
@@ -17,8 +17,8 @@ data class VehicleInfo(
      * 属性通道退成兜底 —— 那条路在这台车机上从来没读到过值。
      */
     val odometerKm: Int = -1,
-    val speedKmh: Int = 0,
-    val gear: String = "P",
+    val speedKmh: Int = -1,
+    val gear: String = "--",
     /** 驾驶模式短标签；读不到时为 null。 */
     val driveModeLabel: String? = null,
 
@@ -37,7 +37,7 @@ data class VehicleInfo(
     /** 能量模式短标签（`极限纯电` / `纯电优先` / `燃油优先`）；读不到时为 null。 */
     val energyModeLabel: String? = null,
     /** 四轮胎压（**kPa**，顺序 FL/FR/RL/RR）。第三十七轮起单位确认为 kPa。 */
-    val tires: FloatArray = floatArrayOf(240f, 240f, 238f, 235f),
+    val tires: FloatArray = FloatArray(4) { Float.NaN },
     /** 油量百分比（0..100）；读不到时为 null。纯电车这里永远是 null（见 [socPercent]）。 */
     val fuelPercent: Int? = null,
     /**
@@ -174,6 +174,10 @@ data class VehicleInfo(
      * 车况页第 8 行（原来是车内 AQI，零跑没有空气质量服务，恒 `--`）。
      */
     val lowBeam: Boolean? = null,
+    val insideTempC: Float? = null,
+    /** Distinguish real C11 and simulated snapshots across gateway changes. */
+    val c11MotionEvidence: Boolean = false,
+    val simulated: Boolean = false,
 )
 
 /**
@@ -253,6 +257,7 @@ fun currentVehicleInfo(): VehicleInfo {    val gw = try {
             odometerKm = 12480,
             speedKmh = gw.speedKmh,
             gear = gw.gear,
+            simulated = true,
             tires = gw.tirePressures() ?: floatArrayOf(240f, 240f, 238f, 235f),
             fuelPercent = gw.fuelPercent(),
             fuelLiters = CarSignalMath.fuelLiters(
@@ -328,15 +333,16 @@ fun currentVehicleInfo(): VehicleInfo {    val gw = try {
             if (driveMode != null && driveMode != lastModeLabel && (adaptModeRaw != null || probeRaw != null)) {
                 runCatching { prefsNow?.driveModeLastLabel = driveMode }
             }
-            // 挡位（第三百五十五轮修复）：真车分支**原来漏了 gear**，导致 VehicleInfo.gear
-            // 永远是默认值 "P" —— 状态栏不跟车切换、自动任务的「挡位为 X」触发永远不成立
-            // （而动作「测试执行」是好的，所以现象是「测试有效、档位触发无效」）。
-            // 取值优先级对齐 vehicle/GearSource：网关自己的 gear（零跑日志 1110 /
-            // XML gear）→ car_signal 29693 → 读不到保留默认 "P"。
-            // 360 环影走 GearSource 独立通道，一直正常；这里补的是状态栏 + 自动任务这一路。
-            val gearChar = runCatching { gw.gear() }.getOrNull()
-                ?: (if (signalsReady) EcarxSignals.gear() else null)
-            val gearText = gearChar?.toString() ?: "P"
+            // C11 only consumes its fresh, calibrated gear; non-C11 keeps its existing
+            // platform fallback. Unknown gear does not imply P in either branch.
+            val isLeap = gw is com.cardesk.launcher.vehicle.leap.LeapmotorGateway
+            val leapState = (gw as? com.cardesk.launcher.vehicle.leap.LeapmotorGateway)?.takeIf { it.isConnected() }?.state
+            val sampledAt = System.currentTimeMillis()
+            val gearEvidence = leapState?.freshObservation(com.cardesk.launcher.vehicle.signal.SignalKey.GEAR, sampledAt)
+            val speedEvidence = leapState?.freshObservation(com.cardesk.launcher.vehicle.signal.SignalKey.SPEED_KMH, sampledAt)
+            val gearChar = if (isLeap) (gearEvidence?.value as? String)?.singleOrNull()
+                else runCatching { gw.gear() }.getOrNull() ?: (if (signalsReady) EcarxSignals.gear() else null)
+            val gearText = gearChar?.toString() ?: "--"
             // 胎压：AdaptAPI 的 TPMS 通道
             val tires = gw.tirePressures()
             // 车身状态（车门 / 引擎盖 / 后备箱）：按来源顺序编排
@@ -370,13 +376,16 @@ fun currentVehicleInfo(): VehicleInfo {    val gw = try {
             // 第三百二十七轮：第三条兜底 —— 零跑通道从车机日志读到的里程（`KMA`）。
             // 这台车机上 AdaptAPI 与属性通道都拿不到值，日志是唯一真有的来源。
             val odoLog = gw.odometerKm()
-            val odometer = odoSensor ?: odoProperty ?: odoLog ?: -1
+            val odometer = (if (isLeap) odoLog else odoSensor ?: odoProperty ?: odoLog) ?: -1
             VehicleInfo(
                 rangeKm = range,
                 odometerKm = odometer,
-                speedKmh = gw.speedKmhInt() ?: AdaptapiSensors.carSpeedKmh().takeIf { it >= 0 } ?: 0,
+                speedKmh = (if (isLeap) (speedEvidence?.value as? Number)?.toInt()
+                    else gw.speedKmhInt() ?: AdaptapiSensors.carSpeedKmh().takeIf { it >= 0 }) ?: -1,
+                c11MotionEvidence = isLeap,
                 gear = gearText,
                 ambientTemp = gw.ambientTempC() ?: Float.NaN,
+                insideTempC = (gw as? com.cardesk.launcher.vehicle.leap.LeapmotorGateway)?.insideTempC(),
                 driveModeLabel = driveMode,
                 driveModeRaw = driveModeRaw,
                 energyModeRaw = energyRaw,

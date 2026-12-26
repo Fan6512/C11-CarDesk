@@ -6586,9 +6586,16 @@ class SettingsOverlay(
             vc.lastWriteOk,
         )
         vc.lastWriteError?.let { kvRow("失败原因", it, false) }
-        section("系统能力")
-        val caps = com.cardesk.launcher.core.SystemOps.capabilityReport(context)
-        for ((cap, ok) in caps) {
+        section("系统能力 · 只读授权自查")
+        note("系统授权、平台身份与实际操作结果是不同证据，授权已确认不代表操作已生效。")
+        val caps = com.cardesk.launcher.core.SystemOps.capabilityEvidenceReport(context)
+        for ((cap, evidence) in caps) {
+            val ok = evidence.authorized
+            val badge = when (evidence.authorization) {
+                com.cardesk.launcher.core.perm.AuthorizationState.CONFIRMED -> "已确认"
+                com.cardesk.launcher.core.perm.AuthorizationState.DENIED -> "未授予"
+                com.cardesk.launcher.core.perm.AuthorizationState.UNCONFIRMED -> "待确认"
+            }
             // 画板 s23：能力状态右侧是**胶囊**（绿「可用」/ 灰「不可用」），不是一行彩色文字。
             val capRow = FrameLayout(context)
             capRow.addView(
@@ -6596,7 +6603,7 @@ class SettingsOverlay(
                 FrameLayout.LayoutParams(-2, -1, Gravity.START or Gravity.CENTER_VERTICAL),
             )
             capRow.addView(
-                pillTag(if (ok) "可用" else "不可用", if (ok) pal.ok else pal.textDim),
+                pillTag(badge, if (ok) pal.ok else pal.textDim),
                 FrameLayout.LayoutParams(-2, PILL_TAG_H, Gravity.END or Gravity.CENTER_VERTICAL),
             )
             hostCol.addView(capRow, LinearLayout.LayoutParams(-1, S23_CAP_ROW_H))
@@ -6606,7 +6613,7 @@ class SettingsOverlay(
         Logx.i(
             LogTags.SYS,
             "系统能力报告",
-            "caps" to caps.joinToString(",") { "${it.first.label}=${if (it.second) "可用" else "不可用"}" },
+            "caps" to caps.joinToString(",") { "${it.first.label}=${it.second.authorization.name}" },
         )
         actionButton("重新探测平台与通道", primary = true, full = true) {
             com.cardesk.launcher.vehicle.VehicleController.reconnect(context, prefs)

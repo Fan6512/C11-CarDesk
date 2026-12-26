@@ -77,7 +77,10 @@ object GearSource {
     private var lastPropMissingLogAt = 0L
 
     private val gearBridge: (Char?) -> Unit = { gear ->
-        main.post { publish(gear, "信号回调") }
+        main.post {
+            if (runCatching { VehicleController.gateway }.getOrNull() !is com.cardesk.launcher.vehicle.leap.LeapmotorGateway)
+                publish(gear, "信号回调")
+        }
     }
 
     /**
@@ -98,6 +101,10 @@ object GearSource {
             return gear
         }
         // 通道自带的挡位（零跑：日志 eventId 1110）—— 这类车机上没有 car_signal。
+        // On C11, an absent/expired calibrated local observation remains unknown.
+        // Do not reinterpret another platform's gear enum as a C11 parked indication.
+        val gateway = runCatching { VehicleController.gateway }.getOrNull()
+        if (gateway is com.cardesk.launcher.vehicle.leap.LeapmotorGateway) return gateway.gear()
         gatewayGear()?.let { return it }
         EcarxSignals.gear()?.let { return it }
         return fromCarProperty(context)

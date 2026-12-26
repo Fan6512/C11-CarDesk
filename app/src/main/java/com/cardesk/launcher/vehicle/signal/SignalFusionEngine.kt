@@ -37,7 +37,17 @@ enum class SignalKey(val staleMs: Long) {
     CHARGING(30_000L),
     GEAR(15_000L),
     SPEED_KMH(15_000L),
+    // Read-only C11 measurements, with individual event times.
+    OUTSIDE_TEMP_C(60_000L), INSIDE_TEMP_C(60_000L), ODOMETER_KM(300_000L),
+    PACK_VOLT_V(15_000L), PACK_AMP_A(15_000L),
+    TIRE_FL_KPA(60_000L), TIRE_FR_KPA(60_000L), TIRE_RL_KPA(60_000L), TIRE_RR_KPA(60_000L),
+    TIRE_FL_TEMP_C(60_000L), TIRE_FR_TEMP_C(60_000L), TIRE_RL_TEMP_C(60_000L), TIRE_RR_TEMP_C(60_000L),
     ;
+
+    companion object {
+        val TIRE_PRESSURES = listOf(TIRE_FL_KPA, TIRE_FR_KPA, TIRE_RL_KPA, TIRE_RR_KPA)
+        val TIRE_TEMPERATURES = listOf(TIRE_FL_TEMP_C, TIRE_FR_TEMP_C, TIRE_RL_TEMP_C, TIRE_RR_TEMP_C)
+    }
 
     /** UDS SOC 60s 低频采样单独给 90s 窗口；其它本地信号仍遵守字段 TTL。 */
     fun staleMsFor(source: SignalOrigin): Long =
@@ -58,6 +68,16 @@ class SignalFusionEngine(
     private val cloudMaxAgeMs: Long = DEFAULT_CLOUD_MAX_AGE_MS,
 ) {
     private val entries = HashMap<SignalKey, MutableMap<SignalOrigin, SignalValue<Any>>>()
+    private val localMotionVetoAt = HashMap<SignalKey, Long>()
+
+    /** Explicit unknown gear outranks earlier local-log observations, not other established sources. */
+    @Synchronized internal fun vetoLocalMotion(key: SignalKey, timestamp: Long) {
+        if (key !in setOf(SignalKey.GEAR, SignalKey.SPEED_KMH) ||
+            timestamp <= 0L || timestamp < (localMotionVetoAt[key] ?: 0L)) return
+        localMotionVetoAt[key] = timestamp
+        val map = entries[key] ?: return
+        if ((map[SignalOrigin.LOCAL_LOG]?.timestampMs ?: 0L) <= timestamp) map.remove(SignalOrigin.LOCAL_LOG)
+    }
 
     // Same owner/clock as the fusion engine, but never part of resolve() or historical
     // trusted display. The 839 bottom-layer gear/speed contract has not been calibrated.
@@ -138,6 +158,7 @@ class SignalFusionEngine(
     @Synchronized
     fun <T> offer(key: SignalKey, value: T?, source: SignalOrigin, timestampMs: Long): Boolean {
         if (value == null || !isValid(key, value) || timestampMs <= 0L) return false
+        if (source == SignalOrigin.LOCAL_LOG && timestampMs <= (localMotionVetoAt[key] ?: 0L)) return false
         val map = entries.getOrPut(key) { HashMap() }
         @Suppress("UNCHECKED_CAST")
         val v = value as Any
@@ -203,6 +224,7 @@ class SignalFusionEngine(
     @Synchronized
     fun resetAll() {
         entries.clear()
+        localMotionVetoAt.clear()
         cloudLease = null
         privilegeDisplay.clear()
         privilegeFieldFences.clear()
@@ -256,6 +278,15 @@ class SignalFusionEngine(
                     (value as? Number)?.let { it.toDouble() in 0.0..1500.0 } == true
                 SignalKey.SPEED_KMH ->
                     (value as? Number)?.let { it.toDouble() in 0.0..260.0 } == true
+                SignalKey.OUTSIDE_TEMP_C -> (value as? Number)?.toDouble()?.let { it in -40.0..60.0 } == true
+                SignalKey.INSIDE_TEMP_C -> (value as? Number)?.toDouble()?.let { it in -40.0..80.0 } == true
+                SignalKey.ODOMETER_KM -> (value as? Number)?.toDouble()?.let { it in 0.0..2_000_000.0 } == true
+                SignalKey.PACK_VOLT_V -> (value as? Number)?.toDouble()?.let { it in 1.0..900.0 } == true
+                SignalKey.PACK_AMP_A -> (value as? Number)?.toDouble()?.let { it in -1000.0..1000.0 } == true
+                SignalKey.TIRE_FL_KPA, SignalKey.TIRE_FR_KPA, SignalKey.TIRE_RL_KPA, SignalKey.TIRE_RR_KPA ->
+                    (value as? Number)?.toDouble()?.let { it in 1.0..500.0 } == true
+                SignalKey.TIRE_FL_TEMP_C, SignalKey.TIRE_FR_TEMP_C, SignalKey.TIRE_RL_TEMP_C, SignalKey.TIRE_RR_TEMP_C ->
+                    (value as? Number)?.toDouble()?.let { it in -40.0..120.0 } == true
                 SignalKey.CHARGING -> value is Boolean
                 SignalKey.GEAR -> (value as? String)?.length == 1 && value[0].uppercaseChar() in "PRND"
             }

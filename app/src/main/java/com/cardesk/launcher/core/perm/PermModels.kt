@@ -69,7 +69,13 @@ data class PermItemStatus(
     val detail: String = "",
     // Remains actionable in the manual panel, but must not be called a denial.
     val unconfirmed: Boolean = false,
-)
+) {
+    val authorization: AuthorizationState get() = when {
+        unconfirmed -> AuthorizationState.UNCONFIRMED
+        granted -> AuthorizationState.CONFIRMED
+        else -> AuthorizationState.DENIED
+    }
+}
 
 /** 授权命令的结束标记只代表已尝试，不等于授予成功。 */
 internal enum class ManualGrantReadback(val summary: String) {
@@ -195,13 +201,13 @@ object PermCatalog {
      * 仅 `OPTIONAL`（如氛围灯录音）缺失时不弹面板，避免用户没开频谱却被弹窗挡视线。
      */
     fun shouldPromptStartupDialog(statuses: List<PermItemStatus>): Boolean =
-        statuses.any { !it.granted && !it.unconfirmed && spec(it.id).tier != PermTier.OPTIONAL }
+        statuses.any { it.authorization == AuthorizationState.DENIED && spec(it.id).tier != PermTier.OPTIONAL }
 
     /** 缺失的权限 ID（可指定只看某个档位）。 */
     fun missingIds(statuses: List<PermItemStatus>, tier: PermTier? = null): List<PermId> =
         ALL.map { it.id }.filter { id ->
             spec(id).let { s -> tier == null || s.tier == tier } &&
-                statuses.any { st -> st.id == id && !st.granted }
+                statuses.any { st -> st.id == id && st.authorization != AuthorizationState.CONFIRMED }
         }
 
     /** A system grant/AppOps response alone does not assert working log access. */
@@ -212,13 +218,13 @@ object PermCatalog {
 
     /** A confirmed denial is eligible for batch actions; UNKNOWN is not silently retried. */
     fun deniedIds(statuses: List<PermItemStatus>, tier: PermTier? = null): List<PermId> =
-        missingIds(statuses.filter { !it.unconfirmed }, tier)
+        missingIds(statuses.filter { it.authorization == AuthorizationState.DENIED }, tier)
 
     fun unconfirmedIds(statuses: List<PermItemStatus>): List<PermId> =
-        ALL.map { it.id }.filter { id -> statuses.any { it.id == id && !it.granted && it.unconfirmed } }
+        ALL.map { it.id }.filter { id -> statuses.any { it.id == id && it.authorization == AuthorizationState.UNCONFIRMED } }
 
     fun allConfirmed(statuses: List<PermItemStatus>): Boolean =
-        ALL.all { spec -> statuses.any { it.id == spec.id && it.granted && !it.unconfirmed } }
+        ALL.all { spec -> statuses.any { it.id == spec.id && it.authorization == AuthorizationState.CONFIRMED } }
 
     /** Only existing Android development permissions use the already-authorized ADB channel. */
     fun adbGrantIds(ids: Collection<PermId>): List<PermId> =
@@ -231,7 +237,7 @@ object PermCatalog {
     fun summary(statuses: List<PermItemStatus>): String {
         val parts = PermTier.values().map { tier ->
             val ids = ALL.filter { it.tier == tier }.map { it.id }
-            val ok = ids.count { id -> statuses.any { st -> st.id == id && st.granted } }
+            val ok = ids.count { id -> statuses.any { st -> st.id == id && st.authorization == AuthorizationState.CONFIRMED } }
             "${tier.label} $ok/${ids.size}"
         }
         val unknown = unconfirmedIds(statuses).size

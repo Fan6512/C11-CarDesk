@@ -66,6 +66,7 @@ jobs:
             --tests "com.cardesk.launcher.vehicle.leap.AdbConnectionFenceTest" \
             --tests "com.cardesk.launcher.vehicle.leap.BoundedProcessReadTest" \
             --tests "com.cardesk.launcher.vehicle.leap.LogReadBackoffTest" \
+            --tests "com.cardesk.launcher.vehicle.leap.PrivilegeProtocolTest" \
             --tests "com.cardesk.launcher.core.perm.*" \
             --tests "com.cardesk.launcher.blind.*" \
             --tests "com.cardesk.launcher.core.log.LogAnalyzerTest" \

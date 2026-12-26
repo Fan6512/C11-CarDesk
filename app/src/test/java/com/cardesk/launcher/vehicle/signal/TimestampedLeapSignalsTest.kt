@@ -114,14 +114,6 @@ class TimestampedLeapSignalsTest {
             "1700000000.000 D/tag: mChargingState = 1",
         ), base).first
         val invalid = listOf(
-            "eventId: 10104 value: -1",
-            "eventId: 10104 value: 260.1",
-            "eventId: 11166 value: -1",
-            "eventId: 11166 value: 261",
-            "eventId: 10104 value: 1e309",
-            "node_name:speed--------setTextContent:-0.1",
-            "node_name:speed--------setTextContent:260.1",
-            "<speed type=\"float\">NaN</speed>",
             "<figure type=\"int\">-0.1</figure>",
             "<figure type=\"int\">100.1</figure>",
             "<figure type=\"int\">NaN</figure>",
@@ -132,9 +124,6 @@ class TimestampedLeapSignalsTest {
             "node_name:rangeDynamic--------setTextContent:-0.5",
             "node_name:rangeStandard--------setTextContent:1500.9",
             "CHARGE_REMAIN_DISTANCE ### 1500.9",
-            "eventId: 1110 value: -0.2",
-            "eventId: 1110 value: 3.9",
-            "node_name:gear--------setTextContent:0.9",
             "mChargingState = 2",
             "mChargingState = 1.5",
             "node_name:ChargingInformation--------setTextContent:1",
@@ -163,7 +152,8 @@ class TimestampedLeapSignalsTest {
         assertEquals(260f, exact.freshObservation(SignalKey.SPEED_KMH, base + 1000)?.value)
         assertEquals(100, exact.freshObservation(SignalKey.SOC_PERCENT, base + 1000)?.value)
         assertEquals(1500, exact.freshObservation(SignalKey.RANGE_EV_KM, base + 1000)?.value)
-        assertEquals("P", exact.freshObservation(SignalKey.GEAR, base + 1000)?.value)
+        assertNull(exact.freshObservation(SignalKey.GEAR, base + 1000))
+        assertEquals(0.0, exact.rawGear)
         assertEquals(false, exact.freshObservation(SignalKey.CHARGING, base + 1000)?.value)
         assertFalse(SignalFusionEngine.isValid(SignalKey.RANGE_EV_KM, 1500.9))
         assertFalse(SignalFusionEngine.isValid(SignalKey.SOC_PERCENT, Double.NaN))
@@ -231,4 +221,128 @@ class TimestampedLeapSignalsTest {
         assertEquals(65, later.socPercent)
         assertNull(later.freshObservation(SignalKey.SOC_PERCENT, base + SignalKey.SOC_PERCENT.staleMs + 1))
     }
+    @Test
+    fun gearUnknownVetoAndMotionGapFenceRejectReplay() {
+        val base = 1_700_000_000_000L
+        val d = "1700000000.000 D/tag: eventId: 1110 value: 3"
+        val speed = "1700000000.000 D/tag: eventId: 10104 value: 42"
+        val live = LeapSignals.merge(LeapState(), listOf(d, speed), base).first
+        assertEquals("D", live.freshObservation(SignalKey.GEAR, base)?.value)
+        assertNull(live.freshObservation(SignalKey.GEAR, base + 15_001))
+        for (raw in listOf("0", "4", "-0.2", "3.9", "NaN", "1e309")) {
+            val unknown = LeapSignals.merge(live, listOf("1700000001.000 D/tag: eventId: 1110 value: " + raw), base + 1000).first
+            assertNull(unknown.gear)
+            assertNull(unknown.freshObservation(SignalKey.GEAR, base + 1000))
+            val replay = LeapSignals.merge(unknown, listOf(d), base + 2000).first
+            assertNull(replay.freshObservation(SignalKey.GEAR, base + 2000))
+        }
+        val xml = LeapSignals.merge(live, listOf("1700000001.000 D/tag: <gear type=\"int\">0</gear>"), base + 1000).first
+        assertNull(xml.gear)
+        val e = SignalFusionEngine()
+        e.offer(SignalKey.GEAR, "D", SignalOrigin.LOCAL_LOG, base)
+        e.offer(SignalKey.SPEED_KMH, 42f, SignalOrigin.LOCAL_LOG, base)
+        e.vetoLocalMotion(SignalKey.GEAR, base + 1000)
+        e.vetoLocalMotion(SignalKey.SPEED_KMH, base + 1000)
+        assertFalse(e.offer(SignalKey.GEAR, "D", SignalOrigin.LOCAL_LOG, base))
+        assertFalse(e.offer(SignalKey.SPEED_KMH, 42f, SignalOrigin.LOCAL_LOG, base))
+        assertNull(e.resolve(SignalKey.GEAR, base + 1000))
+        assertNull(e.resolve(SignalKey.SPEED_KMH, base + 1000))
+        val stale = LeapSignals.merge(live.invalidateMotion(base + 1000), listOf(d, speed), base + 2000).first
+        assertNull(stale.freshObservation(SignalKey.GEAR, base + 2000))
+        assertNull(stale.freshObservation(SignalKey.SPEED_KMH, base + 2000))
+        val recovered = LeapSignals.merge(stale,
+            listOf("1700000002.000 D/tag: eventId: 1110 value: 2"), base + 2000).first
+        assertEquals("N", recovered.freshObservation(SignalKey.GEAR, base + 2000)?.value)
+    }
+
+    @Test
+    fun physicalReadOnlyFieldsKeepIndependentTimeAndPowerPairs() {
+        val base = 1_700_000_000_000L
+        val state = LeapSignals.merge(LeapState(), listOf(
+            "1700000000.000 D/tag: eventId: 28110 value: 4",
+            "1700000000.000 D/tag: eventId: 28158 value: 25",
+            "1700000000.000 D/tag: eventId: 10103 value: 33050",
+            "1700000000.000 D/tag: eventId: 3130 value: 350",
+            "1700000001.000 D/tag: eventId: 3131 value: -20",
+            "1700000001.000 D/tag: TPMSBean{pos=2 singleTirePress=214 singleTireTemp=8}",
+        ), base + 1000).first
+        assertEquals(25f, state.freshNumber(SignalKey.INSIDE_TEMP_C, base + 1000))
+        assertEquals(33050, state.freshNumber(SignalKey.ODOMETER_KM, base + 1000))
+        assertEquals(-7f, state.freshPowerKw(base + 1000)!!, 0.01f)
+        val pressures = state.freshTirePressures(base + 1000)!!
+        assertTrue(pressures[0].isNaN() && pressures[1].isNaN() && pressures[3].isNaN())
+        assertEquals(214f, pressures[2])
+        val later = LeapSignals.merge(state, listOf(
+            "1700000008.000 D/tag: eventId: 3131 value: 30",
+            "1700000008.000 D/tag: eventId: 28158 value: 26",
+            "1700000008.000 D/tag: mCurElectricity = 100",
+            "1700000008.000 D/tag: eventId: 33110 value: 55",
+        ), base + 8000).first
+        assertNull(later.freshPowerKw(base + 8000))
+        assertEquals(base, later.observations[SignalKey.OUTSIDE_TEMP_C]?.timestampMs)
+        assertEquals(26f, later.freshNumber(SignalKey.INSIDE_TEMP_C, base + 8000))
+        assertNull(later.freshTirePressures(base + 61_001))
+        assertNull(later.freshNumber(SignalKey.OUTSIDE_TEMP_C, base + 60_001))
+    }
+
+    @Test
+    fun rawCarouselNeverEntersPhysicalWheelsOrPairsAfterGap() {
+        val base = 1_700_000_000_000L
+        val lines = listOf(
+            "1700000000.000 D/tag: eventId: 22100 value: 0",
+            "1700000000.020 D/tag: eventId: 22107 value: 220",
+            "1700000000.080 D/tag: eventId: 22100 value: 3",
+            "1700000000.100 D/tag: eventId: 22109 value: 7",
+            "1700000000.170 D/tag: eventId: 22107 value: 225",
+            "1700000000.180 D/tag: eventId: 22100 value: 9",
+            "1700000000.190 D/tag: eventId: 22107 value: 214",
+        )
+        val s = LeapSignals.merge(LeapState(), lines, base + 200).first
+        assertEquals(220f, s.rawTpms.pressures[0]?.value)
+        assertEquals(7f, s.rawTpms.temperatures[3]?.value)
+        assertNull(s.rawTpms.pressures[3])
+        assertNull(s.freshTirePressures(base + 200))
+        assertTrue(s.rawTpms.describe(base + 60_101).contains("pos0 -- / --"))
+        assertTrue(s.invalidateMotion(base + 200).rawTpms.pressures.isEmpty())
+        val mixed = LeapSignals.merge(LeapState(), lines, base + 200, pairRawTpms = false).first
+        assertTrue(mixed.rawTpms.pressures.isEmpty())
+        assertEquals(s.rawTpms, LeapSignals.merge(s, lines, base + 300).first.rawTpms)
+    }
+
+    @Test
+    fun invalidSpeedVetoSurvivesRecoveryAndRejectsOldZero() {
+        val base = 1_700_000_000_000L
+        val zero = "1700000000.000 D/tag: eventId: 10104 value: 0"
+        val initial = LeapSignals.merge(LeapState(), listOf(zero), base).first
+        assertEquals(0f, initial.freshObservation(SignalKey.SPEED_KMH, base)?.value)
+        for (invalid in listOf("eventId: 10104 value: -1", "eventId: 10104 value: 260.1",
+            "eventId: 11166 value: -1", "eventId: 11166 value: 261", "eventId: 10104 value: 1e309",
+            "node_name:speed--------setTextContent:-0.1", "node_name:speed--------setTextContent:260.1",
+            "<speed type=\"float\">NaN</speed>")) {
+            val bad = "1700000001.000 D/tag: " + invalid
+            val veto = LeapSignals.merge(initial, listOf(bad), base + 1000).first
+            assertEquals(base + 1000, veto.speedVetoAt)
+            assertNull(veto.freshObservation(SignalKey.SPEED_KMH, base + 1000))
+            assertNull(veto.speedKmh)
+            val replay = LeapSignals.merge(veto, listOf(zero), base + 2000).first
+            assertNull(replay.freshObservation(SignalKey.SPEED_KMH, base + 2000))
+            val fresh = LeapSignals.merge(initial, listOf(bad, "1700000002.000 D/tag: eventId: 10104 value: 0"), base + 2000).first
+            assertEquals(base + 1000, fresh.speedVetoAt)
+            assertEquals(0f, fresh.freshObservation(SignalKey.SPEED_KMH, base + 2000)?.value)
+        }
+        val unrelated = LeapSignals.merge(initial, listOf("1700000001.000 D/tag: eventId: 3160 value: 60"), base + 1000).first
+        assertEquals(0L, unrelated.speedVetoAt)
+        assertEquals(0f, unrelated.freshObservation(SignalKey.SPEED_KMH, base + 1000)?.value)
+        assertNull(unrelated.freshObservation(SignalKey.SPEED_KMH, base + 15_001))
+        val conflict = LeapSignals.merge(initial, listOf("1700000000.000 D/tag: eventId: 10104 value: 1"), base).first
+        assertEquals(base, conflict.speedVetoAt)
+        assertNull(conflict.freshObservation(SignalKey.SPEED_KMH, base))
+        val e = SignalFusionEngine()
+        assertTrue(e.offer(SignalKey.SPEED_KMH, 0f, SignalOrigin.LOCAL_LOG, base))
+        e.vetoLocalMotion(SignalKey.SPEED_KMH, base + 1000)
+        assertNull(e.resolve(SignalKey.SPEED_KMH, base + 1000))
+        assertFalse(e.offer(SignalKey.SPEED_KMH, 0f, SignalOrigin.LOCAL_LOG, base))
+        assertTrue(e.offer(SignalKey.SPEED_KMH, 20f, SignalOrigin.LOCAL_LOG, base + 2000))
+    }
+
 }
