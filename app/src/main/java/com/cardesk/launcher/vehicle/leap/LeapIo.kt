@@ -433,13 +433,15 @@ object LeapIo {
         }
         val lines = txt.lineSequence().filter { it.isNotBlank() }.toList()
         fun hit(vararg keys: String): Int = lines.count { l -> keys.any { l.contains(it) } }
-        val soc = hit("eventId: 3160", "eventId: 3162", "<figure", "node_name:figure")
+        val soc = hit("eventId: 3160", "eventId: 3165", "<figure", "node_name:figure")
+        val soe = hit("eventId: 3162")
         val range = hit("eventId: 301 ", "<rangeStandard", "<rangeDynamic", "rangeStandard", "rangeDynamic")
         val fuel = hit("eventId: 3161", "<fuel")
         val energy = hit("updateEnergyData", "CHARGE_REMAIN_DISTANCE")
         val summary = buildString {
             append("深挖 ").append(lines.size).append(" 行：")
-            append("电量 ").append(if (soc > 0) "有($soc)" else "无")
+            append("SOC ").append(if (soc > 0) "有($soc)" else "无")
+            append(" · SOE(非SOC) ").append(if (soe > 0) "有($soe)" else "无")
             append(" · 续航 ").append(if (range > 0) "有($range)" else "无")
             append(" · 油量 ").append(if (fuel > 0) "有($fuel)" else "无")
             append(" · 能耗 ").append(if (energy > 0) "有($energy)" else "无")

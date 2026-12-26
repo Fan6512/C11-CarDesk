@@ -17,7 +17,7 @@ data class LeapState(
      * UDS 通道读到的电量（%，BMS `DID 0x01F0`，2.0.33）。
      *
      * **与 [socPercent] 分开存**，不让它写进 logcat 那一格：
-     * `apply()` 里 `3162/3165` 都有「已有值就不覆盖」的守卫，
+     * `apply()` 里 `3165` 有「已有值就不覆盖」的守卫，
      * 一旦 UDS 先把值填进去，logcat 后续的更新就再也进不来了 —— 电量会**冻住**。
      * 这里保持两条路各存各的，取用时 `logcat 优先、UDS 兜底`（见
      * `LeapmotorGateway.socPercent()`）。
@@ -474,7 +474,7 @@ object LeapSignals {
     private fun validNumeric(key: SignalKey, v: Double): Boolean =
         v.isFinite() && SignalFusionEngine.isValid(key, v)
 
-    private val observedEvents = setOf(1110, 10104, 11166, 3160, 3162, 3165, 3161, 301)
+    private val observedEvents = setOf(1110, 10104, 11166, 3160, 3165, 3161, 301)
     private val observedXml = setOf("speed", "figure", "rangeStandard", "rangeDynamic", "gear", "KWHA",
         "ChargingInformation", "ChargingTextState")
 
@@ -523,14 +523,9 @@ object LeapSignals {
         10103 -> v.takeIf { it in 0.0..2_000_000.0 }?.let { s.copy(odometerKm = it.toInt()) }
 
         // 电量：3160 BMS_BATTSOC 是真实 SOC%；3162 是 SOE（能量状态）；3165 是剩余电量百分比。
-        // 三个都收，SOC 优先覆盖，其余兜底 —— 不同固件只推其中一个。
+        // 3160 优先、3165 保留已有百分比兜底；3162 是不同物理量，不用作 SOC，即使值在 0..100。
         3160 -> v.takeIf { it in 0.0..100.0 }?.let { s.copy(socPercent = it.toInt()) }
         3165 -> if (s.socPercent == null) {
-            v.takeIf { it in 0.0..100.0 }?.let { s.copy(socPercent = it.toInt()) }
-        } else {
-            null
-        }
-        3162 -> if (s.socPercent == null) {
             v.takeIf { it in 0.0..100.0 }?.let { s.copy(socPercent = it.toInt()) }
         } else {
             null
@@ -544,14 +539,9 @@ object LeapSignals {
         301 -> v.takeIf { validNumeric(SignalKey.RANGE_EV_KM, it) }?.let { s.copy(rangeKm = it.toInt()) }
 
         // 车外温度：28110 HVAC_OUTSIDETEMP / 16106 GW_OUTSIDETEMP 是环境温度；
-        // 33110 是 PTC 出口温度（**不是**环境温度），只在没有其它来源时兜底。
+        // 33110 是 PTC 出口温度，绝不是环境温度；缺少环境信号时保持未知。
         28110 -> v.takeIf { it in -40.0..60.0 }?.let { s.copy(outsideTempC = it.toFloat()) }
         16106 -> if (s.outsideTempC == null) {
-            v.takeIf { it in -40.0..60.0 }?.let { s.copy(outsideTempC = it.toFloat()) }
-        } else {
-            null
-        }
-        33110 -> if (s.outsideTempC == null) {
             v.takeIf { it in -40.0..60.0 }?.let { s.copy(outsideTempC = it.toFloat()) }
         } else {
             null
@@ -578,7 +568,7 @@ object LeapSignals {
         28101 -> s.copy(acOn = v > 0.5)
         28103 -> s.copy(innerLoop = v > 0.5)
         28104 -> s.copy(fanLevel = v.toInt().coerceIn(0, 7))
-        28110 -> s.copy(tempDriverC = tempC(v))
+        // 主驾设定温度已有 XML/设置回读；环境温度 28110 不可填入主驾设定。
         28111 -> s.copy(tempPassengerC = tempC(v))
 
         // 灯光（《C11车机控制接口文档》实测：9112 近光 / 9113 示廓 / 9117 后雾）
