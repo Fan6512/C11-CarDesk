@@ -59,6 +59,57 @@ class SignalFusionEngine(
 ) {
     private val entries = HashMap<SignalKey, MutableMap<SignalOrigin, SignalValue<Any>>>()
 
+    // Same owner/clock as the fusion engine, but never part of resolve() or historical
+    // trusted display. The 839 bottom-layer gear/speed contract has not been calibrated.
+    private val privilegeDisplay = HashMap<SignalKey, SignalValue<Any>>()
+    private val privilegeFieldFences = HashMap<SignalKey, Long>()
+    private var privilegeSnapshotAt = 0L
+    private var privilegeInvalidatedAt = 0L
+
+    /** Replace (not merge) one actual live-snapshot; absent/unknown fields are vetoes. */
+    @Synchronized
+    internal fun replacePrivilegeLive(snapshot: PrivilegeLiveSchema.Snapshot?, receivedAt: Long): Boolean {
+        // Unversioned flat/settings responses previously entered trusted fusion without source age.
+        // Neither is an authority for the known snapshot protocol; remove only these origins.
+        for (map in entries.values) {
+            map.remove(SignalOrigin.PRIVILEGE_LIVE)
+            map.remove(SignalOrigin.PRIVILEGE_SETTINGS)
+        }
+        if (snapshot == null || snapshot.at <= privilegeSnapshotAt || snapshot.at <= privilegeInvalidatedAt ||
+            snapshot.at > receivedAt) {
+            privilegeDisplay.clear()
+            privilegeInvalidatedAt = maxOf(privilegeInvalidatedAt, receivedAt, privilegeSnapshotAt)
+            return false
+        }
+        privilegeSnapshotAt = snapshot.at
+        for (key in listOf(SignalKey.GEAR, SignalKey.SPEED_KMH)) {
+            val candidate = snapshot.display[key]
+            val previous = privilegeDisplay[key]
+            val fence = maxOf(privilegeInvalidatedAt, privilegeFieldFences[key] ?: 0L)
+            if (candidate == null || candidate.timestampMs <= fence ||
+                candidate.source != SignalOrigin.PRIVILEGE_LIVE ||
+                candidate.timestampMs !in 1L..snapshot.at ||
+                receivedAt - candidate.timestampMs > key.staleMs ||
+                !isValid(key, candidate.value) ||
+                (previous != null && (candidate.timestampMs < previous.timestampMs ||
+                    (candidate.timestampMs == previous.timestampMs && candidate.value != previous.value)))) {
+                privilegeDisplay.remove(key)
+                privilegeFieldFences[key] = maxOf(fence, snapshot.at)
+            } else {
+                privilegeDisplay[key] = candidate
+            }
+        }
+        return true
+    }
+
+    /** UI-only fallback, and only if every existing trusted source is unavailable. */
+    @Synchronized
+    internal fun resolveForDisplay(key: SignalKey, now: Long): SignalValue<Any>? =
+        resolve(key, now) ?: privilegeDisplay[key]?.takeIf {
+            it.timestampMs in 1L..now && now - it.timestampMs <= key.staleMs
+        }
+
+
     // Only lock-free predicates here: never enter the session monitor from the engine.
     private var cloudLease: java.util.function.BooleanSupplier? = null
 
@@ -142,6 +193,10 @@ class SignalFusionEngine(
     @Synchronized
     fun clearSource(source: SignalOrigin) {
         if (source == SignalOrigin.CLOUD) cloudLease = null
+        if (source == SignalOrigin.PRIVILEGE_LIVE) {
+            privilegeDisplay.clear()
+            privilegeInvalidatedAt = maxOf(privilegeInvalidatedAt, privilegeSnapshotAt)
+        }
         for (m in entries.values) m.remove(source)
     }
 
@@ -149,6 +204,10 @@ class SignalFusionEngine(
     fun resetAll() {
         entries.clear()
         cloudLease = null
+        privilegeDisplay.clear()
+        privilegeFieldFences.clear()
+        privilegeSnapshotAt = 0L
+        privilegeInvalidatedAt = 0L
     }
 
     /** 诊断摘要：列出每个字段当前仲裁结果、来源与数据年龄。 */
@@ -164,6 +223,13 @@ class SignalFusionEngine(
                     .append("  source=").append(resolved.source.label)
                     .append("  age=").append(resolved.ageMs(nowMs)).append("ms")
                     .append("  staleMs=").append(if (resolved.source.isLocal) key.staleMsFor(resolved.source) else cloudMaxAgeMs).append('\n')
+            }
+        }
+        for ((key, candidate) in privilegeDisplay) {
+            if (candidate.timestampMs in 1L..nowMs && nowMs - candidate.timestampMs <= key.staleMs) {
+                sb.append(key.name).append(" (仅显示候选): ").append(formatValue(candidate.value))
+                    .append("  source=").append(candidate.source.label)
+                    .append("  age=").append(candidate.ageMs(nowMs)).append("ms\n")
             }
         }
         return sb.toString()

@@ -253,7 +253,7 @@ class HomePage(context: Context, private val pal: Palette) : FrameLayout(context
         }
         subtitle.text = "欢迎回来 · $source"
 
-        val gear = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.gear()
+        val gear = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.gearForDisplay()
         val hub = com.cardesk.launcher.vehicle.signal.VehicleSignalHub
         val now = System.currentTimeMillis()
         val oldGear = if (gear == null) hub.engine.lastLocalDisplay(
@@ -269,7 +269,7 @@ class HomePage(context: Context, private val pal: Palette) : FrameLayout(context
         if (history.isNotEmpty()) subtitle.text = "上次记录 · " + history.joinToString(" · ")
         setValue(rangeValue, com.cardesk.launcher.vehicle.signal.VehicleSignalHub.rangeEvKm()?.toString() ?: "--")
         ambientValue.text = fmtTemp(info.ambientTemp)
-        val speedText = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.speedKmh()?.let { "$it km/h" } ?: "--"
+        val speedText = com.cardesk.launcher.vehicle.signal.VehicleSignalHub.speedForDisplay()?.let { "$it km/h" } ?: "--"
         speedValue.text = speedText
         odometerValue.text = if (info.odometerKm >= 0) "${info.odometerKm} km" else "--"
         // 上面的 kv 行是 build 阶段生成的，这里按顺序改第二列文本

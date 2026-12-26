@@ -415,9 +415,15 @@ class QuickPanelView(
 
     // ------------------------------------------------------------------ 数据
 
+    // Uncalibrated bottom-layer values belong only to the info tiles, not VehicleInfo/control state.
+    private var gearDisplay: String? = null
+    private var speedDisplay: String? = null
+
     /** 用最新车辆状态刷新车控点亮与信息数值。 */
-    fun refresh(state: VehicleInfo?) {
+    fun refresh(state: VehicleInfo?, gearDisplay: String? = null, speedDisplay: String? = null) {
         info = state
+        this.gearDisplay = gearDisplay
+        this.speedDisplay = speedDisplay
         // 2.0.58：驾驶模式读不到时（这台车 AdaptAPI 恒 253）改用能量模式顶上，
         // 标题跟着换 —— 比固定写「驾驶模式 · --」诚实。
         val driveLabel = state?.driveModeLabel
@@ -507,8 +513,8 @@ class QuickPanelView(
             QuickPanelStore.InfoSpec.TEMP_IN -> "--" to unit
             QuickPanelStore.InfoSpec.TEMP_OUT -> String.format("%.0f", v.ambientTemp) to unit
             QuickPanelStore.InfoSpec.AQI -> (v.aqiIndoor?.toString() ?: "--") to unit
-            QuickPanelStore.InfoSpec.GEAR -> v.gear to unit
-            QuickPanelStore.InfoSpec.SPEED -> (v.speedKmh.takeIf { it >= 0 }?.toString() ?: "--") to unit
+            QuickPanelStore.InfoSpec.GEAR -> (gearDisplay ?: v.gear) to unit
+            QuickPanelStore.InfoSpec.SPEED -> (speedDisplay ?: v.speedKmh.takeIf { it >= 0 }?.toString() ?: "--") to unit
             QuickPanelStore.InfoSpec.VOLT -> (v.batteryVoltage?.let { String.format("%.1f", it) } ?: "--") to unit
             QuickPanelStore.InfoSpec.MAINT -> (v.maintenanceKm?.let { String.format("%,d", it) } ?: "--") to unit
         }

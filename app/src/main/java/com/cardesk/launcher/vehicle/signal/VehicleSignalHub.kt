@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * 车辆信号融合中枢（`docs/02` §1）。
  *
- * - **本地为主**：P0-a 基座 `C11Privilege`（live/settings）→ P0-b 桌面本地补充
+ * - **本地为主**：已验证的本地信号优先；可选 C11Privilege live-snapshot 中尚未标定的
+ *   gear/speed 只作显示候选，不进入判型、车控或自动化。P0-b 桌面本地补充
  *   （`LeapmotorGateway` 已合并的 `LeapState`（内含 `LogFileChannel`/`LeapSignals` 结果）、
  *   非 `LeapmotorGateway` 时的独立 `LogFileChannel` 增量兜底、`Settings.Global`、`socUds`）。
  * - **云端为辅**：`EnergyCloud` 30s 前台轮询结果（保留其前台/后台生命周期，不自建高频云端轮询），
@@ -32,7 +33,6 @@ object VehicleSignalHub {
 
     private const val LOOP_INTERVAL_MS = 3_000L
     private const val LIVE_HTTP_TIMEOUT_MS = 1_200
-    private const val SETTINGS_HTTP_TIMEOUT_MS = 1_500
     private const val INVALID_SETTING = -999
 
     private val started = AtomicBoolean(false)
@@ -121,23 +121,21 @@ object VehicleSignalHub {
         }.getOrDefault(INVALID_SETTING)
         lastSettingsRawForceCharge = forceCharge
 
-        // P0-a 基座实时与设置信号（仅在线时请求，避免每拍等 HTTP 超时）
-        if (runCatching { PrivilegeBridge.online() }.getOrDefault(false)) {
-            val live = runCatching { PrivilegeBridge.stateLive(LIVE_HTTP_TIMEOUT_MS) }.getOrNull()
-            if (live != null) {
-                lastLiveSummary = live.toString().take(300)
-                val body = unwrapBody(live)
-                lastLiveKeys = body.keys().asSequence().toSet()
-                applyJsonSignals(body, SignalOrigin.PRIVILEGE_LIVE, now)
-            } else {
-                lastLiveSummary = "请求失败: " + PrivilegeBridge.lastError
-            }
-            val settingsJson = runCatching { PrivilegeBridge.stateSettings(SETTINGS_HTTP_TIMEOUT_MS) }.getOrNull()
-            if (settingsJson != null) {
-                applyJsonSignals(unwrapBody(settingsJson), SignalOrigin.PRIVILEGE_SETTINGS, now)
-            }
-        } else {
-            lastLiveSummary = "底座离线"
+        // The actual read-only bottom-layer snapshot is nested; settings/old flat responses
+        // lack per-field age and cannot refresh a fused signal. Settings.Global reads above stay.
+        val online = runCatching { PrivilegeBridge.online() }.getOrDefault(false)
+        val live = if (online) runCatching { PrivilegeBridge.stateLive(LIVE_HTTP_TIMEOUT_MS) }.getOrNull() else null
+        val receivedAt = System.currentTimeMillis()
+        val snapshot = PrivilegeLiveSchema.parse(live?.liveFields(), receivedAt)
+        val accepted = engine.replacePrivilegeLive(snapshot, receivedAt)
+        lastLiveKeys = live?.keys()?.asSequence()?.filter {
+            it in setOf("success", "source", "ts", "daemonActive", "fieldAgeMs", "signals", "telemetry", "schemaVersion")
+        }?.toSet() ?: emptySet()
+        lastLiveSummary = when {
+            !online -> "底座离线"
+            live == null -> "请求失败"
+            !accepted -> "快照无效、过期或未知协议"
+            else -> "live-snapshot（未标定字段仅显示候选）"
         }
     }
 
@@ -226,6 +224,18 @@ object VehicleSignalHub {
     fun speedKmh(nowMs: Long = System.currentTimeMillis()): Int? =
         engine.resolveFloat(SignalKey.SPEED_KMH, nowMs)?.value?.toInt()
 
+    /** Explicit UI entry points. Do not call from automation, camera or vehicle-control paths. */
+    fun gearForDisplay(nowMs: Long = System.currentTimeMillis()): String? =
+        engine.resolveForDisplay(SignalKey.GEAR, nowMs)?.let {
+            (it.value as? String)?.plus(if (it.source == SignalOrigin.PRIVILEGE_LIVE) "?" else "")
+        }
+
+    fun speedForDisplay(nowMs: Long = System.currentTimeMillis()): String? =
+        engine.resolveForDisplay(SignalKey.SPEED_KMH, nowMs)?.let {
+            (it.value as? Number)?.toInt()?.toString()?.plus(
+                if (it.source == SignalOrigin.PRIVILEGE_LIVE) "?" else "")
+        }
+
     fun avgOilL100(nowMs: Long = System.currentTimeMillis()): Float? =
         engine.resolveFloat(SignalKey.AVG_OIL_L100, nowMs)?.value
 
@@ -250,48 +260,18 @@ object VehicleSignalHub {
         return s.toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 
-    private fun unwrapBody(obj: JSONObject): JSONObject {
-        for (k in listOf("data", "result", "state", "live", "settings")) {
-            val child = obj.optJSONObject(k)
-            if (child != null && child.length() > 0) return child
+    /** Only decode the actual known envelope and the three documented nested objects. */
+    private fun JSONObject.liveFields(): Map<String, Any?> = buildMap {
+        for (key in listOf("success", "source", "ts", "daemonActive", "schemaVersion")) {
+            if (has(key)) put(key, opt(key))
         }
-        return obj
-    }
-
-    /** 宽松提取底座 JSON 数值字段（键名按候选集匹配；未标定出的键忽略，不乱猜）。 */
-    private fun applyJsonSignals(obj: JSONObject, origin: SignalOrigin, now: Long) {
-        fun firstNum(names: List<String>): Double? {
-            for (n in names) {
-                if (obj.has(n)) numOf(obj.opt(n))?.let { return it }
-            }
-            return null
-        }
-        firstNum(listOf("socPercent", "soc", "batterySoc", "batteryPercent"))?.takeIf { SignalFusionEngine.isValid(SignalKey.SOC_PERCENT, it) }?.let {
-            engine.offer(SignalKey.SOC_PERCENT, Math.round(it).toInt(), origin, now)
-        }
-        firstNum(listOf("rangeEvKm", "rangeEv", "evRangeKm", "pureRangeKm", "rangeKm"))?.takeIf { SignalFusionEngine.isValid(SignalKey.RANGE_EV_KM, it) }?.let {
-            engine.offer(SignalKey.RANGE_EV_KM, it.toInt(), origin, now)
-        }
-        firstNum(listOf("fuelPercent", "fuelPct", "oilPercent"))?.takeIf { SignalFusionEngine.isValid(SignalKey.FUEL_PERCENT, it) }?.let {
-            engine.offer(SignalKey.FUEL_PERCENT, it.toInt(), origin, now)
-        }
-        firstNum(listOf("fuelRangeKm", "rangeFuelKm", "fuelRange"))?.takeIf { SignalFusionEngine.isValid(SignalKey.FUEL_RANGE_KM, it) }?.let {
-            engine.offer(SignalKey.FUEL_RANGE_KM, it.toInt(), origin, now)
-        }
-        firstNum(listOf("speedKmh", "speed", "vehicleSpeed"))?.takeIf { SignalFusionEngine.isValid(SignalKey.SPEED_KMH, it) }?.let {
-            engine.offer(SignalKey.SPEED_KMH, it.toFloat(), origin, now)
-        }
-        val gearRaw = obj.opt("gear") ?: obj.opt("gearPos")
-        // JSONObject.opt 对 JSON null 返回 JSONObject.NULL（非 Java null），直接 toString 会变成 "null" 再被取首字母成 "N"。
-        if (gearRaw != null && gearRaw != JSONObject.NULL) {
-            val g = gearRaw.toString().trim()
-            if (g.isNotEmpty() && !g.equals("null", ignoreCase = true)) {
-                val mapped = when (g) {
-                    "0" -> "P"; "1" -> "R"; "2" -> "N"; "3" -> "D"
-                    else -> g.uppercase(java.util.Locale.ROOT).takeIf { it in setOf("P", "R", "N", "D") }
-                }
-                if (mapped != null) engine.offer(SignalKey.GEAR, mapped, origin, now)
-            }
+        for ((key, fields) in listOf(
+            "telemetry" to listOf("gear", "speed"),
+            "signals" to listOf("signal.gear"),
+            "fieldAgeMs" to listOf("gearMs", "speedMs"),
+        )) {
+            val obj = optJSONObject(key) ?: continue
+            put(key, fields.associateWith { obj.opt(it) })
         }
     }
 }
