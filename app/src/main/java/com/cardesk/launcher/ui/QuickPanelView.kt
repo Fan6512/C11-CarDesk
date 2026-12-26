@@ -511,7 +511,7 @@ class QuickPanelView(
                 (if (min != null && min > 0) Math.round(min).toString() else "--") to unit
             }
             QuickPanelStore.InfoSpec.TEMP_IN -> "--" to unit
-            QuickPanelStore.InfoSpec.TEMP_OUT -> String.format("%.0f", v.ambientTemp) to unit
+            QuickPanelStore.InfoSpec.TEMP_OUT -> (v.ambientTemp.takeIf { it.isFinite() }?.let { String.format("%.0f", it) } ?: "--") to unit
             QuickPanelStore.InfoSpec.AQI -> (v.aqiIndoor?.toString() ?: "--") to unit
             QuickPanelStore.InfoSpec.GEAR -> (gearDisplay ?: v.gear) to unit
             QuickPanelStore.InfoSpec.SPEED -> (speedDisplay ?: v.speedKmh.takeIf { it >= 0 }?.toString() ?: "--") to unit
