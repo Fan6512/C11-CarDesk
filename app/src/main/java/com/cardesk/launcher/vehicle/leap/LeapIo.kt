@@ -238,12 +238,14 @@ object LeapIo {
         return directBroadcast { it.sendBroadcast(Intent(action).putExtra(extra, value)) }.accepted
     }
 
-    fun broadcastRaw(action: String): Boolean {
+    fun broadcastRaw(action: String): Boolean = broadcastRawOutcome(action).accepted
+
+    internal fun broadcastRawOutcome(action: String): WriteOutcome {
         if (LeapLink.connected()) {
             val result = LeapShell.runResult("am broadcast -a $action", 8_000, allowBridge = false)
-            return broadcastReceipt(result).accepted
+            return broadcastReceipt(result)
         }
-        return directBroadcast { it.sendBroadcast(Intent(action)) }.accepted
+        return directBroadcast { it.sendBroadcast(Intent(action)) }
     }
 
     fun handMessage(json: String): Boolean {

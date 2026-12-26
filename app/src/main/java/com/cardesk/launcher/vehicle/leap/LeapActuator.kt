@@ -467,35 +467,26 @@ object LeapActuator {
         val v = level.coerceIn(0, 3)
         val tag = (if (driver) "d" else "p") + (if (heat) "h" else "v")
 
-        // ① 档位通道（2.0.18 原路）。
+        // Cached or candidate setting: both require actual readback. A successful
+        // transport with a mismatched/missing readback is uncertain, not a reason to try another key.
         val cached = seatKeyCache[tag]
-        val cachedResult = if (cached == null) WriteOutcome.NOT_DISPATCHED else LeapIo.putGlobalOutcome(cached, v)
-        if (!cachedResult.canFallback && !cachedResult.accepted) return false
-        if (cached != null && cachedResult.accepted) {
-            Logx.i(
-                LogTags.HVAC, "座椅档位下发（已标定键）",
-                "key" to cached, "driver" to driver, "heat" to heat, "level" to v,
-            )
-            return true
-        }
-        var lastKey: String? = null
-        for (key in seatCandidates(driver, heat)) {
+        val candidates = (listOfNotNull(cached) + seatCandidates(driver, heat)).distinct()
+        for (key in candidates) {
             val result = LeapIo.putGlobalOutcome(key, v)
-            if (!result.canFallback && !result.accepted) return false
-            if (!result.accepted) continue
-            lastKey = key
-            // 写成功 ≠ 车机收到：必须回读到同值才认这条键
-            if (LeapIo.readGlobalInt(key) == v) {
+                .requireReadback { LeapIo.readGlobalInt(key) == v }
+            if (result.canFallback) continue
+            if (result.accepted) {
                 seatKeyCache[tag] = key
                 Logx.i(
-                    LogTags.HVAC, "座椅档位下发（探测成功）",
+                    LogTags.HVAC, "座椅档位键回读已确认",
                     "key" to key, "driver" to driver, "heat" to heat, "level" to v,
                 )
-                return true
             }
+            return result.accepted
         }
 
-        // ② 档位键这条路走不通（没权限 / 键名不认）→ 退回开/关双通道。
+        // All candidate routes definitely did not dispatch; only now allow the existing
+        // open/close route. Denied/uncertain/accepted-without-readback never reaches here.
         val on = v > 0
         val name = when {
             heat && driver -> LeapSpec.NAME_SEAT_HEAT_DRIVER
@@ -516,8 +507,8 @@ object LeapActuator {
         ).delivered
         val ok = bus.accepted || sem
         Logx.w(
-            LogTags.HVAC, "座椅档位键写不进去，退回开/关通道",
-            "lastKey" to lastKey, "name" to name, "on" to on, "level" to v,
+            LogTags.HVAC, "座椅档位键未派发，退回开/关通道",
+            "name" to name, "on" to on, "level" to v,
             "bus" to bus.name, "semantic" to sem, "io" to LeapIo.statusLine(),
         )
         return ok

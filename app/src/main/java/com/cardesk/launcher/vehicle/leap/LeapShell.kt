@@ -30,17 +30,19 @@ object LeapShell {
     private const val BASE_MIN_TIMEOUT_MS = 45_000
 
     /** shell 通道当前可不可用（已连的 ADB，或底座在线）。 */
-    fun available(): Boolean = LeapLink.connected() || PrivilegeBridge.online()
+    fun available(): Boolean = LeapLink.authorizedConnection() != null || PrivilegeBridge.online()
 
     internal data class Result(val outcome: WriteOutcome, val out: String = "")
 
     /** A selected channel owns the attempt. Disconnect/empty output never re-dispatches it. */
     internal fun runResult(command: String, timeoutMs: Long = 8_000, allowBridge: Boolean = true): Result {
-        val direct = LeapLink.link()
-        if (direct != null && direct.isAlive) {
+        val direct = LeapLink.authorizedConnection()
+        if (direct != null) {
             return try {
-                val out = direct.shell(command, timeoutMs)
-                Result(if (direct.isAlive && out.isNotEmpty()) WriteOutcome.ACCEPTED else WriteOutcome.UNCONFIRMED, out)
+                // The captured authorization generation and bounded complete response
+                // are both validated by AuthorizedConnection. Null is ambiguous once selected.
+                val receipt = direct.shell(command, timeoutMs)
+                Result(completedShellOutcome(receipt), receipt.orEmpty())
             } catch (_: Exception) {
                 Result(WriteOutcome.UNCONFIRMED)
             }

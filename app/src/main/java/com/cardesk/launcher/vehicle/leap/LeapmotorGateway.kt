@@ -668,10 +668,15 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
             Logx.w(LogTags.VEHICLE, "车机上没有环视包", "tried" to pkgs.joinToString(","))
             return false
         }
-        if (LeapIo.broadcastRaw(LeapSpec.ACT_BACK_HOME)) return true
-        // 广播不通时退到返回键：走底座 shell（或已连的 ADB）。
-        if (!LeapShell.available()) return false
-        return LeapShell.run("input keyevent 4; echo done", 5_000).contains("done")
+        val outcome = LeapIo.broadcastRawOutcome(LeapSpec.ACT_BACK_HOME)
+            .ifNotDispatched {
+                val back = LeapShell.runResult("input keyevent 4; echo done", 5_000, allowBridge = false)
+                // The existing completion marker is transport evidence only, not proof
+                // that the OEM UI really closed.
+                if (back.outcome.accepted && !back.out.contains("done")) WriteOutcome.UNCONFIRMED
+                else back.outcome
+            }
+        return outcome.accepted
     }
 
     private inline fun ask(crossinline body: () -> Unit) {

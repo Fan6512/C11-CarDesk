@@ -12,6 +12,18 @@ enum class WriteOutcome {
     val accepted: Boolean get() = this == ACCEPTED
 }
 
+/** A transport acknowledgement is not the required state readback. */
+internal inline fun WriteOutcome.requireReadback(readback: () -> Boolean): WriteOutcome =
+    if (!accepted) this else if (runCatching(readback).getOrDefault(false)) this else WriteOutcome.UNCONFIRMED
+
+/** Evaluate another route only when this route was definitely never dispatched. */
+internal inline fun WriteOutcome.ifNotDispatched(fallback: () -> WriteOutcome): WriteOutcome =
+    if (canFallback) fallback() else this
+
+/** An already selected authorized ADB lease returning null did not confirm completion. */
+internal fun completedShellOutcome(completeReceipt: String?): WriteOutcome =
+    if (completeReceipt.isNullOrEmpty()) WriteOutcome.UNCONFIRMED else WriteOutcome.ACCEPTED
+
 internal object PrivilegeProtocol {
     const val INFO_LIMIT = 64 * 1024
     const val RESPONSE_LIMIT = 1024 * 1024
