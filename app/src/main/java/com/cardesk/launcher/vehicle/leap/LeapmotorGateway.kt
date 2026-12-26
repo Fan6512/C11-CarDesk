@@ -64,6 +64,7 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
             return
         }
         LeapIo.init(context)
+        state = state.invalidateMotion(System.currentTimeMillis())
         alive = true
         startPolling()
         // 不自作主张地等授权：数据一到位就推给 UI；真的读不到会在 [lastError] 里说实话。
@@ -73,6 +74,7 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
 
     override fun disconnect() {
         alive = false
+        state = state.invalidateMotion(System.currentTimeMillis())
         poller?.interrupt()
         poller = null
         LeapLink.stop()
@@ -137,7 +139,7 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
                         val (next, changed) = LeapSignals.merge(
                             state,
                             deep.lineSequence().filter { interesting(it) }.toList(),
-                            System.currentTimeMillis(),
+                            System.currentTimeMillis(), pairRawTpms = false,
                         )
                         if (changed) {
                             state = next
@@ -173,6 +175,8 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
                 val path = LeapIo.logPath
                 if (dump.actionPath != turnLogPath) {
                     turnLogPath = dump.actionPath
+                    // A different/mixed/cold source cannot finish the previous wheel's carousel.
+                    state = state.copy(rawTpms = state.rawTpms.copy(position = null, pressures = emptyMap(), temperatures = emptyMap()))
                     turnBaseline = false
                     turnSeenAt = 0L
                     turnLeft = null
@@ -180,6 +184,8 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
                     Camera360Link.onTurnLogSourceChanged(this)
                 }
                 if (path == LeapIo.Path.NONE) {
+                    state = state.invalidateMotion(System.currentTimeMillis())
+
                     // 第三百二十七轮：**不再主动拉 adbd**。
                     // 以前这里每 1.5 秒调一次 ensureAdb()，等于每次开机都把 adbd 拽起来，
                     // 屏幕上就跟着弹一次「允许 USB 调试」——而用户点了也不会永久生效。
@@ -197,7 +203,8 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
                 if (out.isNotEmpty()) {
                     val lines = out.lineSequence().filter { interesting(it) }.toList()
                     val sampledAt = System.currentTimeMillis()
-                    val (next, changed) = LeapSignals.merge(state, lines, sampledAt)
+                    val (next, changed) = LeapSignals.merge(state, lines, sampledAt,
+                        pairRawTpms = dump.actionPath != LeapIo.Path.NONE)
                     if (changed) {
                         state = next
                         pushChanges(next)
@@ -425,26 +432,29 @@ class LeapmotorGateway(private val context: Context) : VehicleGateway {
     /** 动力电池电量百分比（SOC）：logcat 优先，UDS（BMS）兜底。 */
     fun socPercent(): Int? = state.socPercent ?: state.socUds
 
-    override fun ambientTempC(): Float? = state.outsideTempC
+    override fun ambientTempC(): Float? =
+        state.freshNumber(com.cardesk.launcher.vehicle.signal.SignalKey.OUTSIDE_TEMP_C, System.currentTimeMillis())?.toFloat()
 
-    override fun tirePressures(): FloatArray? {
-        val t = state.tiresKpa ?: return null
-        return if (t.any { it.isNaN() }) null else t
-    }
+    fun insideTempC(): Float? =
+        state.freshNumber(com.cardesk.launcher.vehicle.signal.SignalKey.INSIDE_TEMP_C, System.currentTimeMillis())?.toFloat()
 
-    override fun speedKmhInt(): Int? = state.speedKmh?.toInt()
+    override fun tirePressures(): FloatArray? = state.freshTirePressures(System.currentTimeMillis())
 
-    override fun gear(): Char? = state.gear
+    override fun speedKmhInt(): Int? =
+        if (!alive) null else (state.freshObservation(com.cardesk.launcher.vehicle.signal.SignalKey.SPEED_KMH, System.currentTimeMillis())?.value as? Number)?.toInt()
+
+    override fun gear(): Char? =
+        if (!alive) null else (state.freshObservation(com.cardesk.launcher.vehicle.signal.SignalKey.GEAR, System.currentTimeMillis())?.value as? String)?.singleOrNull()
 
     /**
-     * 总里程：优先 `eventId 10103`（仪表总里程）；读不到才退日志 `KMA`
-     * （那是能量页的里程口径，和仪表不一定一致）。
+     * 总里程：优先 `eventId 10103`（仪表总里程）；不回填日志 `KMA`
+     * （那是能量页的行程口径，不能冒充总里程）。
      */
     override fun odometerKm(): Int? =
-        state.odometerKm?.takeIf { it > 0 } ?: state.tripKm?.toInt()?.takeIf { it > 0 }
+        state.freshNumber(com.cardesk.launcher.vehicle.signal.SignalKey.ODOMETER_KM, System.currentTimeMillis())?.toInt()
 
     /** 瞬时功率（kW，由高压侧电压 × 电流算出来；正 = 放电，负 = 充电）。 */
-    fun instantPowerKw(): Float? = state.powerKw
+    fun instantPowerKw(): Float? = state.freshPowerKw(System.currentTimeMillis())
 
     /** 平均油耗（L/100km，增程版）。 */
     fun avgOilL100(): Float? = state.avgOilL100

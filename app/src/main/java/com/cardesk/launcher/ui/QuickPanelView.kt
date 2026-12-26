@@ -507,10 +507,11 @@ class QuickPanelView(
             // 这台车的通道里没有平均电耗；宁可 -- 也不拿油耗顶上
             QuickPanelStore.InfoSpec.AVG_KWH -> "--" to unit
             QuickPanelStore.InfoSpec.TIRE -> {
-                val min = v.tires.minOrNull()
+                // A minimum over four wheels requires all four values.
+                val min = v.tires.takeIf { it.size == 4 && it.all { x -> x.isFinite() && x > 0 } }?.minOrNull()
                 (if (min != null && min > 0) Math.round(min).toString() else "--") to unit
             }
-            QuickPanelStore.InfoSpec.TEMP_IN -> "--" to unit
+            QuickPanelStore.InfoSpec.TEMP_IN -> (v.insideTempC?.takeIf { it.isFinite() }?.let { String.format("%.0f", it) } ?: "--") to unit
             QuickPanelStore.InfoSpec.TEMP_OUT -> (v.ambientTemp.takeIf { it.isFinite() }?.let { String.format("%.0f", it) } ?: "--") to unit
             QuickPanelStore.InfoSpec.AQI -> (v.aqiIndoor?.toString() ?: "--") to unit
             QuickPanelStore.InfoSpec.GEAR -> (gearDisplay ?: v.gear) to unit

@@ -577,4 +577,28 @@ class AutomationEngineTest {
             ).isEmpty(),
         )
     }
+    @Test
+    fun unknownMotionNeverReplaysAnEdgeOnRecovery() {
+        val rule = ScheduledTask(id = "gear-gap", condition = ScheduledTasks.COND_GEAR_EQ,
+            action = ScheduledTasks.ACTION_HVAC_AC_OFF, target = "D", enabled = true)
+        val speed = ScheduledTask(id = "speed-gap", condition = ScheduledTasks.COND_SPEED_ZERO,
+            action = ScheduledTasks.ACTION_HVAC_AC_OFF, enabled = true)
+        val rules = listOf(rule, speed)
+        fun tick(g: String?, v: Int?, now: Long) =
+            AutomationEngine.evaluate(rules, AutomationEngine.Snapshot(gear = g, speedKmh = v), now)
+        assertTrue(tick("N", 20, 1000).isEmpty())
+        assertTrue(tick("D?", -1, 2000).isEmpty())
+        assertTrue(tick("D", 0, 3000).isEmpty())
+        assertTrue(tick("N", 20, 4000).isEmpty())
+        assertEquals(setOf(rule.id, speed.id), tick("D", 0, 400_000).map { it.id }.toSet())
+        val key = com.cardesk.launcher.vehicle.signal.SignalKey.GEAR
+        assertTrue(!AutomationEngine.motionFresh(true, null, 1, key))
+        assertTrue(!AutomationEngine.motionFresh(true, 1000, 16001, key))
+        assertTrue(AutomationEngine.motionFresh(true, 1000, 16000, key))
+        assertTrue(!AutomationEngine.legacyMotionAllowed(false, true, true)) // simulated -> real
+        assertTrue(!AutomationEngine.legacyMotionAllowed(true, false, true)) // C11 -> legacy
+        assertTrue(!AutomationEngine.legacyMotionAllowed(false, false, false)) // unavailable/Mock
+        assertTrue(AutomationEngine.legacyMotionAllowed(false, false, true))
+    }
+
 }

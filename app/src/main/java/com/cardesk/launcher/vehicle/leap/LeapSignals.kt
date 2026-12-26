@@ -33,6 +33,7 @@ data class LeapState(
      */
     val rangeKm: Int? = null,
     val outsideTempC: Float? = null,
+    val insideTempC: Float? = null,
     /** 四门是否**打开**，顺序 FL / FR / RL / RR；读不到为 null。 */
     val doorsOpen: List<Boolean?>? = null,
     val trunkOpen: Boolean? = null,
@@ -111,10 +112,38 @@ data class LeapState(
     val observations: Map<SignalKey, SignalValue<Any>> = emptyMap(),
     val udsObservedAt: Long = 0L,
     val observationRanks: Map<SignalKey, Int> = emptyMap(),
+    /** The raw 839 enum is evidence, never an independent P/parked state. */
+    val rawGear: Double? = null,
+    val gearObservedAt: Long = 0L,
+    val rawTpms: RawTpmsPositions = RawTpmsPositions(),
+    val motionGapAt: Long = 0L,
 ) {
     /** A cached raw field is not evidence of a currently sampled value. */
     fun freshObservation(key: SignalKey, now: Long): SignalValue<Any>? =
         observations[key]?.takeIf { it.timestampMs in 1L..now && now - it.timestampMs <= key.staleMsFor(it.source) }
+
+    fun invalidateMotion(at: Long): LeapState = copy(
+        gear = null, speedKmh = null,
+        motionGapAt = maxOf(motionGapAt, at),
+        rawTpms = rawTpms.copy(position = null, pressures = emptyMap(), temperatures = emptyMap()),
+        observations = observations - setOf(SignalKey.GEAR, SignalKey.SPEED_KMH),
+        observationRanks = observationRanks - setOf(SignalKey.GEAR, SignalKey.SPEED_KMH),
+    )
+
+    fun freshNumber(key: SignalKey, now: Long): Number? = freshObservation(key, now)?.value as? Number
+
+    /** Existing TPMSBean physical wheel values only; partial values must not disappear as a group. */
+    fun freshTirePressures(now: Long): FloatArray? = SignalKey.TIRE_PRESSURES.map {
+        freshNumber(it, now)?.toFloat() ?: Float.NaN
+    }.toFloatArray().takeIf { values -> values.any { it.isFinite() } }
+
+    /** Do not combine unrelated voltage/current samples across a pause in the source. */
+    fun freshPowerKw(now: Long): Float? {
+        val voltage = freshObservation(SignalKey.PACK_VOLT_V, now) ?: return null
+        val current = freshObservation(SignalKey.PACK_AMP_A, now) ?: return null
+        if (kotlin.math.abs(voltage.timestampMs - current.timestampMs) > 5_000L) return null
+        return (voltage.value as Number).toFloat() * (current.value as Number).toFloat() / 1000f
+    }
 
     /** 仅真实成功取样的 UDS 值有效；重新读取状态不改变采样时间。 */
     fun freshUdsSoc(now: Long): Int? =
@@ -132,7 +161,7 @@ data class LeapState(
         if (other !is LeapState) return false
         return gear == other.gear && speedKmh == other.speedKmh && socPercent == other.socPercent &&
             socUds == other.socUds &&
-            rangeKm == other.rangeKm && outsideTempC == other.outsideTempC &&
+            rangeKm == other.rangeKm && outsideTempC == other.outsideTempC && insideTempC == other.insideTempC &&
             doorsOpen == other.doorsOpen && trunkOpen == other.trunkOpen && hoodOpen == other.hoodOpen &&
             locked == other.locked && windowsPct == other.windowsPct && acOn == other.acOn &&
             fanLevel == other.fanLevel && tempDriverC == other.tempDriverC &&
@@ -238,10 +267,13 @@ object LeapSignals {
     private val XML_TAG = Regex("""<([A-Za-z][A-Za-z0-9_]*)\s+type="[a-zA-Z]*"\s*>([^<]*)</\1>""")
 
     /** 一次解析：返回新快照与「这次变了吗」。 */
-    fun merge(into: LeapState, lines: List<String>, now: Long): Pair<LeapState, Boolean> {
+    fun merge(into: LeapState, lines: List<String>, now: Long, pairRawTpms: Boolean = true): Pair<LeapState, Boolean> {
         val (legacy, changed) = mergeValues(into, lines, now)
         val samples = into.observations.toMutableMap()
         val ranks = into.observationRanks.toMutableMap()
+        var gearAt = into.gearObservedAt
+        var rawGear = into.rawGear
+        var rawTpms = into.rawTpms
         for (line in lines) {
             val timestamp = observedAt(line, now) ?: continue
             // Parse each actual event independently, including repeated equal values. A cached
@@ -249,12 +281,14 @@ object LeapSignals {
             val (sample, _) = mergeValues(LeapState(), listOf(line), timestamp)
             val eventId = (EVENT.find(line) ?: EVENT_MSG.find(line))?.groupValues?.get(1)?.toIntOrNull()
             fun observe(key: SignalKey, value: Any?) {
+                if (key == SignalKey.SPEED_KMH && timestamp <= into.motionGapAt) return
                 if (value == null || !SignalFusionEngine.isValid(key, value)) return
                 val previous = samples[key]
                 if (timestamp <= (previous?.timestampMs ?: 0L)) return
                 val rank = when {
                     key == SignalKey.SOC_PERCENT && eventId == 3160 -> 2
                     key == SignalKey.SPEED_KMH && eventId == 10104 -> 2
+                    key == SignalKey.OUTSIDE_TEMP_C && eventId == 28110 -> 2
                     else -> 1
                 }
                 if (previous != null && timestamp - previous.timestampMs <= key.staleMs && rank < (ranks[key] ?: 0)) return
@@ -267,10 +301,57 @@ object LeapSignals {
             observe(SignalKey.AVG_OIL_L100, sample.avgOilL100)
             observe(SignalKey.AVG_KWH, sample.avgKwh)
             observe(SignalKey.CHARGING, sample.charging)
-            observe(SignalKey.GEAR, sample.gear?.toString())
+            // A newer explicit unknown/malformed gear observation vetoes the previous
+            // gear; rereading its cached predecessor must not resurrect it.
+            val gearEvent = GEAR_EVENT.containsMatchIn(line)
+            val gearNode = GEAR_NODE.containsMatchIn(line)
+            val gearTag = XML_TAG.findAll(line).firstOrNull { it.groupValues[1] == "gear" }
+            if (timestamp > into.motionGapAt && (gearEvent || gearNode || gearTag != null)) {
+                val numeric = when {
+                    gearEvent -> (EVENT.find(line) ?: EVENT_MSG.find(line))?.takeIf {
+                        it.groupValues[1] == "1110" && wholeNumericToken(line, it)
+                    }?.groupValues?.get(2)?.toDoubleOrNull()
+                    gearNode -> XML_NODE.find(line)?.takeIf {
+                        it.groupValues[1] == "gear" && wholeNumericToken(line, it)
+                    }?.groupValues?.get(2)?.toDoubleOrNull()
+                    else -> gearTag?.groupValues?.get(2)?.trim()?.toDoubleOrNull()
+                }?.takeIf { it.isFinite() }
+                if (timestamp > gearAt) {
+                    gearAt = timestamp
+                    rawGear = numeric
+                    samples.remove(SignalKey.GEAR)
+                    ranks.remove(SignalKey.GEAR)
+                    gearOf(numeric)?.let { samples[SignalKey.GEAR] = SignalValue(it.toString(), SignalOrigin.LOCAL_LOG, timestamp) }
+                } else if (timestamp == gearAt && numeric != rawGear) {
+                    rawGear = null
+                    samples.remove(SignalKey.GEAR)
+                    ranks.remove(SignalKey.GEAR)
+                }
+            }
             observe(SignalKey.SPEED_KMH, sample.speedKmh)
+            observe(SignalKey.OUTSIDE_TEMP_C, sample.outsideTempC)
+            observe(SignalKey.INSIDE_TEMP_C, sample.insideTempC)
+            observe(SignalKey.ODOMETER_KM, sample.odometerKm)
+            observe(SignalKey.PACK_VOLT_V, sample.packVoltV)
+            // mCurElectricity is not verified as the high-voltage pack current.
+            if (eventId == 3131 || XML_NODE.find(line)?.groupValues?.get(1) == "TCCurrent" ||
+                XML_TAG.findAll(line).any { it.groupValues[1] == "TCCurrent" })
+                observe(SignalKey.PACK_AMP_A, sample.packAmpA)
+            for (i in 0..3) {
+                observe(SignalKey.TIRE_PRESSURES[i], sample.tiresKpa?.getOrNull(i)?.takeIf { it.isFinite() })
+                observe(SignalKey.TIRE_TEMPERATURES[i], sample.tireTempsC?.getOrNull(i)?.takeIf { it.isFinite() })
+            }
+            val tpmsEventId = TPMS_EVENT_ID.find(line)?.groupValues?.get(1)?.toIntOrNull()
+            if (pairRawTpms && tpmsEventId != null) {
+                val match = EVENT.find(line) ?: EVENT_MSG.find(line)
+                val value = match?.takeIf { wholeNumericToken(line, it) }?.groupValues?.get(2)?.toDoubleOrNull()
+                rawTpms = rawTpms.accept(tpmsEventId, value, timestamp)
+            }
         }
-        return legacy.copy(observations = samples.toMap(), observationRanks = ranks.toMap()) to (changed || samples != into.observations)
+        val gearValue = if (gearAt > 0L || into.motionGapAt > 0L) (samples[SignalKey.GEAR]?.value as? String)?.singleOrNull() else legacy.gear
+        return legacy.copy(gear = gearValue, rawGear = if (gearAt > 0L) rawGear else legacy.rawGear,
+            gearObservedAt = gearAt, observations = samples.toMap(), observationRanks = ranks.toMap(), rawTpms = rawTpms) to
+            (changed || samples != into.observations || gearAt != into.gearObservedAt || rawGear != into.rawGear || rawTpms != into.rawTpms)
     }
 
     private val EPOCH = Regex("""^\s*(\d{10})\.(\d{3,6})\s""")
@@ -317,6 +398,7 @@ object LeapSignals {
         var touched = false
         for (raw in lines) {
             TPMS.find(raw)?.let { m ->
+                if (!wholeNumericToken(raw, m)) return@let
                 val pos = m.groupValues[1].toIntOrNull() ?: return@let
                 val kpa = pressureToKpa(m.groupValues[2].toDoubleOrNull() ?: return@let) ?: return@let
                 val arr = (s.tiresKpa ?: FloatArray(4) { Float.NaN }).copyOf(4)
@@ -402,6 +484,7 @@ object LeapSignals {
 
             // 胎温（和胎压同一条日志，独立匹配）
             TPMS_TEMP.find(raw)?.let { m ->
+                if (!wholeNumericToken(raw, m)) return@let
                 val pos = m.groupValues[1].toIntOrNull() ?: return@let
                 val c = m.groupValues[2].toDoubleOrNull() ?: return@let
                 val arr = (s.tireTempsC ?: FloatArray(4) { Float.NaN }).copyOf(4)
@@ -474,9 +557,9 @@ object LeapSignals {
     private fun validNumeric(key: SignalKey, v: Double): Boolean =
         v.isFinite() && SignalFusionEngine.isValid(key, v)
 
-    private val observedEvents = setOf(1110, 10104, 11166, 3160, 3165, 3161, 301)
+    private val observedEvents = setOf(1110, 10104, 11166, 3160, 3165, 3161, 301, 10103, 28110, 16106, 28158, 3130, 3131, 22100, 22107, 22109)
     private val observedXml = setOf("speed", "figure", "rangeStandard", "rangeDynamic", "gear", "KWHA",
-        "ChargingInformation", "ChargingTextState")
+        "ChargingInformation", "ChargingTextState", "TCVolt", "TCCurrent")
 
     private fun wholeNumericToken(raw: String, match: MatchResult): Boolean {
         val index = match.range.last + 1
@@ -501,8 +584,11 @@ object LeapSignals {
         }.sortedBy { it.first }
     }
 
-    private fun gearOf(v: Double): Char? = when (v) {
-        0.0 -> 'P'
+    private val TPMS_EVENT_ID = Regex("""\beventId\s*:?\s*(22100|22107|22109)(?:\s|$)""", RegexOption.IGNORE_CASE)
+    private val GEAR_EVENT = Regex("""\beventId\s*:?\s*1110(?:\s|$)""", RegexOption.IGNORE_CASE)
+    private val GEAR_NODE = Regex("""\bnode_name\s*:[-\s]*gear[-:\s]*setTextContent""")
+    // 2026-12-25 C11CarTool on-car comparison: 1=R, 2=N, 3=D; P is separate.
+    private fun gearOf(v: Double?): Char? = when (v) {
         1.0 -> 'R'
         2.0 -> 'N'
         3.0 -> 'D'
@@ -511,8 +597,8 @@ object LeapSignals {
 
     /** 单个 eventId → 新快照；未收录或取值越界返回 null。 */
     fun apply(s: LeapState, id: Int, v: Double): LeapState? = when (id) {
-        // 挡位：0=P 1=R 2=N 3=D
-        1110 -> gearOf(v)?.let { s.copy(gear = it) }
+        // 0 and all uncalibrated raw values are unknown, never P or parked.
+        1110 -> s.copy(gear = gearOf(v), rawGear = v.takeIf { it.isFinite() })
 
         // 车速有两条：10104 是**仪表车速**（ICU），11166 是 ESC 轮速。
         // 仪表口径更接近车机屏上显示的数，所以 10104 优先覆盖，11166 只在还没有值时兜底。
@@ -521,6 +607,11 @@ object LeapSignals {
 
         // 总里程（ICU_ICU_TOTALODOMETERKM）：仪表口径，比能量页的 KMA 更可信
         10103 -> v.takeIf { it in 0.0..2_000_000.0 }?.let { s.copy(odometerKm = it.toInt()) }
+
+        // Physical high-voltage BMS observations, not the 12V battery.
+        3130 -> v.takeIf { validNumeric(SignalKey.PACK_VOLT_V, it) }?.let { s.copy(packVoltV = it.toFloat()) }
+        3131 -> v.takeIf { validNumeric(SignalKey.PACK_AMP_A, it) }?.let { s.copy(packAmpA = it.toFloat()) }
+        28158 -> v.takeIf { validNumeric(SignalKey.INSIDE_TEMP_C, it) }?.let { s.copy(insideTempC = it.toFloat()) }
 
         // 电量：3160 BMS_BATTSOC 是真实 SOC%；3162 是 SOE（能量状态）；3165 是剩余电量百分比。
         // 3160 优先、3165 保留已有百分比兜底；3162 是不同物理量，不用作 SOC，即使值在 0..100。
@@ -605,8 +696,8 @@ object LeapSignals {
         "figure" -> v.takeIf { validNumeric(SignalKey.SOC_PERCENT, it) }?.let { s.copy(socPercent = it.toInt()) }
         "rangeStandard", "rangeDynamic" ->
             v.takeIf { validNumeric(SignalKey.RANGE_EV_KM, it) }?.let { s.copy(rangeKm = it.toInt()) }
-        // 挡位：与 eventId 1110 同一套编码（0=P 1=R 2=N 3=D），不截断非法枚举。
-        "gear" -> gearOf(v)?.let { s.copy(gear = it) }
+        // Numeric XML gear never establishes P. Do not truncate fractional enums.
+        "gear" -> s.copy(gear = gearOf(v), rawGear = v.takeIf { it.isFinite() })
         // 动力电池：高压包电压 / 电流（345.2V、0.5A 这种量级，明显不是 12V 电瓶）
         "TCVolt" -> s.copy(packVoltV = v.toFloat().takeIf { it in 1f..900f })
         "TCCurrent" -> s.copy(packAmpA = v.toFloat().takeIf { it > -1000f && it < 1000f })

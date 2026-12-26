@@ -73,6 +73,7 @@ object Camera360Link {
 
     /** 最近一次确认的挡位（null = 还没读到）。 */
     private var lastGear: Char? = null
+    private var gearGap = false
 
     /** 最近一次同步到的视角状态（仅日志/排障用）。 */
     private var lastView = -1
@@ -207,6 +208,7 @@ object Camera360Link {
         appContext = null
         deduper.reset()
         lastGear = null
+        gearGap = false
         radarActive = false
         lastView = -1
         lastWriteSignature = null
@@ -315,7 +317,7 @@ object Camera360Link {
     private fun syncGearNow() {
         if (!started) return
         val ctx = appContext ?: return
-        val gear = runCatching { GearSource.current(ctx) }.getOrNull() ?: return
+        val gear = runCatching { GearSource.current(ctx) }.getOrNull()
         onGearChanged(gear)
     }
 
@@ -324,8 +326,16 @@ object Camera360Link {
     private fun onGearChanged(gear: Char?) {
         if (!started) return
         if (gear == null) {
+            lastGear = null
+            gearGap = true
+            deduper.reset()
             Logx.d(LogTags.CAM360, "挡位未知，跳过联动决策")
             return
+        }
+        if (gearGap) {
+            lastGear = gear
+            gearGap = false
+            return // recovery is not a physical shift event
         }
         val prev = lastGear
         if (prev == gear) return
@@ -378,6 +388,8 @@ object Camera360Link {
     private fun evaluate(trigger: String, prevGear: Char?) {
         val p = prefs ?: return
         val gear = lastGear
+        val leap = runCatching { VehicleController.gateway }.getOrNull() as? com.cardesk.launcher.vehicle.leap.LeapmotorGateway
+        if (gear == null || gearGap || (leap != null && leap.gear() != gear)) return
         val input = Camera360Policy.Input(
             masterEnabled = p.camera360Enabled,
             gear = gear,

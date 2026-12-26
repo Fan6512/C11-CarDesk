@@ -317,7 +317,7 @@ class VehiclePage(context: Context, private val pal: Palette) : FrameLayout(cont
         speedValue = addMetricRow(4, "实时车速", 20f, 18f)
         powerValue = addMetricRow(5, "瞬时功率", 20f, 18f)
         batteryVoltageValue = addMetricRow(6, "电瓶电压", 22f, 18f)
-        turnValue = addMetricRow(7, "转向灯", 20f, 18f)
+        turnValue = addMetricRow(7, "转向开关", 20f, 18f)
         beamValue = addMetricRow(8, "近光灯", 20f, 18f)
         altitudeValue = addMetricRow(9, "海拔", 20f, 18f).apply { minWidth = 110 }
 
@@ -647,11 +647,10 @@ class VehiclePage(context: Context, private val pal: Palette) : FrameLayout(cont
         setTextIfChanged(
             turnValue,
             when {
-                info.turnLeft == true && info.turnRight == true -> "双闪"
-                info.turnLeft == true -> "左闪"
-                info.turnRight == true -> "右闪"
+                info.turnLeft == true && info.turnRight == true -> "双侧"
+                info.turnLeft == true -> "左"
+                info.turnRight == true -> "右"
                 info.turnLeft == false && info.turnRight == false -> "关"
-                info.turnLeft != null || info.turnRight != null -> "关"
                 else -> "--"
             },
         )
