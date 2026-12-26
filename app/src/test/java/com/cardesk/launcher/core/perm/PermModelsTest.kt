@@ -19,12 +19,39 @@ class PermModelsTest {
         assertTrue(PermCatalog.shouldPromptStartupDialog(states + PermItemStatus(PermId.READ_LOGS, false)))
     }
 
+    @Test fun batchGrantsExcludeUnknownAndOnlyDeveloperPermissionsUseAdb() {
+        val states = snapshot(PermId.SECURE_SETTINGS, PermId.OVERLAY).map {
+            if (it.id == PermId.SECURE_SETTINGS) it.copy(unconfirmed = true) else it
+        }
+        assertEquals(listOf(PermId.OVERLAY), PermCatalog.deniedIds(states))
+        assertEquals(listOf(PermId.SECURE_SETTINGS), PermCatalog.unconfirmedIds(states))
+        assertFalse(PermCatalog.allConfirmed(states))
+        assertFalse(PermCatalog.allConfirmed(emptyList()))
+        assertTrue(PermCatalog.allConfirmed(snapshot()))
+        assertEquals(listOf(PermId.SECURE_SETTINGS, PermId.READ_LOGS),
+            PermCatalog.adbGrantIds(PermCatalog.ALL.map { it.id }))
+        assertTrue(PermCatalog.summary(states).contains("待确认 1"))
+    }
+
     @Test fun manualReadbackDoesNotTreatShellCompletionAsPermissionOrDenial() {
         assertEquals(ManualGrantReadback.PENDING, ManualGrantReadback.fromChecks(true, false, true))
         assertEquals(ManualGrantReadback.PENDING, ManualGrantReadback.fromChecks(true, true, false))
         assertEquals(ManualGrantReadback.NOT_CONFIRMED, ManualGrantReadback.fromChecks(false, false, true))
-        assertEquals(ManualGrantReadback.CONFIRMED, ManualGrantReadback.fromChecks(false, true, true))
-        assertEquals(ManualGrantReadback.CONFIRMED, ManualGrantReadback.fromChecks(true, true, true))
+        assertEquals(ManualGrantReadback.LOG_READ_UNVERIFIED, ManualGrantReadback.fromChecks(false, true, true))
+        assertEquals(ManualGrantReadback.LOG_READ_UNVERIFIED, ManualGrantReadback.fromChecks(true, true, true))
+        assertEquals(ManualGrantReadback.CONFIRMED, ManualGrantReadback.fromChecks(true, true, true, readable = true))
+    }
+
+    @Test fun permissionDeclarationAndAppOpsCannotClaimActualReadability() {
+        val unchecked = PermCatalog.readLogsStatus(true, true, false, false, "未验证")
+        assertFalse(unchecked.granted)
+        assertTrue(unchecked.unconfirmed)
+        assertFalse(PermId.READ_LOGS in PermCatalog.deniedIds(listOf(unchecked)))
+        val blocked = PermCatalog.readLogsStatus(true, false, true, false, "明确拒绝")
+        assertFalse(blocked.granted)
+        assertFalse(blocked.unconfirmed)
+        assertTrue(PermId.READ_LOGS in PermCatalog.deniedIds(listOf(blocked)))
+        assertTrue(PermCatalog.readLogsStatus(true, true, false, true, "已验证").granted)
     }
 
     private fun snapshot(vararg denied: PermId): List<PermItemStatus> =

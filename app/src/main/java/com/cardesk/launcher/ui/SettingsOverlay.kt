@@ -4913,8 +4913,8 @@ class SettingsOverlay(
         live("本机 5555") { (if (state.portOpen) "接受连接" else "未接受连接") to state.portOpen }
         live("静默 ADB") {
             val lk = com.cardesk.launcher.vehicle.leap.LeapLink
-            val same = lk.connected() && lk.detail.contains("已连接")
-            (if (lk.connected()) "已连接（uid ${lk.shellUid}）" else lk.detail) to same
+            val connection = lk.snapshot()
+            connection.detail to (connection.state == com.cardesk.launcher.vehicle.leap.AdbConnectionPhase.READY)
         }
         live("本机 IPv4") { state.localIp to true }
         live("恢复记录") {
@@ -4944,9 +4944,8 @@ class SettingsOverlay(
             inColumn(right) {
 
         section("操作")
-        // 第320轮：静默 ADB 一次授权（只在首次需要时弹「允许 USB 调试」）。
-        // 授权成功后公钥写进 /data/misc/adb/adb_keys，以后开机自动静默连接，不再弹窗。
-        actionButton("连接并授权（仅首次弹框）", primary = true, full = true) {
+        // 用户明确发起的系统 ADB 连接；信任是否保留由车机系统决定。
+        actionButton("连接/授权（需要时系统确认）", primary = true, full = true) {
             val main = android.os.Handler(android.os.Looper.getMainLooper())
             Toast.makeText(context, "正在连接静默 ADB…", Toast.LENGTH_SHORT).show()
             com.cardesk.launcher.vehicle.leap.LeapLink.authorizeOnce(
@@ -4954,9 +4953,11 @@ class SettingsOverlay(
                 onProgress = { msg ->
                     main.post { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                 },
-            ) { ok, msg ->
+            ) { connection, msg ->
                 main.post {
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    val currentMessage = if (connection != null && !connection.isCurrent())
+                        "连接已断开或换代，请手动重试" else msg
+                    Toast.makeText(context, currentMessage, Toast.LENGTH_LONG).show()
                     refreshState()
                 }
             }
@@ -5712,17 +5713,17 @@ class SettingsOverlay(
         //   写车控（温度/风量/座椅…）= WRITE_SECURE_SETTINGS
         //   读车辆数据（电量/车速/胎压…）= READ_LOGS
         // 两者都带 development 标记，可以 pm grant 授给普通应用 ——
-        // 授一次就永久有效，之后**完全不需要 ADB**，也就不会再弹 USB 授权框。
+        // 系统是否保留授权由车机固件决定；实际日志可读性另外确认。
         section("权限自查与启动检查")
         val permSnap = com.cardesk.launcher.core.perm.PermissionCenter.lastSnapshot
         val permSummary = if (permSnap.isEmpty()) {
-            "点下方按钮立即检查并一键授权（车控/存储/悬浮窗/定位/通知/无障碍）"
+            "点下方按钮检查并逐项办理权限（车控/存储/悬浮窗/定位/通知/无障碍）"
         } else {
             com.cardesk.launcher.core.perm.PermCatalog.summary(permSnap) +
                 "  上次检查：" + java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(permSnap.let { java.util.Date(com.cardesk.launcher.core.perm.PermissionCenter.lastCheckedAtMs) })
         }
-        val permOk = permSnap.isNotEmpty() &&
-            !com.cardesk.launcher.core.perm.PermCatalog.shouldPromptStartupDialog(permSnap)
+        val permOk = com.cardesk.launcher.core.perm.PermCatalog.allConfirmed(permSnap) &&
+            com.cardesk.launcher.vehicle.leap.LeapIo.logReadEvidence() == com.cardesk.launcher.vehicle.leap.LogReadEvidence.READABLE
         kvRow("权限总览", permSummary, permOk)
         switchRow(
             "启动时自动检查并提示缺失权限",
@@ -5735,40 +5736,28 @@ class SettingsOverlay(
             com.cardesk.launcher.MainActivity.openPermissionCenter()
         }
 
-        section("车控与车辆数据（一次授权）")
+        section("车控与车辆数据（授权/复核）")
         val missing = com.cardesk.launcher.vehicle.leap.PermGrant.missing(context)
+        val logEvidence = com.cardesk.launcher.vehicle.leap.LeapIo.logReadEvidence()
         if (missing.isEmpty()) {
-            note("已授权：车控写入与车辆数据都走直连，不再需要 ADB。")
+            note("系统权限检查：写设置与读日志均报告已授予；实际日志状态：" + logEvidence.label)
         } else {
-            note("需复核或授权：" + missing.joinToString("、") + "。只读检查无法确认时，可手动授权。")
-            // 2026-12-11：这里必须说实话 —— 没授到权限 ≠ 车控不能用。
-            // 没授权时写 `strCar*` 会借已连的静默 ADB shell 代劳，一样能生效。
-            if (com.cardesk.launcher.vehicle.leap.LeapLink.connected()) {
-                note("注意：静默 ADB 已连接，写车控设置现在由 shell 代劳 —— 车控是可用的，授权只是让它不依赖 ADB。")
-            }
-            actionButton("一次性授权", primary = true, full = true) {
-                Toast.makeText(context, "正在授权并补权限（首次会在车机弹一次「允许 USB 调试」）…", Toast.LENGTH_LONG).show()
-                com.cardesk.launcher.vehicle.leap.PermGrant.grantAsync(
-                    context,
-                    onProgress = { msg ->
-                        post { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
-                    },
-                ) { ok, msg ->
-                    post {
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        if (ok) {
-                            // 授权成功后按新通道重新连一次车控，不用等下次开机
-                            runCatching { com.cardesk.launcher.vehicle.leap.LeapIo.refreshChannelLocks() }
-                            select("carinfo")
-                        }
-                    }
+            note("系统权限待复核或授权：" + missing.joinToString("、") + "；实际日志状态：" + logEvidence.label)
+        }
+        note("系统权限回查不是实际车控成功的证明；跨屏地图等功能仍可能需要已授权 ADB。")
+        actionButton("手动复核 / 补授权", primary = true, full = true) {
+            Toast.makeText(context, "正在复核；需要连接时由车机系统授权窗口确认…", Toast.LENGTH_LONG).show()
+            com.cardesk.launcher.vehicle.leap.PermGrant.grantAsync(
+                context,
+                onProgress = { msg -> post { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() } },
+            ) { ok, msg ->
+                post {
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    if (ok) select("carinfo")
                 }
             }
-            noteRaw(
-                "只在点「一次性授权」后执行。首次连接可能请求系统授权；命令执行完毕不等于权限已确认，" +
-                    "如果系统无法只读核实，页面会显示待确认。"
-            )
         }
+        noteRaw("只在用户主动点击后复核或补授权；不会自动打开无线调试。系统声明已授但实际直读未确认时仍保留复核入口。")
         note(com.cardesk.launcher.vehicle.leap.LeapIo.statusLine())
 
         // ------------------------------------------------------------------

@@ -1,6 +1,7 @@
 package com.cardesk.launcher.vehicle.leap
 
 import android.util.Log
+import android.os.SystemClock
 import java.io.Closeable
 import java.io.EOFException
 import java.io.InputStream
@@ -30,7 +31,8 @@ class AdbLink(
     private val port: Int = 5555,
 ) : Closeable {
 
-    private var socket: Socket? = null
+    @Volatile private var socket: Socket? = null
+    private val disposed = AtomicBoolean(false)
     private var input: InputStream? = null
     private var output: OutputStream? = null
 
@@ -77,28 +79,31 @@ class AdbLink(
      * [onWaiting] fires the instant the key leaves the device, so the UI can tell the driver what to
      * tap instead of spinning.
      */
-    fun connect(promptWaitMs: Long = 25_000, onWaiting: (() -> Unit)? = null): Outcome {
+    fun connect(promptWaitMs: Long = 25_000, wanted: () -> Boolean = { true }, onWaiting: (() -> Unit)? = null): Outcome {
         closeQuietly()
         lastError = ""
+        if (disposed.get() || !wanted()) return fail("连接已取消")
+        val deadline = SystemClock.elapsedRealtime() + promptWaitMs
         try {
             val s = Socket()
-            s.connect(InetSocketAddress(host, port), TCP_CONNECT_MS)
+            socket = s
+            if (disposed.get() || !wanted()) return fail("连接已取消")
+            s.connect(InetSocketAddress(host, port), minOf(TCP_CONNECT_MS.toLong(), (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)).toInt())
             // Short reads while handshaking so a cancel on the car side is noticed promptly; the
             // timeout is switched off again the moment the link is live (see finishHandshake).
             s.soTimeout = READ_SLICE_MS
             s.tcpNoDelay = true
             s.receiveBufferSize = 256 * 1024
-            socket = s
+            if (disposed.get() || !wanted()) return fail("连接已取消")
             input = s.getInputStream()
             output = s.getOutputStream()
 
             write(AdbProtocol.A_CNXN, AdbProtocol.A_VERSION, AdbProtocol.A_MAX_DATA, "host::\u0000".toByteArray())
 
-            var keySentAt = 0L
+            var keySentAt = -1L
             var signatureTried = false
-            val deadline = System.currentTimeMillis() + promptWaitMs
 
-            while (System.currentTimeMillis() < deadline) {
+            while (SystemClock.elapsedRealtime() < deadline && !disposed.get() && wanted()) {
                 val msg = try {
                     readOne()
                 } catch (_: java.net.SocketTimeoutException) {
@@ -107,6 +112,7 @@ class AdbLink(
 
                 when (msg.command) {
                     AdbProtocol.A_CNXN -> {
+                        if (disposed.get() || !wanted()) return fail("连接已取消")
                         finishHandshake()
                         Log.i(TAG, "ADB 已连接")
                         return Outcome.CONNECTED
@@ -115,25 +121,24 @@ class AdbLink(
                     AdbProtocol.A_AUTH -> when (msg.arg0) {
                         AdbProtocol.AUTH_TYPE_TOKEN -> {
                             val token = msg.data
-                            if (!signatureTried && token != null && keySentAt == 0L) {
+                            if (!signatureTried && token != null && keySentAt < 0L) {
                                 // Already-authorized key: sign the challenge, no dialog involved.
                                 signatureTried = true
                                 runCatching { AdbProtocol.signToken(keys.keyPair.private, token) }
                                     .getOrNull()
                                     ?.let { write(AdbProtocol.A_AUTH, AdbProtocol.AUTH_TYPE_SIGNATURE, 0, it) }
-                            } else if (System.currentTimeMillis() - keySentAt > RE_PROMPT_GAP_MS) {
-                                // Either the signature was refused or the driver tapped "cancel":
-                                // hand the key over again to put the dialog back up.
+                            } else if (keySentAt < 0L && !disposed.get() && wanted()) {
+                                // One system prompt per explicit request. Never re-prompt on cancel.
                                 sendPublicKey()
-                                keySentAt = System.currentTimeMillis()
+                                keySentAt = SystemClock.elapsedRealtime()
                                 onWaiting?.invoke()
                             }
                         }
 
                         AdbProtocol.AUTH_TYPE_RSA_PUBLIC -> {
-                            if (System.currentTimeMillis() - keySentAt > RE_PROMPT_GAP_MS) {
+                            if (keySentAt < 0L && !disposed.get() && wanted()) {
                                 sendPublicKey()
-                                keySentAt = System.currentTimeMillis()
+                                keySentAt = SystemClock.elapsedRealtime()
                                 onWaiting?.invoke()
                             }
                         }
@@ -145,7 +150,8 @@ class AdbLink(
                 }
             }
 
-            return if (keySentAt > 0L) {
+            if (disposed.get() || (SystemClock.elapsedRealtime() < deadline && !wanted())) return fail("连接已取消")
+            return if (keySentAt >= 0L) {
                 closeQuietly()
                 lastError = "已发出授权请求，车机上没有确认"
                 Log.i(TAG, lastError)
@@ -174,14 +180,18 @@ class AdbLink(
      * an authenticated link, otherwise the socket is closed and false comes back with no dialog left
      * on the car screen. [lastError] tells whether the port was closed or the key was rejected.
      */
-    fun connectQuiet(timeoutMs: Int = 2_500): Boolean {
+    fun connectQuiet(timeoutMs: Int = 2_500, wanted: () -> Boolean = { true }): Boolean {
         closeQuietly()
         lastError = ""
+        if (disposed.get() || !wanted()) return false
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
         var refusedAuth = false
         return try {
             val s = Socket()
+            socket = s
+            if (disposed.get() || !wanted()) { closeQuietly(); return false }
             try {
-                s.connect(InetSocketAddress(host, port), TCP_CONNECT_MS)
+                s.connect(InetSocketAddress(host, port), minOf(TCP_CONNECT_MS, timeoutMs.coerceAtLeast(1)))
             } catch (e: Throwable) {
                 lastError = "5555 端口未监听（adbd 未就绪）"
                 closeQuietly()
@@ -189,7 +199,7 @@ class AdbLink(
             }
             s.soTimeout = timeoutMs
             s.tcpNoDelay = true
-            socket = s
+            if (disposed.get() || !wanted()) { closeQuietly(); return false }
             input = s.getInputStream()
             output = s.getOutputStream()
 
@@ -197,12 +207,19 @@ class AdbLink(
 
             var toldSignature = false
             repeat(4) {
+                if (disposed.get() || !wanted() || SystemClock.elapsedRealtime() >= deadline) {
+                    closeQuietly()
+                    lastError = "连接已取消或超时"
+                    return false
+                }
+                s.soTimeout = minOf(timeoutMs.toLong(), (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)).toInt()
                 val msg = readOne() ?: run {
                     if (!toldSignature) lastError = "端口开着但没握手（非 adbd？）"
                     return false
                 }
                 when {
                     msg.command == AdbProtocol.A_CNXN -> {
+                        if (disposed.get() || !wanted()) { closeQuietly(); return false }
                         finishHandshake()
                         return true
                     }
@@ -268,6 +285,32 @@ class AdbLink(
         }
         return out.toString()
     }
+
+    /**
+     * Connection identity/readback path only: OPEN, response and cleanup share one
+     * monotonic budget. A blocked socket is closed rather than returning partial output.
+     */
+    internal fun shellWithin(command: String, deadline: IoDeadline): String? =
+        withinIoDeadline(deadline, { close() }) {
+            if (!alive || deadline.remaining() <= 0L) return@withinIoDeadline null
+            val stream = openStream("shell:$command", minOf(6_000L, deadline.remaining()))
+                ?: return@withinIoDeadline null
+            try {
+                val out = StringBuilder()
+                val buffer = ByteArray(16 * 1024)
+                while (deadline.remaining() > 0L && alive) {
+                    val n = stream.read(buffer, minOf(500L, deadline.remaining()))
+                    if (n < 0) return@withinIoDeadline out.toString().takeIf { alive }
+                    if (n > 0) {
+                        if (out.length + n > 64 * 1024) return@withinIoDeadline null
+                        out.append(String(buffer, 0, n, Charsets.UTF_8))
+                    }
+                }
+                null
+            } finally {
+                stream.close()
+            }
+        }
 
     /**
      * Opens a `shell:` stream — one command, its stdout as bytes.
@@ -394,6 +437,7 @@ class AdbLink(
     }
 
     override fun close() {
+        disposed.set(true)
         alive = false
         closeQuietly()
     }
@@ -477,8 +521,5 @@ class AdbLink(
 
         /** Read slice while handshaking: short enough to notice a cancel, long enough to be cheap. */
         const val READ_SLICE_MS = 2_000
-
-        /** Never re-open the authorisation dialog faster than this, or it turns into a strobe. */
-        const val RE_PROMPT_GAP_MS = 3_000L
     }
 }

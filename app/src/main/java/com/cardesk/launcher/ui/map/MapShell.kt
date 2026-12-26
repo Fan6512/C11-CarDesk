@@ -54,8 +54,8 @@ object MapShell {
 
     /** 等静默 ADB 直连就绪，最多 [ms]。搬屏本来就在后台线程，这里可以老实等。 */
     fun await(ms: Long): Boolean {
-        val deadline = System.currentTimeMillis() + ms
-        while (System.currentTimeMillis() < deadline) {
+        val deadline = android.os.SystemClock.elapsedRealtime() + ms
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
             if (LeapLink.connected()) return true
             runCatching { Thread.sleep(300) }
         }
