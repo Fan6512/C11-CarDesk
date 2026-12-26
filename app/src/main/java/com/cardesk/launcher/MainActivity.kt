@@ -684,13 +684,18 @@ class MainActivity : Activity() {
                 mainHandler.post {
                     if (isFinishing || isDestroyed) return@post
                     val autoCheck = com.cardesk.launcher.core.perm.PermissionCenter.isAutoCheckEnabled(applicationContext)
-                    val missing = com.cardesk.launcher.core.perm.PermCatalog.missingIds(snapshot)
+                    val missing = com.cardesk.launcher.core.perm.PermCatalog.deniedIds(snapshot)
+                    val unknown = com.cardesk.launcher.core.perm.PermCatalog.unconfirmedIds(snapshot)
                     if (snapshot.isEmpty()) {
                         Logx.w(LogTags.APP, "启动权限自查失败，不推断授权成功")
                         return@post
                     }
                     if (missing.isEmpty()) {
-                        Logx.i(LogTags.APP, "启动权限自查：全部权限已具备")
+                        if (unknown.isEmpty() && com.cardesk.launcher.core.perm.PermCatalog.allConfirmed(snapshot)) {
+                            Logx.i(LogTags.APP, "启动权限自查：全部权限已确认")
+                        } else {
+                            Logx.i(LogTags.APP, "启动权限自查：存在待确认项，不自动补授权")
+                        }
                         return@post
                     }
                     Logx.event(LogTags.APP, "启动权限自查发现缺失", "missing" to missing.joinToString(","))

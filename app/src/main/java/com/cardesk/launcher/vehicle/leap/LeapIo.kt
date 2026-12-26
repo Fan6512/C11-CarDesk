@@ -3,6 +3,7 @@ package com.cardesk.launcher.vehicle.leap
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import android.os.SystemClock
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.core.perm.ManualGrantReadback
@@ -51,21 +52,10 @@ object LeapIo {
     @Volatile
     private var broadcastBlocked = false
 
-    /** 直接 fork `logcat` 读不到系统日志（只看到本进程那几行），试一次就够。 */
-    @Volatile
-    private var logcatBlocked = false
-
-    /**
-     * 直读被判定不可用后，**隔多久再试一次**（毫秒）。
-     *
-     * 第三百四十轮修：原来 `logcatBlocked` 是永久的开关，一旦某次判定失败，
-     * 这台机器上就再也回不到直读 —— 而失败原因可能只是「那一轮恰好没有车辆事件」。
-     * 现在改成时间窗，到点自动重试。
-     */
-    private const val LOGCAT_RETRY_MS = 60_000L
-
-    @Volatile
-    private var logcatBlockedUntil = 0L
+    // Manifest permission and actual readable logd output are separate evidence.
+    private val logReadBackoff = LogReadBackoff()
+    private var lastProbeGrant: Boolean? = null
+    private val probeReset = java.util.concurrent.atomic.AtomicBoolean(false)
 
     @Volatile
     var settingsPath: Path = Path.NONE
@@ -114,24 +104,22 @@ object LeapIo {
      */
     internal fun grantNow(): ManualGrantReadback {
         val ctx = app ?: return ManualGrantReadback.UNAVAILABLE
-        if (!LeapShell.available()) return ManualGrantReadback.UNAVAILABLE
+        val link = LeapLink.link() ?: return ManualGrantReadback.UNAVAILABLE
         val pkg = ctx.packageName
         // 不记录 shell 原文；仅解析完整回执行，权限仍以只读回查为准。
         val out = runCatching {
-            LeapShell.run(
-                "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS; " +
-                    "pm grant $pkg android.permission.READ_LOGS; " +
-                    // 2.0.58：`WRITE_SETTINGS` 是「特殊应用访问」，`pm grant` 授不了，
-                    // 只能改 appop。授好之后快捷面板的屏幕亮度就是**直连写**
-                    // （不用每次拖滑杆都等一次 shell 往返）。
-                    "appops set $pkg WRITE_SETTINGS allow; " +
-                    "echo grant-done",
-                15_000,
+            val script = com.cardesk.launcher.core.perm.PermCatalog.buildShellScript(
+                pkg,
+                listOf(com.cardesk.launcher.core.perm.PermId.SECURE_SETTINGS, com.cardesk.launcher.core.perm.PermId.READ_LOGS),
+                emptyList(),
+                "",
             )
+            if (LeapLink.link() !== link) "" else link.shell(script, 15_000)
         }.getOrDefault("")
         // 无论脚本是否返回哨兵，仅在权限已确认时解除对应直连锁。
+        requestLogReadRetry()
         refreshChannelLocks()
-        val completed = out.lineSequence().any { it.trim() == "grant-done" }
+        val completed = out.lineSequence().any { it.trim() == com.cardesk.launcher.core.perm.PermCatalog.SCRIPT_DONE_MARK }
         val secure = PermGrant.secureGranted(ctx)
         val logs = PermGrant.logGranted(ctx)
         Logx.i(
@@ -156,10 +144,6 @@ object LeapIo {
         if (settingsBlocked && PermGrant.secureGranted(ctx)) {
             settingsBlocked = false
             Logx.i(LogTags.VEHICLE, "写设置已获权限，改回直连")
-        }
-        if (logcatBlocked && PermGrant.logGranted(ctx)) {
-            logcatBlocked = false
-            Logx.i(LogTags.VEHICLE, "读日志已获权限，改回直读")
         }
     }
 
@@ -340,22 +324,13 @@ object LeapIo {
         // 权限到位后这条直读是**真能看见系统日志**的（READ_LOGS 已授予），
         // 于是完全不用 ADB —— 也就不会再触发 USB 授权弹窗。
         refreshChannelLocks()
-        if (!logcatBlocked || System.currentTimeMillis() >= logcatBlockedUntil) {
-            val direct = directLogcat()
-            if (direct != null) {
-                logcatBlocked = false
-                logPath = Path.DIRECT
-                return LogDump(direct, Path.DIRECT)
-            }
-            if (!logcatBlocked) {
-                logcatBlocked = true
-                logcatBlockedUntil = System.currentTimeMillis() + LOGCAT_RETRY_MS
-                Logx.i(LogTags.VEHICLE, "直读 logcat 本轮不可用，60 秒后重试（期间走 ADB / 日志文件）")
-            }
+        tryDirectLogcat()?.let {
+            logPath = Path.DIRECT
+            return LogDump(it, Path.DIRECT)
         }
         // ② /sdcard/leap_logcat：车机日志服务落的文件，**不需要 READ_LOGS**，
         //    只要存储权限 —— 车友那份 App 就是靠它读车辆信息的。
-        val fromFile = LogFileChannel.readBatch(logcatBlocked)
+        val fromFile = LogFileChannel.readBatch(logReadBackoff.lastProbeFailed())
         if (fromFile != null && (!LeapLink.connected() ||
                 LeapSignals.hasFreshSignal(fromFile.text, System.currentTimeMillis()))) {
             logPath = Path.FILE
@@ -399,9 +374,9 @@ object LeapIo {
      *
      * @return 原始日志文本；一条都读不到返回空串
      */
-    fun logDeepDump(): String {
+    fun logDeepDump(manual: Boolean = false): String {
         refreshChannelLocks()
-        directLogcat(LeapSpec.LOG_TAIL_DEEP, LeapSpec.LOG_TAGS_DEEP, 20_000)?.let {
+        tryDirectLogcat(LeapSpec.LOG_TAIL_DEEP, LeapSpec.LOG_TAGS_DEEP, 20_000, manual)?.let {
             logPath = Path.DIRECT
             return it
         }
@@ -426,7 +401,7 @@ object LeapIo {
      * 省掉一轮「改代码 → 出包 → 上车 → 还是 `--`」。
      */
     fun deepScanSummary(): String {
-        val txt = logDeepDump()
+        val txt = logDeepDump(manual = true)
         if (txt.isBlank()) {
             lastDeepScan = "抓不到日志（" + statusLine() + "）"
             return lastDeepScan
@@ -448,6 +423,38 @@ object LeapIo {
         lastDeepScan = summary
         Logx.i(LogTags.VEHICLE, "车辆信号深挖", "summary" to summary)
         return summary
+    }
+
+    /** Explicit permission action only; never asserts permission or forces an ADB connection. */
+    internal fun logReadObservation(): String = logReadBackoff.observation()
+
+    internal fun requestLogReadRetry() {
+        probeReset.set(true)
+        logReadBackoff.requestRetry()
+    }
+
+    private fun tryDirectLogcat(
+        tail: Int = LeapSpec.LOG_TAIL,
+        tags: String = LeapSpec.LOG_TAGS,
+        maxLines: Int = 4_000,
+        manual: Boolean = false,
+    ): String? {
+        val declared = app?.let { PermGrant.logGranted(it) } ?: false
+        if (!logReadBackoff.begin(SystemClock.elapsedRealtime(), declared, manual)) return null
+        val previousFailure = logReadBackoff.lastProbeFailed()
+        val resetRequested = probeReset.getAndSet(false)
+        if (manual || previousFailure || resetRequested || lastProbeGrant != declared) probeAt = -1L
+        lastProbeGrant = declared
+        var result: String? = null
+        try {
+            result = directLogcat(tail, tags, maxLines)
+            if (result == null && !previousFailure) {
+                Logx.i(LogTags.VEHICLE, "直读 logcat 本轮不可用，60 秒后重试（期间走 ADB / 日志文件）")
+            }
+            return result
+        } finally {
+            logReadBackoff.finish(SystemClock.elapsedRealtime(), result != null)
+        }
     }
 
     private fun directLogcat(
@@ -528,7 +535,7 @@ object LeapIo {
     private var probeResult = false
 
     @Volatile
-    private var probeAt = 0L
+    private var probeAt = -1L
 
     /**
      * 探针：抓 200 行**不限 tag** 的日志，看有没有任何一条不是本进程打的。
@@ -536,8 +543,8 @@ object LeapIo {
      * 成本约 30~80ms，结果缓存 [PROBE_TTL_MS]，不会拖慢 900ms 的轮询。
      */
     private fun probeCanSeeSystem(): Boolean {
-        val now = System.currentTimeMillis()
-        if (now - probeAt < PROBE_TTL_MS) return probeResult
+        val now = SystemClock.elapsedRealtime()
+        if (probeAt >= 0L && now - probeAt < PROBE_TTL_MS) return probeResult
         probeAt = now
         val result = runCatching {
             val p = ProcessBuilder("logcat", "-d", "-v", "brief", "-t", "200")

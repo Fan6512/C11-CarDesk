@@ -4913,8 +4913,8 @@ class SettingsOverlay(
         live("本机 5555") { (if (state.portOpen) "接受连接" else "未接受连接") to state.portOpen }
         live("静默 ADB") {
             val lk = com.cardesk.launcher.vehicle.leap.LeapLink
-            val same = lk.connected() && lk.detail.contains("已连接")
-            (if (lk.connected()) "已连接（uid ${lk.shellUid}）" else lk.detail) to same
+            val connection = lk.snapshot()
+            connection.detail to (connection.state == com.cardesk.launcher.vehicle.leap.AdbConnectionPhase.READY)
         }
         live("本机 IPv4") { state.localIp to true }
         live("恢复记录") {
@@ -4944,9 +4944,8 @@ class SettingsOverlay(
             inColumn(right) {
 
         section("操作")
-        // 第320轮：静默 ADB 一次授权（只在首次需要时弹「允许 USB 调试」）。
-        // 授权成功后公钥写进 /data/misc/adb/adb_keys，以后开机自动静默连接，不再弹窗。
-        actionButton("连接并授权（仅首次弹框）", primary = true, full = true) {
+        // 用户明确发起的系统 ADB 连接；信任是否保留由车机系统决定。
+        actionButton("连接/授权（需要时系统确认）", primary = true, full = true) {
             val main = android.os.Handler(android.os.Looper.getMainLooper())
             Toast.makeText(context, "正在连接静默 ADB…", Toast.LENGTH_SHORT).show()
             com.cardesk.launcher.vehicle.leap.LeapLink.authorizeOnce(

@@ -116,7 +116,9 @@ object PermGrant {
         val app = context.applicationContext
         Thread({
             if (allGranted(app)) {
-                onDone(true, "两个权限都已在位")
+                LeapIo.requestLogReadRetry()
+                val readable = verifyLogRead()
+                onDone(readable, if (readable) "系统授权与实际读日志已确认" else "系统报告已授予，但实际读日志未确认；不会自动重连或重复授权")
                 return@Thread
             }
             // 第320轮：先确保静默 ADB 直连（已授权过直接秒连；没授权过弹一次 USB 框，
@@ -158,28 +160,29 @@ object PermGrant {
             val completed = out.lineSequence().any { it.trim() == "grant-done" }
             Logx.i(LogTags.VEHICLE, "一次性授权：执行结果", "completed" to completed)
 
+            LeapIo.requestLogReadRetry()
             invalidateProbe()
             val result = com.cardesk.launcher.core.perm.ManualGrantReadback.fromChecks(
                 completed, secure = secureGranted(app), logs = logGranted(app),
             )
             if (result == com.cardesk.launcher.core.perm.ManualGrantReadback.CONFIRMED) {
                 val prefs = Prefs(app)
-                prefs.permGrantDone = true
                 // 光有 READ_LOGS 不代表 logd 真的放行（少数固件还看 appops）。
                 // 授完立刻**真的读一次**，读得到才敢把 ADB 关掉。
                 val canRead = verifyLogRead()
                 if (canRead) {
+                    prefs.permGrantDone = true
                     val hadAuto = prefs.adbAuto || prefs.adbWirelessAuto
                     prefs.adbAuto = false
                     prefs.adbWirelessAuto = false
                     Logx.i(LogTags.VEHICLE, "一次性授权：完成并验证可读日志", "closedAdbAuto" to hadAuto)
-                    onDone(true, "授权完成，以后开机不会再弹 USB 授权")
+                    onDone(true, "授权和当前日志直读已确认；其他功能如需 ADB，请手动连接")
                 } else {
                     // 权限有了但日志仍读不到：保留 ADB 这条兜底，别把车辆数据一起关掉。
                     Logx.w(LogTags.VEHICLE, "一次性授权：权限已授但日志仍受限，保留 ADB 兜底")
                     onDone(
-                        true,
-                        "写车控的权限已生效；读日志仍受系统限制，先保留 ADB 连接（日志里会写明）",
+                        false,
+                        "系统权限已回查，但读日志仍受限或未确认；现有 ADB 连接不变",
                     )
                 }
             } else {

@@ -19,6 +19,20 @@ class PermModelsTest {
         assertTrue(PermCatalog.shouldPromptStartupDialog(states + PermItemStatus(PermId.READ_LOGS, false)))
     }
 
+    @Test fun batchGrantsExcludeUnknownAndOnlyDeveloperPermissionsUseAdb() {
+        val states = snapshot(PermId.SECURE_SETTINGS, PermId.OVERLAY).map {
+            if (it.id == PermId.SECURE_SETTINGS) it.copy(unconfirmed = true) else it
+        }
+        assertEquals(listOf(PermId.OVERLAY), PermCatalog.deniedIds(states))
+        assertEquals(listOf(PermId.SECURE_SETTINGS), PermCatalog.unconfirmedIds(states))
+        assertFalse(PermCatalog.allConfirmed(states))
+        assertFalse(PermCatalog.allConfirmed(emptyList()))
+        assertTrue(PermCatalog.allConfirmed(snapshot()))
+        assertEquals(listOf(PermId.SECURE_SETTINGS, PermId.READ_LOGS),
+            PermCatalog.adbGrantIds(PermCatalog.ALL.map { it.id }))
+        assertTrue(PermCatalog.summary(states).contains("待确认 1"))
+    }
+
     @Test fun manualReadbackDoesNotTreatShellCompletionAsPermissionOrDenial() {
         assertEquals(ManualGrantReadback.PENDING, ManualGrantReadback.fromChecks(true, false, true))
         assertEquals(ManualGrantReadback.PENDING, ManualGrantReadback.fromChecks(true, true, false))

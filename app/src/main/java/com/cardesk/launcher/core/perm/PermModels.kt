@@ -57,8 +57,8 @@ data class PermSpec(
     val runtimePermissions: List<String> = emptyList(),
     /** 特殊开关对应的系统设置页（null = 无对应设置页，只能 shell 或应用详情页手动开）。 */
     val settingsKind: SettingsKind? = null,
-    /** 是否支持经 ADB shell / 底座 `/api/exec` 静默授予。 */
-    val canShellGrant: Boolean = true,
+    /** 是否支持经用户已授权连接的 ADB 补授开发权限。 */
+    val canShellGrant: Boolean = false,
 )
 
 /** 一项权限的一次实测状态。 */
@@ -73,7 +73,7 @@ data class PermItemStatus(
 
 /** 授权命令的结束标记只代表已尝试，不等于授予成功。 */
 internal enum class ManualGrantReadback(val summary: String) {
-    UNAVAILABLE("未执行补授权：需已连接 ADB 或权限底座"),
+    UNAVAILABLE("未执行补授权：需已连接 ADB"),
     NOT_CONFIRMED("补授权执行结果未确认，请查看诊断日志或权限自查"),
     PENDING("已尝试补授权，部分权限待确认；未做写入探针"),
     CONFIRMED("系统已确认具备写安全设置和读日志权限");
@@ -112,6 +112,7 @@ object PermCatalog {
             runtimePermissions = emptyList(),
             // WRITE_SECURE_SETTINGS 没有对应普通系统设置页（ACTION_MANAGE_WRITE_SETTINGS 管的是 WRITE_SETTINGS）
             settingsKind = SettingsKind.APP_DETAILS,
+            canShellGrant = true,
         ),
         PermSpec(
             id = PermId.READ_LOGS,
@@ -120,6 +121,7 @@ object PermCatalog {
             tier = PermTier.REQUIRED,
             runtimePermissions = emptyList(),
             settingsKind = SettingsKind.APP_DETAILS,
+            canShellGrant = true,
         ),
         PermSpec(
             id = PermId.STORAGE,
@@ -200,6 +202,20 @@ object PermCatalog {
                 statuses.any { st -> st.id == id && !st.granted }
         }
 
+    /** A confirmed denial is eligible for batch actions; UNKNOWN is not silently retried. */
+    fun deniedIds(statuses: List<PermItemStatus>, tier: PermTier? = null): List<PermId> =
+        missingIds(statuses.filter { !it.unconfirmed }, tier)
+
+    fun unconfirmedIds(statuses: List<PermItemStatus>): List<PermId> =
+        ALL.map { it.id }.filter { id -> statuses.any { it.id == id && !it.granted && it.unconfirmed } }
+
+    fun allConfirmed(statuses: List<PermItemStatus>): Boolean =
+        ALL.all { spec -> statuses.any { it.id == spec.id && it.granted && !it.unconfirmed } }
+
+    /** Only existing Android development permissions use the already-authorized ADB channel. */
+    fun adbGrantIds(ids: Collection<PermId>): List<PermId> =
+        ALL.filter { it.canShellGrant && it.id in ids }.map { it.id }
+
     fun missingTitles(statuses: List<PermItemStatus>): List<String> =
         missingIds(statuses).map { spec(it).title }
 
@@ -210,7 +226,8 @@ object PermCatalog {
             val ok = ids.count { id -> statuses.any { st -> st.id == id && st.granted } }
             "${tier.label} $ok/${ids.size}"
         }
-        return parts.joinToString(" · ")
+        val unknown = unconfirmedIds(statuses).size
+        return parts.joinToString(" · ") + if (unknown > 0) " · 待确认 $unknown" else ""
     }
 
     /**
