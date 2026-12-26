@@ -104,11 +104,11 @@ object PermissionCenter {
                 val mode = opMode(app, "android:read_logs")
                 val blocked = mode == AppOpsManager.MODE_IGNORED
                 val allowed = mode == AppOpsManager.MODE_ALLOWED
-                PermItemStatus(
-                    id,
-                    granted = g && allowed,
-                    detail = grantDetail("READ_LOGS", g, mode, blocked) + " · " + LeapIo.logReadObservation(),
-                    unconfirmed = g && !blocked && !allowed,
+                val evidence = LeapIo.logReadEvidence()
+                PermCatalog.readLogsStatus(
+                    g, allowed, blocked,
+                    readable = evidence == com.cardesk.launcher.vehicle.leap.LogReadEvidence.READABLE,
+                    detail = grantDetail("READ_LOGS", g, mode, blocked) + " · " + evidence.label,
                 )
             }
             PermId.STORAGE -> {
@@ -250,9 +250,11 @@ object PermissionCenter {
         val app = context.applicationContext
         val current = checkAll(app, freshProbe = true)
         val targets = PermCatalog.adbGrantIds(ids)
-        val remaining = current.filter { it.id in targets && !it.granted }.map { it.id }
+        val remaining = current.filter { it.id in targets && !it.granted }.map { it.id }.filterNot {
+            it == PermId.READ_LOGS && PermGrant.logGranted(app) && opMode(app, "android:read_logs") != AppOpsManager.MODE_IGNORED
+        }
         if (remaining.isEmpty()) {
-            return ShellGrantOutcome(current, false, "无需通过 ADB 补授权；其他权限请使用系统设置")
+            return ShellGrantOutcome(current, false, "无需重复补授系统权限；实际日志待确认时可手动复核")
         }
 
         val pkg = app.packageName

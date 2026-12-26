@@ -287,6 +287,32 @@ class AdbLink(
     }
 
     /**
+     * Connection identity/readback path only: OPEN, response and cleanup share one
+     * monotonic budget. A blocked socket is closed rather than returning partial output.
+     */
+    internal fun shellWithin(command: String, deadline: IoDeadline): String? =
+        withinIoDeadline(deadline, { close() }) {
+            if (!alive || deadline.remaining() <= 0L) return@withinIoDeadline null
+            val stream = openStream("shell:$command", minOf(6_000L, deadline.remaining()))
+                ?: return@withinIoDeadline null
+            try {
+                val out = StringBuilder()
+                val buffer = ByteArray(16 * 1024)
+                while (deadline.remaining() > 0L && alive) {
+                    val n = stream.read(buffer, minOf(500L, deadline.remaining()))
+                    if (n < 0) return@withinIoDeadline out.toString().takeIf { alive }
+                    if (n > 0) {
+                        if (out.length + n > 64 * 1024) return@withinIoDeadline null
+                        out.append(String(buffer, 0, n, Charsets.UTF_8))
+                    }
+                }
+                null
+            } finally {
+                stream.close()
+            }
+        }
+
+    /**
      * Opens a `shell:` stream — one command, its stdout as bytes.
      *
      * The `shell:` prefix is not decoration: adbd treats the OPEN payload as a *service name*, so a

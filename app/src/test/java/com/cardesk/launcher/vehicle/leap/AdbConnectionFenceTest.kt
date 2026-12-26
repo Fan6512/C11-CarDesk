@@ -58,4 +58,22 @@ class AdbConnectionFenceTest {
         assertEquals("not authorized", f.snapshot().failure)
         assertEquals("", f.snapshot().shellUid)
     }
+
+    @Test fun oldAuthorizedCallbackCannotConsumeReplacementConnection() {
+        val f = fence()
+        val first = f.begin("old")!!
+        val old = Fake()
+        assertTrue(f.track(first, old))
+        assertTrue(f.ready(first, old, "2000"))
+        val captured = f.lease(first)!!
+        assertSame(old, f.consume(captured))
+        f.stop()
+        val second = f.begin("new")!!
+        val fresh = Fake()
+        assertTrue(f.track(second, fresh))
+        assertTrue(f.ready(second, fresh, "2000"))
+        assertNull(f.lease(first))
+        assertNull(f.consume(captured))
+        assertSame(fresh, f.consume(f.lease(second)!!))
+    }
 }

@@ -78,18 +78,32 @@ object LeapLink {
         }
     }
 
+    internal class AuthorizedConnection internal constructor(private val lease: AdbConnectionLease<AdbLink>) {
+        val detail: String get() = lease.status.detail
+        fun isCurrent(): Boolean = fence.consume(lease) != null
+        // Even after stop/reconnect, the command can only target the captured connection.
+        fun shell(command: String, timeoutMs: Long): String? {
+            val captured = fence.consume(lease) ?: return null
+            val out = captured.shellWithin(command, IoDeadline(SystemClock::elapsedRealtime, timeoutMs))
+            return out?.takeIf { fence.consume(lease) === captured }
+        }
+    }
+
+    internal fun authorizedConnection(): AuthorizedConnection? =
+        fence.lease()?.let(::AuthorizedConnection)
+
     /** Explicit request; the existing Android authorization dialog remains authoritative. */
-    fun authorizeOnce(
+    internal fun authorizeOnce(
         context: Context,
         onProgress: (String) -> Unit = {},
-        onDone: (Boolean, String) -> Unit = { _, _ -> },
+        onDone: (AuthorizedConnection?, String) -> Unit = { _, _ -> },
     ) {
-        if (connected()) {
-            onDone(true, snapshot().detail)
+        authorizedConnection()?.let { lease ->
+            onDone(lease, lease.detail)
             return
         }
         val ticket = fence.begin("正在连接 ADB…") ?: run {
-            onDone(false, "正在连接或等待授权，请稍候")
+            onDone(null, "正在连接或等待授权，请稍候")
             return
         }
         val app = context.applicationContext
@@ -137,11 +151,10 @@ object LeapLink {
                 fence.failed(ticket, why)
                 if (locked) handshakeLock.unlock()
             }
-            val status = snapshot()
-            // Stop may have invalidated a just-completed handshake before the callback.
-            val stillReady = ok && status.state == AdbConnectionPhase.READY && fence.isReady(ticket)
-            onDone(stillReady, if (stillReady) status.detail else if (ok) "连接已取消或失效" else why)
-            if (stillReady) runCatching { LeapIo.refreshChannelLocks() }
+            // Both the generation and its displayed status are captured atomically.
+            val lease = if (ok) fence.lease(ticket)?.let(::AuthorizedConnection) else null
+            onDone(lease, lease?.detail ?: if (ok) "连接已取消或失效" else why)
+            if (lease?.isCurrent() == true) runCatching { LeapIo.refreshChannelLocks() }
         }, "leap-adb-auth").apply { isDaemon = true }.start()
     }
 
@@ -159,8 +172,8 @@ object LeapLink {
     private fun readUid(candidate: AdbLink, ticket: Long, deadline: Long): String? {
         if (!wanted(ticket, deadline)) return null
         val uid = runCatching {
-            candidate.shell("id -u", minOf(5_000L, remaining(deadline)).coerceAtLeast(1L))
-        }.getOrDefault("").trim()
+            candidate.shellWithin("id -u", IoDeadline(SystemClock::elapsedRealtime, 5_000L, deadline))
+        }.getOrNull().orEmpty().trim()
         return uid.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } && wanted(ticket, deadline) }
     }
 

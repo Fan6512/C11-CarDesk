@@ -63,41 +63,7 @@ object PermGrant {
             context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
 
-    /**
-     * 真读一次 logcat，看能不能看见**别的进程**的日志。
-     *
-     * 判据不能用「有没有 C11CarXml 那几条」—— 车辆空闲时本来就不刷，
-     * 会误判成失败。这里数的是**系统进程的常驻 tag**：
-     * 这台车机上 `LPSysUI` / `audit` / `ActivityManager` 一直在刷，
-     * 400 行里连 10 条都数不到，就说明 logd 只放行了我们自己的进程。
-     */
-    private fun verifyLogRead(): Boolean {
-        return try {
-            val p = ProcessBuilder("logcat", "-d", "-t", "400").redirectErrorStream(true).start()
-            val sb = StringBuilder()
-            java.io.BufferedReader(java.io.InputStreamReader(p.inputStream, "UTF-8")).use { r ->
-                var n = 0
-                while (n < 1_000) {
-                    val line = r.readLine() ?: break
-                    sb.append(line).append('\n')
-                    n++
-                }
-            }
-            runCatching { p.waitFor() }
-            val hits = sb.lineSequence().count { line ->
-                SYSTEM_TAGS.any { line.contains(it) }
-            }
-            Logx.i(LogTags.VEHICLE, "日志可读性验证", "hits" to hits)
-            hits >= 10
-        } catch (t: Throwable) {
-            false
-        }
-    }
-
-    /** 系统进程常驻 tag（用来判断「看得见别人吗」）。 */
-    private val SYSTEM_TAGS = listOf(
-        "LPSysUI", "audit:", "ActivityManager", "AndroidRuntime", "SurfaceFlinger", "zygote",
-    )
+    private fun verifyLogRead(): Boolean = LeapIo.verifyDirectLogRead()
 
     /**
      * 走一次 ADB 把两个权限授掉。
@@ -115,61 +81,75 @@ object PermGrant {
     ) {
         val app = context.applicationContext
         Thread({
-            if (allGranted(app)) {
+            if (allGranted(app) && com.cardesk.launcher.core.perm.PermissionCenter.opMode(app, APPOP_READ_LOGS) != android.app.AppOpsManager.MODE_IGNORED) {
                 LeapIo.requestLogReadRetry()
                 val readable = verifyLogRead()
                 onDone(readable, if (readable) "系统授权与实际读日志已确认" else "系统报告已授予，但实际读日志未确认；不会自动重连或重复授权")
                 return@Thread
             }
-            // 第320轮：先确保静默 ADB 直连（已授权过直接秒连；没授权过弹一次 USB 框，
-            // 用户勾「始终允许」后永久记住）。之后不再需要 C11Privilege 底座。
-            if (!LeapLink.connected()) {
-                onProgress("静默 ADB 未连接：正在请求一次授权…")
+            // Capture the already authorized connection, or the exact generation returned by
+            // this explicit Android authorization. Never reacquire a different connection.
+            var connection = LeapLink.authorizedConnection()
+            if (connection == null) {
+                onProgress("ADB 未连接：正在请求系统授权…")
                 val latch = java.util.concurrent.CountDownLatch(1)
-                var authOk = false
+                var authorized: LeapLink.AuthorizedConnection? = null
                 var authMsg = ""
-                LeapLink.authorizeOnce(
-                    app,
-                    onProgress = { msg -> onProgress(msg) },
-                ) { ok, msg ->
-                    authOk = ok
+                LeapLink.authorizeOnce(app, onProgress) { captured, msg ->
+                    authorized = captured
                     authMsg = msg
                     latch.countDown()
                 }
                 val finished = runCatching {
                     latch.await(130, java.util.concurrent.TimeUnit.SECONDS)
                 }.getOrDefault(false)
-                if (!finished || !authOk) {
-                    val why = authMsg.ifEmpty { "静默 ADB 授权未完成" }
-                    Logx.w(LogTags.VEHICLE, "一次性授权：ADB 不可用", "why" to why)
-                    onDone(false, why)
+                if (!finished || authorized == null) {
+                    onDone(false, authMsg.ifEmpty { "系统授权未完成" })
                     return@Thread
                 }
+                connection = authorized
+            }
+            val captured = connection
+            if (captured == null || !captured.isCurrent()) {
+                onDone(false, "授权连接已断开或换代，请手动重试")
+                return@Thread
             }
             onProgress("正在通过 ADB shell 授予权限…")
 
-            val pkg = app.packageName
-            // 只有 developer 标记的权限 pm grant 才认；两个都在这个范围里。
-            val script = buildString {
-                append("pm grant ").append(pkg).append(' ').append(READ_LOGS).append("; ")
-                append("appops set ").append(pkg).append(' ').append(APPOP_READ_LOGS).append(" allow; ")
-                append("pm grant ").append(pkg).append(' ').append(WRITE_SECURE).append("; ")
-                append("echo grant-done")
+            val targets = mutableListOf<com.cardesk.launcher.core.perm.PermId>()
+            if (!secureGranted(app)) targets.add(com.cardesk.launcher.core.perm.PermId.SECURE_SETTINGS)
+            if (!logGranted(app) || com.cardesk.launcher.core.perm.PermissionCenter.opMode(app, APPOP_READ_LOGS) ==
+                android.app.AppOpsManager.MODE_IGNORED) {
+                targets.add(com.cardesk.launcher.core.perm.PermId.READ_LOGS)
             }
-            val out = runCatching { LeapLink.shell(script, 20_000) }.getOrDefault("")
-            val completed = out.lineSequence().any { it.trim() == "grant-done" }
+            if (targets.isEmpty()) {
+                val readable = verifyLogRead()
+                onDone(readable && captured.isCurrent(), if (!captured.isCurrent()) "授权连接已断开或换代" else
+                    if (readable) "系统授权与实际读日志已确认" else "系统报告已授予，但实际读日志未确认")
+                return@Thread
+            }
+            val script = com.cardesk.launcher.core.perm.PermCatalog.buildShellScript(app.packageName, targets, emptyList(), "")
+            val out = runCatching { captured.shell(script, 20_000) }.getOrNull()
+            if (out == null || !captured.isCurrent()) {
+                onDone(false, "授权连接已断开、换代或超时；补授权结果未确认")
+                return@Thread
+            }
+            val completed = out.lineSequence().any { it.trim() == com.cardesk.launcher.core.perm.PermCatalog.SCRIPT_DONE_MARK }
             Logx.i(LogTags.VEHICLE, "一次性授权：执行结果", "completed" to completed)
 
-            LeapIo.requestLogReadRetry()
+            if (com.cardesk.launcher.core.perm.PermId.READ_LOGS in targets) LeapIo.requestLogReadRetry()
             invalidateProbe()
-            val result = com.cardesk.launcher.core.perm.ManualGrantReadback.fromChecks(
-                completed, secure = secureGranted(app), logs = logGranted(app),
-            )
-            if (result == com.cardesk.launcher.core.perm.ManualGrantReadback.CONFIRMED) {
+            val secure = secureGranted(app)
+            val logs = logGranted(app)
+            if (secure && logs) {
                 val prefs = Prefs(app)
                 // 光有 READ_LOGS 不代表 logd 真的放行（少数固件还看 appops）。
                 // 授完立刻**真的读一次**，读得到才敢把 ADB 关掉。
                 val canRead = verifyLogRead()
+                if (!captured.isCurrent()) {
+                    onDone(false, "授权连接已断开或换代，实际结果请手动复核")
+                    return@Thread
+                }
                 if (canRead) {
                     prefs.permGrantDone = true
                     val hadAuto = prefs.adbAuto || prefs.adbWirelessAuto
@@ -188,7 +168,7 @@ object PermGrant {
             } else {
                 // 某些 ROM 的只读检测会假阴性；不把「未确认」说成授权失败，也不引导盲目重复。
                 Logx.w(LogTags.VEHICLE, "一次性授权：部分权限待确认", "completed" to completed)
-                onDone(false, result.summary)
+                onDone(false, com.cardesk.launcher.core.perm.ManualGrantReadback.fromChecks(completed, secure, logs).summary)
             }
         }, "perm-grant").start()
     }

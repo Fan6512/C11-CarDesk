@@ -76,11 +76,13 @@ internal enum class ManualGrantReadback(val summary: String) {
     UNAVAILABLE("未执行补授权：需已连接 ADB"),
     NOT_CONFIRMED("补授权执行结果未确认，请查看诊断日志或权限自查"),
     PENDING("已尝试补授权，部分权限待确认；未做写入探针"),
-    CONFIRMED("系统已确认具备写安全设置和读日志权限");
+    LOG_READ_UNVERIFIED("系统报告已授予；实际日志读取仍待复核"),
+    CONFIRMED("系统授权与实际读日志均已回查");
 
     companion object {
-        fun fromChecks(completed: Boolean, secure: Boolean, logs: Boolean): ManualGrantReadback = when {
-            secure && logs -> CONFIRMED
+        fun fromChecks(completed: Boolean, secure: Boolean, logs: Boolean, readable: Boolean = false): ManualGrantReadback = when {
+            secure && logs && readable -> CONFIRMED
+            secure && logs -> LOG_READ_UNVERIFIED
             completed -> PENDING
             else -> NOT_CONFIRMED
         }
@@ -201,6 +203,12 @@ object PermCatalog {
             spec(id).let { s -> tier == null || s.tier == tier } &&
                 statuses.any { st -> st.id == id && !st.granted }
         }
+
+    /** A system grant/AppOps response alone does not assert working log access. */
+    fun readLogsStatus(declared: Boolean, allowed: Boolean, blocked: Boolean, readable: Boolean, detail: String): PermItemStatus {
+        val confirmed = declared && allowed && !blocked && readable
+        return PermItemStatus(PermId.READ_LOGS, confirmed, detail, unconfirmed = declared && !blocked && !confirmed)
+    }
 
     /** A confirmed denial is eligible for batch actions; UNKNOWN is not silently retried. */
     fun deniedIds(statuses: List<PermItemStatus>, tier: PermTier? = null): List<PermId> =

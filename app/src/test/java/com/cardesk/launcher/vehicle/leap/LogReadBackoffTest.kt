@@ -34,4 +34,21 @@ class LogReadBackoffTest {
         gate.finish(7L, false)
         assertFalse(gate.begin(8L, true))
     }
+
+    @Test fun genuineDenialAndStaleProbeCannotBeReadAsConfirmation() {
+        val gate = LogReadBackoff()
+        assertEquals(LogReadEvidence.NOT_TESTED, gate.evidence())
+        assertTrue(gate.begin(0L, true))
+        gate.finish(10L, LogReadEvidence.DENIED)
+        assertEquals(LogReadEvidence.DENIED, gate.evidence())
+        gate.requestRetry()
+        assertEquals(LogReadEvidence.NOT_TESTED, gate.evidence())
+        assertTrue(gate.begin(11L, true))
+        gate.requestRetry() // In-flight result predates a fresh authorization check.
+        gate.finish(12L, LogReadEvidence.READABLE)
+        assertEquals(LogReadEvidence.NOT_TESTED, gate.evidence())
+        assertTrue(gate.begin(13L, true))
+        gate.finish(14L, LogReadEvidence.READABLE)
+        assertEquals(LogReadEvidence.READABLE, gate.evidence())
+    }
 }

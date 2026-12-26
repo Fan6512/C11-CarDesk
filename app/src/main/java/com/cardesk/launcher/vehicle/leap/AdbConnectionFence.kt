@@ -9,6 +9,13 @@ data class AdbConnectionSnapshot(
     val failure: String = "",
 )
 
+/** Captured once under the publication fence; never substitutes a newer connection. */
+internal data class AdbConnectionLease<T : Any>(
+    val generation: Long,
+    val connection: T,
+    val status: AdbConnectionSnapshot,
+)
+
 /** Single publication fence for live and pending connections. No socket or Android dependency. */
 internal class AdbConnectionFence<T : Any>(
     private val alive: (T) -> Boolean,
@@ -29,6 +36,15 @@ internal class AdbConnectionFence<T : Any>(
     }
 
     @Synchronized fun live(): T? = current.takeIf { snapshot().state == AdbConnectionPhase.READY }
+
+    @Synchronized fun lease(ticket: Long? = null): AdbConnectionLease<T>? {
+        val observed = snapshot()
+        if (observed.state != AdbConnectionPhase.READY || (ticket != null && generation != ticket)) return null
+        return current?.let { AdbConnectionLease(generation, it, observed) }
+    }
+
+    @Synchronized fun consume(lease: AdbConnectionLease<T>): T? =
+        lease.connection.takeIf { isReady(lease.generation) && current === it }
 
     @Synchronized fun begin(detail: String): Long? {
         if (snapshot().state in setOf(AdbConnectionPhase.READY, AdbConnectionPhase.CONNECTING)) return null
