@@ -14,7 +14,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Display
@@ -26,7 +25,6 @@ import com.cardesk.launcher.MainActivity
 import com.cardesk.launcher.R
 import com.cardesk.launcher.core.NightResolver
 import com.cardesk.launcher.core.Prefs
-import com.cardesk.launcher.core.a11y.LeapA11y
 import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 
@@ -42,11 +40,8 @@ import com.cardesk.launcher.core.log.Logx
  * - 窗口加在**仪表屏自己的 WindowManager**上（`createDisplayContext`），不是主屏；
  * - `TYPE_APPLICATION_OVERLAY` + `NOT_FOCUSABLE/NOT_TOUCHABLE`：不抢焦点、手指穿透；
  * - `gravity=TOP|START`，`x = 屏宽 - 720`（车友固定 1200，这里按实际屏宽算更稳），`y=0`；
- * - 只对**指定应用处于前台**时显示（包名集合来自设置页；空集合 = 不限制）。
- *
- * 前台包名由无障碍服务（`LeapA11y.lastTopPkg`）提供，读一个 volatile 即可，
- * 不再起额外轮询。目标屏找不到 / 权限没给 / 应用不在列表里 → 拆窗，
- * 条件恢复后自动贴回。
+ * - 须选择本次连接中的仪表屏，并确认遮罩范围由指定应用占用；任一条件缺失立即撤下。
+ * 包名来自目标屏窗口观测，不读全局前台包，不使用回桌面宽限。
  */
 class InstrumentMaskService : Service() {
 
@@ -58,11 +53,10 @@ class InstrumentMaskService : Service() {
         /** 遮罩方块边长（车友固定 720px）。 */
         private const val MASK_PX = 720
 
-        /** 巡检间隔（日夜 2s 级别的低频变化，1s 足够跟手又很轻）。 */
-        private const val TICK_MS = 1_000L
+        /** 在窗口证据过期前取新样；采样不在 UI 线程执行。 */
+        private const val TICK_MS = 500L
 
-        /** 从目标应用切回桌面后，等待地图卡把悬浮贴回来的宽限（第339轮）。 */
-        private const val RETURN_GRACE_MS = 2_000L
+
 
         /** 启动服务（幂等，已开则不重复）。 */
         fun start(context: Context) {
@@ -87,8 +81,7 @@ class InstrumentMaskService : Service() {
     private var attached: Pair<WindowManager, View>? = null
     private var attachedDisplayId = -1
 
-    /** 上次目标应用处于显示态的时刻（uptimeMillis，用于回桌面宽限）。 */
-    private var lastActiveAt = 0L
+    private val windowEvidence = com.cardesk.launcher.ui.map.WindowSampler { reconcile("window-result") }
 
     /** 上次贴图用的文件状态键（避免每秒 setImageBitmap 造成闪烁/重绘）。 */
     private var shownMaskKey = ""
@@ -112,7 +105,8 @@ class InstrumentMaskService : Service() {
         displayListener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) {
-                if (displayId == attachedDisplayId) reconcile("display-removed")
+                windowEvidence.reset()
+                if (displayId == attachedDisplayId) detach("display-removed")
             }
             override fun onDisplayChanged(displayId: Int) {
                 if (displayId == attachedDisplayId) reconcile("display-changed")
@@ -138,6 +132,7 @@ class InstrumentMaskService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        windowEvidence.reset()
         handler.removeCallbacksAndMessages(null)
         displayListener?.let { displayManager?.unregisterDisplayListener(it) }
         detach("destroy")
@@ -154,32 +149,17 @@ class InstrumentMaskService : Service() {
             detach("$reason:disabled")
             return
         }
-        // 指定应用判定：填了包名才拦；空集合 = 不限制。
-        //
-        // 第339轮：目标应用（CarLife）悬浮在桌面地图卡上时，桌面自己才是前台
-        // （`lastTopPkg == packageName`），只看前台包名会把刚贴上的遮罩一秒后收掉。
-        // 所以两种「目标应用正在显示」都算：
-        //   1. 目标应用本身在前台（全屏运行）；
-        //   2. 桌面在前台，且当前贴在地图卡上的悬浮应用就是目标应用。
-        val apps = prefs.instrumentMaskApps.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        if (apps.isNotEmpty()) {
-            val top = LeapA11y.lastTopPkg
-            val shown = com.cardesk.launcher.ui.map.FloatMap.shownPkg
-            val direct = top.isNotEmpty() && top in apps
-            val floating = shown.isNotEmpty() && shown in apps && (top.isEmpty() || top == packageName)
-            val active = direct || floating
-            // 从目标应用切回桌面那一下，地图卡要等布局 / place 才把悬浮贴回来；
-            // 这段空窗先别收，否则回桌面会「闪一下又没」。
-            val grace = top == packageName && SystemClock.uptimeMillis() - lastActiveAt < RETURN_GRACE_MS
-            if (!active && !grace) {
-                detach("$reason:app-not-active")
-                return
-            }
-            if (active) lastActiveAt = SystemClock.uptimeMillis()
+        val display = InstrumentMaskSelection.current(this, prefs.instrumentMaskDisplayId) ?: run {
+            windowEvidence.reset(); detach("$reason:no-live-selection"); return
         }
-        val display = resolveDisplay(prefs) ?: run {
-            detach("$reason:no-display")
-            return
+        val allowed = prefs.instrumentMaskApps.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val metrics = DisplayMetrics().also(display::getRealMetrics)
+        val size = minOf(MASK_PX, metrics.widthPixels, metrics.heightPixels)
+        val area = android.graphics.Rect(metrics.widthPixels - size, 0, metrics.widthPixels, size)
+        val observed = com.cardesk.launcher.ui.map.MapWindowEvidence.instrumentOwner(
+            windowEvidence.read(display.displayId), packageName, attached != null && attachedDisplayId == display.displayId, area)
+        if (observed == null || observed !in allowed) {
+            detach("$reason:instrument-target-unconfirmed"); return
         }
         val night = NightResolver.resolve(prefs, this)
         val store = InstrumentMaskStore(this)
@@ -193,21 +173,7 @@ class InstrumentMaskService : Service() {
         attach(display, maskFile, key, reason)
     }
 
-    /** 解析目标屏：优先设置里的 id，否则跟随歌词投射那块屏。 */
-    private fun resolveDisplay(prefs: Prefs): Display? {
-        val dm = displayManager ?: return null
-        var wanted = prefs.instrumentMaskDisplayId
-        if (wanted < 0) wanted = prefs.clusterDisplayId
-        // 主屏 id <= 0 永远不当仪表屏（否则会把桌面自己盖住）。
-        if (wanted > 0) {
-            val d = runCatching { dm.getDisplay(wanted) }.getOrNull()
-            if (d != null && d.isValid()) return d
-        }
-        // 兜底：找第一块 presentation 类副屏。
-        return dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-            .firstOrNull { it.displayId > 0 && it.isValid() }
-    }
-
+    // The transient screen identity was chosen by the user and validated before every attach.
     private fun attach(display: Display, maskFile: java.io.File, key: String, reason: String) {
         detach("$reason:reattach")
         val displayContext = createDisplayContext(display)
@@ -231,7 +197,7 @@ class InstrumentMaskService : Service() {
             setImageBitmap(bitmap)
             scaleType = ImageView.ScaleType.FIT_XY
         }
-        val size = MASK_PX.coerceAtMost(metrics.widthPixels)
+        val size = minOf(MASK_PX, metrics.widthPixels, metrics.heightPixels)
         val x = (metrics.widthPixels - size).coerceAtLeast(0)
         val params = WindowManager.LayoutParams(
             size,

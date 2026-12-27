@@ -4642,26 +4642,20 @@ class SettingsOverlay(
         return if (c == 0) "跟随主题" else String.format("#%06X", c and 0xFFFFFF)
     }
 
-    /**
-     * 地图卡（原名「双画中画」）。
-     *
-     * 第335轮按用户要求删除内嵌地图这条路径 —— 现在只用悬浮：地图应用把自己的悬浮窗
-     * 按卡片矩形贴上来，Z 序在桌面之上。设置页不再有「显示方式」下拉、也不锁应用，
-     * 只留「地图应用」选择器：高德 / 百度 / 其他已装地图都能选。
-     */
+    /** Only selects the center-screen route; neither option owns the instrument navigation session. */
     private fun pageDualPip() {
         section("地图卡")
-        // 第337轮：显示方式补一行只读状态（内嵌已删，固定悬浮）—— 以前这行下拉被删后
-        // 整页只剩说明文字，用户以为「地图卡显示」坏了。
-        kvRow("显示方式", "悬浮地图", true)
-        note("需要跨屏搬移地图时，请先在设置中手动连接 ADB。")
-        note("地图应用把自己的悬浮窗按卡片矩形贴上来，浮在桌面之上；不需要 ADB。点卡片空白处会拉起地图应用并立刻回桌面。")
+        chipRow("中控地图", listOf("悬浮", "内嵌"), if (prefs.navMapMode == "embed") "内嵌" else "悬浮") { choice ->
+            prefs.navMapMode = if (choice == "内嵌") "embed" else "float"
+            onApply?.invoke()
+        }
+        note("默认悬浮。内嵌须系统和地图双方允许；无法确认时点地图卡，可选择悬浮或正常打开。此选择不切换仪表。")
         note("地图应用不限于高德：百度地图、车机版、悬浮版……已装的地图都能在下面选。")
         note("认 showmap 悬浮协议、能贴到卡片上的：高德系、百度车机导航悬浮版（20.13.2，com.baidu.naviauto）、百度 CarLife 车机版（设置里打开「悬浮(配合桌面使用)」并给「显示悬浮窗」权限）；普通手机百度地图没有这套桥。")
         // 这一行只是「地图应用」本身，点开是已装应用列表，高德 / 百度 / 其他地图都能选。
         pickerRow("地图应用", pipPickerValue(prefs.pipApp)) {
             // 排障场景：地图应用选不了 / 选错 —— 记下打开了选择器
-            Logx.event(LogTags.SETTING, "打开地图应用选择器", "current" to prefs.pipApp, "mode" to "float")
+            Logx.event(LogTags.SETTING, "打开地图应用选择器", "current" to prefs.pipApp, "mode" to prefs.navMapMode)
             (onShowMapAppPicker ?: { onShowPipPicker?.invoke(false) })()
         }
     }
@@ -4688,10 +4682,10 @@ class SettingsOverlay(
             onApply?.invoke()
         }
 
-        note("只在下面这些应用处于前台时显示遮罩；一个都不选 = 只要有应用投到仪表就显示。")
+        note("仅在明确选定的仪表屏上确认指定应用时显示遮罩；空列表或窗口不明确时不显示。")
         val apps = prefs.instrumentMaskApps.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         val appsValue = if (apps.isEmpty()) {
-            "全部应用"
+            "未选择（不遮罩）"
         } else {
             apps.joinToString("、") { pkg -> appLabelShort(pkg) }
         }
@@ -4724,27 +4718,18 @@ class SettingsOverlay(
             }
         }
 
-        // 目标屏：默认跟随歌词投射那块屏（-1）；要单独指定就在这里选。
-        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
-        val displays = dm?.getDisplays()?.filter { it.displayId > 0 } .orEmpty()
-        val displayOptions = listOf("跟随歌词投射") + displays.map { "${it.name} (ID ${it.displayId})" }
-        val currentIdx = if (prefs.instrumentMaskDisplayId < 0) {
-            0
-        } else {
-            displays.indexOfFirst { it.displayId == prefs.instrumentMaskDisplayId }.let { if (it >= 0) it + 1 else 0 }
+        // Do not interpret a stale persisted numeric ID as a new user selection.
+        val selector = com.cardesk.launcher.cluster.InstrumentMaskSelection
+        val displays = selector.options(context)
+        val active = selector.current(context, prefs.instrumentMaskDisplayId)
+        val labels = listOf("未选择（不遮罩）") + displays.map { "${it.name} (ID ${it.displayId})" }
+        dropdownRow(label = "本次连接的仪表屏", options = labels,
+            selectedIndex = displays.indexOfFirst { it === active } + 1) { idx ->
+            val picked = displays.getOrNull(idx - 1)
+            selector.pick(context, picked); prefs.instrumentMaskDisplayId = picked?.displayId ?: -1
+            onApply?.invoke(); select(selectedKey)
         }
-        dropdownRow(
-            label = "目标屏",
-            options = displayOptions,
-            selectedIndex = currentIdx,
-        ) { idx ->
-            val picked = if (idx == 0) -1 else displays.getOrNull(idx - 1)?.displayId ?: -1
-            val from = prefs.instrumentMaskDisplayId
-            prefs.instrumentMaskDisplayId = picked
-            logSetting("desk_instrument_mask_display", "仪表遮罩目标屏", from, picked)
-            onApply?.invoke()
-            select(selectedKey)
-        }
+        note("屏幕断开或桌面重启后需重新选择，不会将旧屏号套到其他屏幕。")
 
         // 悬浮窗权限入口（跟「弹窗与浮层」页那一项同一套动作）。
         if (!runCatching {

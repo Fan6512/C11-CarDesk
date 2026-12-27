@@ -55,7 +55,30 @@ import com.cardesk.launcher.core.VirtualDisplayIdResolver
  * 3. 尺寸变化 → `VirtualDisplay.resize`（不重建，承载应用不重启）；
  * 4. `release()` → 释放 `VirtualDisplay`（**会**把承载应用的 task 推回主屏，所以只在真的不再承载时调）。
  */
-class PipMirrorHost(private val context: Context) {
+class PipMirrorHost internal constructor(private val context: Context, private val mapAccess: com.cardesk.launcher.ui.map.MapEmbedAccess?) {
+    constructor(context: Context) : this(context, null)
+    internal var onMapState: ((Boolean) -> Unit)? = null
+    internal var mapReady = false
+        private set
+    private var frameCheckAt = -1_000L
+    private var surfaceAttached = false
+    private val gesture = ForwardGesture()
+    private var lastMapInput: MotionEvent? = null
+    private fun finishGesture(sendCancel: Boolean = false) {
+        gesture.reset()
+        val previous = lastMapInput ?: return
+        lastMapInput = null
+        try {
+            val access = mapAccess ?: return
+            val target = inputForwarder ?: return
+            val id = displayId ?: return
+            if (sendCancel && !released && mapReady && surfaceAttached && access.stillPermitted(context) &&
+                com.cardesk.launcher.ui.map.MapWindowEvidence.soleTarget(id, access.pkg)) {
+                previous.action = MotionEvent.ACTION_CANCEL
+                invokeReflective(target, "forwardEvent", listOf(previous)) { it.isAssignableFrom(MotionEvent::class.java) }
+            }
+        } finally { previous.recycle() }
+    }
 
     /** 画中画的承载视图（普通 View，圆角/裁剪/缩放都按 View 规则走）。 */
     val view: TextureView = TextureView(context).apply {
@@ -64,7 +87,7 @@ class PipMirrorHost(private val context: Context) {
         //
         // 第228轮：触摸要转发给承载应用 ⇒ 这个 View 必须**先拿到**事件
         // （`setOnTouchListener` 的前提是 `isClickable`）。
-        isClickable = true
+        isClickable = false
     }
 
     /** `VirtualDisplay` 的 displayId；null = 还没建好。 */
@@ -127,11 +150,23 @@ class PipMirrorHost(private val context: Context) {
                 // （`ensureDisplay` 一看虚拟屏已存在就 return）⇒
                 // 切一次全屏，承载画面就变成**全黑**。
                 runCatching { virtualDisplay?.javaClass?.getMethod("setSurface", Surface::class.java)?.invoke(virtualDisplay, null) }
+                finishGesture()
+                surfaceAttached = false
+                mapReady = false
                 onSurfaceDestroyed?.invoke()
+                if (mapAccess != null) onMapState?.invoke(false)
                 return true
             }
 
-            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                val access = mapAccess ?: return
+                val id = displayId ?: return
+                val now = SystemClock.uptimeMillis()
+                if (released || !surfaceAttached || !launched || now - frameCheckAt < 250) return
+                frameCheckAt = now
+                val current = access.stillPermitted(context) && com.cardesk.launcher.ui.map.MapWindowEvidence.soleTarget(id, access.pkg)
+                if (current != mapReady) { mapReady = current; onMapState?.invoke(current) }
+            }
         }
         // 第228轮：触摸转发（见类注释的「1」）。
         view.setOnTouchListener { _, event -> forwardTouch(event) }
@@ -145,6 +180,8 @@ class PipMirrorHost(private val context: Context) {
      * @param onReady 虚拟屏建好、应用已经起在上面的回调，参数是 displayId
      */
     fun start(pkg: String, launchIntent: Intent?, onReady: (Int) -> Unit) {
+        if (released || (this.pkg.isNotEmpty() && this.pkg != pkg)) return
+        finishGesture(sendCancel = true)
         this.pkg = pkg
         this.intent = launchIntent
         this.onReady = onReady
@@ -170,6 +207,8 @@ class PipMirrorHost(private val context: Context) {
 
     /** 拖动开始：暂停虚拟屏 resize。 */
     fun beginDragPreview() {
+        finishGesture(sendCancel = true)
+        gesture.pause()
         dragPreview = true
         pendingW = 0
         pendingH = 0
@@ -184,6 +223,7 @@ class PipMirrorHost(private val context: Context) {
         pendingW = 0
         pendingH = 0
         if (w > 0 && h > 0) resize(w, h)
+        gesture.resume()
     }
 
     /** 尺寸变化时把虚拟屏同步成内容区尺寸。 */
@@ -202,6 +242,7 @@ class PipMirrorHost(private val context: Context) {
         // `VirtualDisplay.resize()` 会让承载应用**重新排版**（高德重画整张地图），
         // 车机上这一步很贵 ⇒ 重复调用直接吃掉一帧。
         if (w == lastVirtualW && h == lastVirtualH) return
+        finishGesture(sendCancel = true)
         lastVirtualW = w
         lastVirtualH = h
         val m = cachedMethod(
@@ -219,14 +260,17 @@ class PipMirrorHost(private val context: Context) {
 
     /** 切页动画落位后刷新触摸排除区到当前屏幕坐标。 */
     fun refreshTapExcludeRegion() {
-        if (released || displayId == null) return
+        if (released || mapAccess != null || displayId == null) return
         updateTapExcludeRegion(force = true)
     }
 
     /** 释放虚拟屏与 Surface（只在真的不再承载时调用）。 */
     fun release() {
         if (released) return
+        finishGesture(sendCancel = true)
         released = true
+        surfaceAttached = false
+        mapReady = false; onMapState = null; onReady = null
         inputForwarder = null
         runCatching { virtualDisplay?.javaClass?.getMethod("release")?.invoke(virtualDisplay) }
         runCatching { textureSurface?.release() }
@@ -239,7 +283,8 @@ class PipMirrorHost(private val context: Context) {
     // —— 内部 ——
 
     private fun ensureDisplay(st: SurfaceTexture, w: Int, h: Int) {
-        if (released || w <= 0 || h <= 0) return
+        if (released || pkg.isEmpty() || w <= 0 || h <= 0) return
+        if (mapAccess?.stillPermitted(context) == false) { onMapState?.invoke(false); return }
         val surface = Surface(st)
         // 旧的 Surface 对象要放掉（否则 native 资源漏着）。
         textureSurface?.let { old -> if (old !== surface) runCatching { old.release() } }
@@ -278,7 +323,8 @@ class PipMirrorHost(private val context: Context) {
             // displayId 没变，但登记可能被清过（承载面重建过）⇒ 再登记一次（幂等）。
             displayId?.let { onReady?.invoke(it) }
             updateTapExcludeRegion(force = true)
-            if (ok) onSurfaceReattached?.invoke()
+            surfaceAttached = ok
+            if (ok) onSurfaceReattached?.invoke() else if (mapAccess != null) onMapState?.invoke(false)
             return
         }
 
@@ -295,7 +341,7 @@ class PipMirrorHost(private val context: Context) {
                 Int::class.javaPrimitiveType,
                 Surface::class.java,
                 Int::class.javaPrimitiveType,
-            ).invoke(dm, "CarDesk 画中画", w, h, densityDpi(), surface, FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY)
+            ).invoke(dm, "CarDesk 画中画", w, h, densityDpi(), surface, mapAccess?.displayFlags ?: (FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY))
         }.onFailure {
             Logx.w(LogTags.NAV_UI, "画中画窗口内渲染失败：建虚拟屏出错", it, "pkg" to pkg)
         }.getOrNull() ?: return
@@ -305,7 +351,9 @@ class PipMirrorHost(private val context: Context) {
             Logx.w(LogTags.NAV_UI, "画中画窗口内渲染失败：拿不到虚拟屏 id", "pkg" to pkg)
             return
         }
+        if (id <= 0 || view.display?.displayId == id) { onMapState?.invoke(false); return }
         displayId = id
+        surfaceAttached = true
         Logx.i(
             LogTags.NAV_UI,
             "画中画窗口内渲染就绪",
@@ -315,11 +363,18 @@ class PipMirrorHost(private val context: Context) {
         )
         // 第228轮：**告诉 WM 别覆盖这块虚拟屏的显示信息**（AOSP `ActivityView` 同一句）。
         // 少了它，承载应用拿到的显示配置和虚拟屏实际尺寸对不上 ⇒ 切全屏后右侧空一块。
-        dontOverrideDisplayInfo(id)
+        if (mapAccess == null) dontOverrideDisplayInfo(id)
         // 第228轮：建输入转发器，触摸才能送到承载应用（见类注释的「1」）。
+        if (mapAccess != null) {
+            val actual = (vd as? android.hardware.display.VirtualDisplay)?.display
+            if (actual == null || actual.displayId != id || !mapAccess.allowsLaunch(context, actual)) {
+                onMapState?.invoke(false); return
+            }
+        }
         createInputForwarder(id)
+        if (mapAccess != null && inputForwarder == null) { onMapState?.invoke(false); return }
         launch(id)
-        onReady?.invoke(id)
+        if (launched) onReady?.invoke(id) else if (mapAccess != null) onMapState?.invoke(false)
     }
 
     /**
@@ -424,65 +479,39 @@ class PipMirrorHost(private val context: Context) {
      * @return true = 事件已转发（消费掉，别让桌面再处理）
      */
     private fun forwardTouch(event: MotionEvent): Boolean {
-        val forwarder = inputForwarder ?: return false
-        val id = displayId ?: return false
-        // 别让桌面的横滑（切页）把画中画里的手势抢走。
-        // （`requestDisallowInterceptTouchEvent` 会**逐级向上**传递，
-        //   所以从承载面的直接父容器起手就够。）
-        (view.parent as? android.view.ViewGroup)?.requestDisallowInterceptTouchEvent(true)
-        val out = rescale(event)
-        val raw = invokeReflective(
-            forwarder,
-            "forwardEvent",
-            listOf(out),
-        ) { p -> p.isAssignableFrom(MotionEvent::class.java) }
-        if (out !== event) out.recycle()
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            Logx.i(
-                LogTags.NAV_UI,
-                "画中画触摸转发",
-                "display" to id,
-                "x" to event.x,
-                "y" to event.y,
-                "ok" to (raw != null),
-            )
+        if (dragPreview || gesture.paused) return false
+        val forwarder = inputForwarder
+        val id = displayId
+        val access = mapAccess
+        val down = event.actionMasked == MotionEvent.ACTION_DOWN
+        val terminal = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
+        val hadMapStream = lastMapInput != null
+        val ok = gesture.forward(down, terminal) {
+            if (released || !surfaceAttached || !view.isAvailable || forwarder == null || id == null || id <= 0) return@forward false
+            if (access != null && (!mapReady || !access.stillPermitted(context) ||
+                !com.cardesk.launcher.ui.map.MapWindowEvidence.soleTarget(id, access.pkg))) return@forward false
+            val (dw, dh) = virtualDisplaySize()
+            val out = copyTouch(event, view.width, view.height, dw, dh) ?: return@forward false
+            try {
+                val sent = invokeReflective(forwarder, "forwardEvent", listOf(out)) {
+                    it.isAssignableFrom(MotionEvent::class.java)
+                } == true
+                if (access != null) {
+                    lastMapInput?.recycle()
+                    lastMapInput = if (sent && !terminal) MotionEvent.obtain(out) else null
+                }
+                sent
+            } finally { out.recycle() }
         }
-        // 事件已经交给虚拟屏 ⇒ **消费掉**。
-        // 不消费的话，事件会继续冒泡到桌面 → 桌面横滑（切页）把画中画里的手势抢走。
-        return true
+        view.parent?.requestDisallowInterceptTouchEvent(ok && !terminal)
+        if (access != null && mapReady && !ok && (down || hadMapStream)) {
+            finishGesture()
+            // Only teardown is posted, never an input event; the host instance owns this callback.
+            mapReady = false
+            view.post { if (!released) onMapState?.invoke(false) }
+        }
+        return ok
     }
-
-    /**
-     * 虚拟屏尺寸与 `TextureView` 不一致时按比例换算坐标。
-     *
-     * 一致时**原样返回**（保留多指信息）；不一致时重建一个单指事件。
-     */
-    private fun rescale(event: MotionEvent): MotionEvent {
-        val vw = view.width
-        val vh = view.height
-        if (vw <= 0 || vh <= 0) return event
-        val dw = virtualWidth()
-        val dh = virtualHeight()
-        if (dw <= 0 || dh <= 0) return event
-        if (dw == vw && dh == vh) return event
-        val sx = dw.toFloat() / vw
-        val sy = dh.toFloat() / vh
-        val out = MotionEvent.obtain(
-            event.downTime,
-            event.eventTime,
-            event.actionMasked,
-            event.x * sx,
-            event.y * sy,
-            event.metaState,
-        )
-        out.source = event.source
-        return out
-    }
-
-    /** 虚拟屏当前尺寸（拿不到就返回 0）。 */
-    private fun virtualWidth(): Int = virtualDisplaySize().first
-    private fun virtualHeight(): Int = virtualDisplaySize().second
-
     private fun virtualDisplaySize(): Pair<Int, Int> {
         val vd = virtualDisplay ?: return 0 to 0
         return runCatching {
@@ -509,6 +538,7 @@ class PipMirrorHost(private val context: Context) {
      * **第二个是 View 的 hashCode（不是 displayId）**。
      */
     private fun updateTapExcludeRegion(force: Boolean = false) {
+        if (mapAccess != null) return
         // 第228轮：**节流**。
         //
         // 拖分隔条时每帧都会走到这里 ⇒ 每帧一次「反射 + IPC 到 WMS」。
@@ -703,7 +733,7 @@ class PipMirrorHost(private val context: Context) {
      * 应用就回到我们的虚拟屏上，并按新尺寸重排。
      */
     fun relaunch() {
-        if (released) return
+        if (released || mapAccess != null) return
         val id = displayId ?: return
         val i = intent ?: return
         Logx.i(
