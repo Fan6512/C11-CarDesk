@@ -105,44 +105,47 @@ class AisCaptureService : Service() {
         override fun run() {
             var handle = 0L
             var safe = true
-            var result = -1
+            var mapping: java.nio.ByteBuffer? = null
             try {
                 val write = memory.mapReadWrite()
-                try {
-                    val frames = AisFrames(write, write.asReadOnlyBuffer())
-                    LegacyAisNative.load()
-                    check(active())
-                    handle = LegacyAisNative.nativeCreate()
-                    check(handle != 0L && LegacyAisNative.nativeStatus(handle) == 0)
-                    send(AisWire.READY)
-                    val seq = LongArray(2)
-                    var slot = 0
-                    while (active()) {
-                        var copied = false
-                        val code = LegacyAisNative.nativeRead(handle, slot) { channel, bytes ->
-                            check(channel == slot && !copied)
-                            if (!stopped) {
-                                frames.copy(channel, bytes)
-                                copied = true
-                            }
+                mapping = write
+                val frames = AisFrames(write, write.asReadOnlyBuffer())
+                LegacyAisNative.load()
+                check(active())
+                handle = LegacyAisNative.nativeCreate()
+                check(handle != 0L && LegacyAisNative.nativeStatus(handle) == 0)
+                send(AisWire.READY)
+                val seq = LongArray(2)
+                var slot = 0
+                while (active()) {
+                    var copied = false
+                    val code = LegacyAisNative.nativeRead(handle, slot) { channel, bytes ->
+                        check(channel == slot && !copied)
+                        if (!stopped) {
+                            frames.copy(channel, bytes)
+                            copied = true
                         }
-                        if (code == -10000) safe = false
-                        if (!active()) break
-                        check(code == 0 && copied)
-                        val number = ++seq[slot]
-                        send(AisWire.FRAME, slot, number)
-                        val ack = acks.poll(1500, TimeUnit.MILLISECONDS)
-                        if (stopped) break
-                        check(ack == (slot to number))
-                        slot = 1 - slot
                     }
-                } finally { SharedMemory.unmap(write) }
+                    if (code == -10000) safe = false
+                    if (!active()) break
+                    check(code == 0 && copied)
+                    val number = ++seq[slot]
+                    send(AisWire.FRAME, slot, number)
+                    val ack = acks.poll(1500, TimeUnit.MILLISECONDS)
+                    if (stopped) break
+                    check(ack == (slot to number))
+                    slot = 1 - slot
+                }
             } catch (_: Throwable) {
                 runCatching { send(AisWire.FAILED) }
             } finally {
-                if (handle != 0L) result = runCatching { LegacyAisNative.nativeClose(handle) }.getOrDefault(-1)
-                val memoryClosed = runCatching { memory.close() }.isSuccess
-                val clean = safe && result == 0 && memoryClosed
+                val cleanup = AisLocalCleanup.complete(safe,
+                    unmap = { mapping?.let { SharedMemory.unmap(it) } },
+                    nativeClose = { if (handle != 0L) LegacyAisNative.nativeClose(handle) else -1 },
+                    memoryClose = { memory.close() })
+                val result = cleanup.releaseCode
+                val clean = cleanup.clean
+                if (cleanup.unmapResult.isFailure) runCatching { send(AisWire.FAILED) }
                 main.post {
                     if (!owner.finish(this, clean)) return@post
                     runCatching { peer.binder.unlinkToDeath(this, 0) }

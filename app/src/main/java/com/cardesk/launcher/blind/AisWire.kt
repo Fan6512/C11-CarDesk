@@ -40,6 +40,24 @@ internal class AisWorkerSlot<T : Any> {
     }
 }
 
+/** All three local cleanup steps run even when an earlier one fails.
+ * Retain their individual outcomes; a successful native close is not proof of local cleanup. */
+internal class AisLocalCleanup private constructor(
+    safe: Boolean,
+    val unmapResult: Result<Unit>,
+    val nativeResult: Result<Int>,
+    val memoryResult: Result<Unit>,
+) {
+    val releaseCode = nativeResult.getOrDefault(-1)
+    val clean = safe && unmapResult.isSuccess && releaseCode == 0 && memoryResult.isSuccess
+
+    companion object {
+        fun complete(safe: Boolean, unmap: () -> Unit, nativeClose: () -> Int,
+                     memoryClose: () -> Unit) = AisLocalCleanup(safe,
+            runCatching(unmap), runCatching(nativeClose), runCatching(memoryClose))
+    }
+}
+
 /** One instance per private reply Binder. Death or timeout cannot synthesize either receipt. */
 internal class AisReceipts {
     private var released: Boolean? = null

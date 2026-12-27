@@ -28,6 +28,45 @@ class AisReceiptsTest {
         assertFalse(slot.reserve(Any()))
     }
 
+    @Test fun unmapFailureNeverConfirmsEvenAfterSuccessfulNativeAndFdClose() {
+        val actions = mutableListOf<String>()
+        val unmapError = IllegalStateException("unmap")
+        val exit = AisLocalCleanup.complete(true,
+            unmap = { actions.add("unmap"); throw unmapError },
+            nativeClose = { actions.add("native"); 0 },
+            memoryClose = { actions.add("memory") })
+        assertEquals(listOf("unmap", "native", "memory"), actions)
+        assertSame(unmapError, exit.unmapResult.exceptionOrNull())
+        assertEquals(0, exit.releaseCode) // preserve actual native result
+        assertTrue(exit.memoryResult.isSuccess)
+        assertFalse(exit.clean)
+        val r = AisReceipts()
+        r.release(exit.releaseCode)
+        r.finish(if (exit.clean) 1 else 0)
+        assertFalse(r.confirmed)
+        val slot = AisWorkerSlot<Any>()
+        val worker = Any()
+        assertTrue(slot.reserve(worker))
+        assertTrue(slot.finish(worker, exit.clean))
+        assertFalse(slot.reserve(Any()))
+    }
+
+    @Test fun preservesMultipleCleanupFailuresAndRequiresEveryLocalCheck() {
+        val nativeError = IllegalStateException("native")
+        val memoryError = IllegalStateException("memory")
+        val exit = AisLocalCleanup.complete(true, {},
+            { throw nativeError }, { throw memoryError })
+        assertSame(nativeError, exit.nativeResult.exceptionOrNull())
+        assertSame(memoryError, exit.memoryResult.exceptionOrNull())
+        assertEquals(-1, exit.releaseCode)
+        assertFalse(exit.clean)
+        assertEquals(7, AisLocalCleanup.complete(true, {}, { 7 }, {}).releaseCode)
+        assertFalse(AisLocalCleanup.complete(true, {}, { 7 }, {}).clean)
+        assertFalse(AisLocalCleanup.complete(true, {}, { 0 }, { throw memoryError }).clean)
+        assertFalse(AisLocalCleanup.complete(false, {}, { 0 }, {}).clean)
+        assertTrue(AisLocalCleanup.complete(true, {}, { 0 }, {}).clean)
+    }
+
     @Test fun cleanFinishNeedsSuccessfulReleaseFirst() {
         val r = AisReceipts()
         assertFalse(r.confirmed)
