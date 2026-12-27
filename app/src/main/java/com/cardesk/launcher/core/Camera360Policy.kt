@@ -41,6 +41,16 @@ object Camera360Policy {
         else -> null
     }
 
+    /** 仅转向灯补盲使用。灯亮、延迟关窗两次都须有独立且有效的本地 D 挡证据。 */
+    internal fun turnDriveEvidence(state: com.cardesk.launcher.vehicle.leap.LeapState, now: Long): Boolean {
+        val gear = state.freshObservation(com.cardesk.launcher.vehicle.signal.SignalKey.GEAR, now)
+        return gear?.source == com.cardesk.launcher.vehicle.signal.SignalOrigin.LOCAL_LOG &&
+            gear.value == "D" && state.gear == 'D'
+    }
+
+    internal fun isAroundView(pkg: String?): Boolean =
+        pkg == "com.leapmotor.aroundview" || pkg == "com.leapmotor.avm"
+
     internal fun canCloseTurnCamera(
         ownsCamera: Boolean, gear: Char?, radarActive: Boolean, lampActive: Boolean,
     ): Boolean = ownsCamera && gear == 'D' && !radarActive && !lampActive
