@@ -28,6 +28,36 @@ class AisParkedAccessTest {
     private fun access(port: AisAuthority? = authority) =
         AisParkedAccess.verified({ target }, { evidence }, { now }, port)
 
+    @Test fun lateFrameFromClosedLeaseCannotRenderAfterSameSlotAndSequenceReopen() {
+        // Same process, OEM evidence epoch, camera mask, slot and first sequence.
+        // The old and new binders own separate receiver/ACK queues and leases.
+        val access = checkNotNull(access())
+        val oldLease = access.newLease()
+        val newLease = access.newLease()
+        fun receiver() = AisSlotReceiver(ByteBuffer.allocate(AisFrames.BYTES).asReadOnlyBuffer())
+        val oldRx = receiver()
+        val newRx = receiver()
+        assertTrue(oldLease.acquire())
+        assertTrue(oldLease.parkedAndClear())
+        assertTrue(oldLease.releaseConfirmed())
+        assertTrue(newLease.acquire())
+        val acks = mutableListOf<String>()
+        val shown = mutableListOf<String>()
+        fun deliver(tag: String, rx: AisSlotReceiver, lease: AisSession.Lease) {
+            rx.receive(0, 1L, AisWire.BOTH, { if (lease.parkedAndClear()) AisWire.BOTH else null },
+                { _, _ -> acks.add(tag); true }) { _, _ -> shown.add(tag) }
+        }
+        deliver("old", oldRx, oldLease) // delayed receipt in the old binding
+        deliver("new", newRx, newLease)
+        assertEquals(listOf("old", "new"), acks)
+        assertEquals(listOf("new"), shown)
+        assertFalse(oldLease.releaseConfirmed()) // a stale receipt cannot return the new lease
+        assertTrue(newLease.parkedAndClear())
+        assertTrue(newLease.releaseConfirmed())
+        assertEquals(2, calls)
+        assertEquals(2, returns)
+    }
+
     @Test fun passiveObservationNeverCreatesAnAuthority() {
         assertNull(access(null))
         val ui = "ComponentInfo{com.cardesk.launcher/.MainActivity}"
