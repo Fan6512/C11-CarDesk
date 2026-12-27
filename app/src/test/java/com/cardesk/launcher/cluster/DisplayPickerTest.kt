@@ -13,7 +13,7 @@ import org.junit.Test
  *
  * | 情况 | 期望 |
  * | --- | --- |
- * | 上次那块屏还在（id 命中） | 选中它 |
+ * | 已选 id 命中且保存的名称无冲突 | 选中它 |
  * | 屏还在但换了 id，名字**唯一**命中 | 选中它 |
  * | 屏还在但换了 id，名字**不唯一**命中 | 判不了，不投 |
  * | 主屏（id ≤ 0） | 永远不是目标 |
@@ -26,6 +26,32 @@ import org.junit.Test
  * 于是歌词窗口盖在桌面自己身上：整条半透明底把桌面压暗，字全糊了。
  */
 class DisplayPickerTest {
+
+    @Test
+    fun maskCannotFollowRecycledIdOrSubstituteForPrivateScreen() {
+        var name = "Cluster"
+        val selection = DisplayPicker.MaskSelection<Any> { name }
+        val menu = selection.generation
+        val first = Any()
+        val other = Any()
+        val screens = listOf(first, other)
+        fun explicit() = selection.resolve(2, screens, { 1 }) { true }
+        assertEquals(null, explicit())
+        selection.select(first, 2, menu)
+        assertEquals(first, explicit())
+        assertEquals(null, selection.resolve(2, listOf(other), { 0 }) { true })
+        selection.removed(2)
+        assertEquals(null, explicit())
+        selection.select(first, 2, menu)
+        assertEquals(null, explicit())
+        selection.select(first, 2, selection.generation)
+        assertEquals(first, explicit())
+        name = "Passenger"
+        assertEquals(null, explicit())
+        val follow = { pick(intArrayOf(2, 3), arrayOf("Cluster", "Cluster"), "Cluster", 2) }
+        assertEquals(null, selection.resolve(-1, screens, follow) { it !== first })
+        assertEquals(first, selection.resolve(-1, screens, follow) { true })
+    }
 
     private fun pick(
         ids: IntArray,
@@ -45,11 +71,13 @@ class DisplayPickerTest {
     }
 
     @Test
-    fun `id 命中时无视名字`() {
-        // 名字对不上也以 id 为准 —— id 更硬。
-        val ids = intArrayOf(0, 1)
-        val names = arrayOf("内屏", "仪表")
-        assertEquals(1, pick(ids, names, wantName = "旧名字", wantId = 1))
+    fun reusedIdCannotRedirectLyrics() {
+        val ids = intArrayOf(0, 1, 2)
+        assertEquals(DisplayPicker.NONE, pick(ids, arrayOf("内屏", "倒车", "副驾"), "仪表", 1))
+        assertEquals(2, pick(ids, arrayOf("内屏", "副驾", "仪表"), "仪表", 1))
+        assertEquals(1, pick(ids, arrayOf("内屏", " Cluster ", "副驾"), "cluster", 1))
+        assertEquals(DisplayPicker.NONE, pick(intArrayOf(0, 1, 2, 3),
+            arrayOf("仪表", "倒车", "仪表", "仪表"), "仪表", 1))
     }
 
     @Test

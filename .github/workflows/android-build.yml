@@ -60,6 +60,7 @@ jobs:
             --tests "com.cardesk.launcher.core.AutomationEngineTest" \
             --tests "com.cardesk.launcher.core.update.ArtifactPolicyTest" \
             --tests "com.cardesk.launcher.ui.DriveModePanelTest" \
+            --tests "com.cardesk.launcher.cluster.DisplayPickerTest" \
             --tests "com.cardesk.launcher.vehicle.powertrain.*" \
             --tests "com.cardesk.launcher.vehicle.signal.*" \
             --tests "com.cardesk.launcher.vehicle.leap.LeapSignalsTest" \

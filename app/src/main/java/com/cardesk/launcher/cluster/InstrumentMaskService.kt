@@ -51,6 +51,23 @@ import com.cardesk.launcher.core.log.Logx
 class InstrumentMaskService : Service() {
 
     companion object {
+        internal val selection = DisplayPicker.MaskSelection<Display> { it.name }
+        private var watchedManager: DisplayManager? = null
+
+        // 选择在服务停用时仍有效，因此在生成选项前就监听，生命周期与进程内选择一致。
+        internal fun watchDisplays(context: Context): DisplayManager? {
+            watchedManager?.let { return it }
+            val dm = context.applicationContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                ?: return null
+            dm.registerDisplayListener(object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) = Unit
+                override fun onDisplayChanged(displayId: Int) = Unit
+                override fun onDisplayRemoved(displayId: Int) = selection.removed(displayId)
+            }, Handler(Looper.getMainLooper()))
+            watchedManager = dm
+            return dm
+        }
+
         private const val CHANNEL_ID = "cardesk_instrument_mask"
         private const val NOTIFICATION_ID = 8137
         private const val ACTION_STOP = "com.cardesk.launcher.INST_MASK_STOP"
@@ -108,11 +125,11 @@ class InstrumentMaskService : Service() {
     override fun onCreate() {
         super.onCreate()
         startForeground(NOTIFICATION_ID, buildNotification())
-        displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        displayManager = watchDisplays(this)
         displayListener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) {
-                if (displayId == attachedDisplayId) reconcile("display-removed")
+                if (displayId == attachedDisplayId) detach("display-removed")
             }
             override fun onDisplayChanged(displayId: Int) {
                 if (displayId == attachedDisplayId) reconcile("display-changed")
@@ -196,16 +213,15 @@ class InstrumentMaskService : Service() {
     /** 解析目标屏：优先设置里的 id，否则跟随歌词投射那块屏。 */
     private fun resolveDisplay(prefs: Prefs): Display? {
         val dm = displayManager ?: return null
-        var wanted = prefs.instrumentMaskDisplayId
-        if (wanted < 0) wanted = prefs.clusterDisplayId
-        // 主屏 id <= 0 永远不当仪表屏（否则会把桌面自己盖住）。
-        if (wanted > 0) {
-            val d = runCatching { dm.getDisplay(wanted) }.getOrNull()
-            if (d != null && d.isValid()) return d
-        }
-        // 兜底：找第一块 presentation 类副屏。
-        return dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-            .firstOrNull { it.displayId > 0 && it.isValid() }
+        // 与歌词在同一全集上选屏，再检查最终目标，避免转投同名屏。
+        val screens = dm.displays.toList()
+        return selection.resolve(prefs.instrumentMaskDisplayId, screens, follow = {
+            DisplayPicker.pick(
+                IntArray(screens.size) { screens[it].displayId },
+                Array(screens.size) { screens[it].name },
+                prefs.clusterDisplayName, prefs.clusterDisplayId,
+            )
+        }) { it.displayId > 0 && it.isValid && it.flags and Display.FLAG_PRIVATE == 0 }
     }
 
     private fun attach(display: Display, maskFile: java.io.File, key: String, reason: String) {
