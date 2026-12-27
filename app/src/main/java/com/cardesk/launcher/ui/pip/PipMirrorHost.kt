@@ -14,11 +14,31 @@ import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.core.VirtualDisplayIdResolver
 
-/** 不改原事件。整份副本变换保留指针 ID、动作索引及历史采样。 */
-internal fun scaleMapTouch(event: MotionEvent, w: Int, h: Int, dw: Int, dh: Int): MotionEvent {
-    if (w <= 0 || h <= 0 || dw <= 0 || dh <= 0 || (w == dw && h == dh)) return event
-    val matrix = android.graphics.Matrix().apply { setScale(dw.toFloat() / w, dh.toFloat() / h) }
-    return MotionEvent.obtain(event).apply { transform(matrix) }
+/** 每个指针与历史采样独立缩放，避免转发过程中改写调用方的坐标。 */
+internal fun scaleMapTouch(event: MotionEvent, w: Int, h: Int, dw: Int, dh: Int): MotionEvent? {
+    if (w <= 0 || h <= 0 || dw <= 0 || dh <= 0) return null
+    if (w == dw && h == dh) return event
+    val sx = dw.toFloat() / w
+    val sy = dh.toFloat() / h
+    val count = event.pointerCount
+    val ids = Array(count) { MotionEvent.PointerProperties().also { p -> event.getPointerProperties(it, p) } }
+    val points = Array(count) { MotionEvent.PointerCoords() }
+    val history = event.historySize
+    fun sample(index: Int): Long {
+        for (i in points.indices) {
+            val point = points[i]
+            if (index == history) event.getPointerCoords(i, point)
+            else event.getHistoricalPointerCoords(i, index, point)
+            point.x *= sx
+            point.y *= sy
+        }
+        return if (index == history) event.eventTime else event.getHistoricalEventTime(index)
+    }
+    val out = MotionEvent.obtain(event.downTime, sample(0), event.action, count, ids, points,
+        event.metaState, event.buttonState, event.xPrecision, event.yPrecision,
+        event.deviceId, event.edgeFlags, event.source, event.flags)
+    for (index in 1..history) out.addBatch(sample(index), points, event.metaState)
+    return out
 }
 
 /**
@@ -437,7 +457,7 @@ class PipMirrorHost(private val context: Context) {
         // （`requestDisallowInterceptTouchEvent` 会**逐级向上**传递，
         //   所以从承载面的直接父容器起手就够。）
         (view.parent as? android.view.ViewGroup)?.requestDisallowInterceptTouchEvent(true)
-        val out = rescale(event)
+        val out = rescale(event) ?: return false
         val raw = try {
             invokeReflective(forwarder, "forwardEvent", listOf(out)) { p ->
                 p.isAssignableFrom(MotionEvent::class.java)
@@ -460,7 +480,7 @@ class PipMirrorHost(private val context: Context) {
         return true
     }
 
-    private fun rescale(event: MotionEvent): MotionEvent {
+    private fun rescale(event: MotionEvent): MotionEvent? {
         val (dw, dh) = virtualDisplaySize()
         return scaleMapTouch(event, view.width, view.height, dw, dh)
     }
