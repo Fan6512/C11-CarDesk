@@ -112,7 +112,7 @@ class InstrumentMaskService : Service() {
         displayListener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) {
-                if (displayId == attachedDisplayId) reconcile("display-removed")
+                if (displayId == attachedDisplayId) detach("display-removed")
             }
             override fun onDisplayChanged(displayId: Int) {
                 if (displayId == attachedDisplayId) reconcile("display-changed")
@@ -196,16 +196,18 @@ class InstrumentMaskService : Service() {
     /** 解析目标屏：优先设置里的 id，否则跟随歌词投射那块屏。 */
     private fun resolveDisplay(prefs: Prefs): Display? {
         val dm = displayManager ?: return null
-        var wanted = prefs.instrumentMaskDisplayId
-        if (wanted < 0) wanted = prefs.clusterDisplayId
-        // 主屏 id <= 0 永远不当仪表屏（否则会把桌面自己盖住）。
-        if (wanted > 0) {
-            val d = runCatching { dm.getDisplay(wanted) }.getOrNull()
-            if (d != null && d.isValid()) return d
+        val wanted = prefs.instrumentMaskDisplayId
+        val screens = dm.displays.filter {
+            it.displayId > 0 && it.isValid && it.flags and Display.FLAG_PRIVATE == 0
         }
-        // 兜底：找第一块 presentation 类副屏。
-        return dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-            .firstOrNull { it.displayId > 0 && it.isValid() }
+        // 指定屏断开时撤下遮罩，不能转投任意 presentation 屏。
+        if (wanted >= 0) return screens.singleOrNull { it.displayId == wanted }
+        val index = DisplayPicker.pick(
+            IntArray(screens.size) { screens[it].displayId },
+            Array(screens.size) { screens[it].name },
+            prefs.clusterDisplayName, prefs.clusterDisplayId,
+        )
+        return screens.getOrNull(index)
     }
 
     private fun attach(display: Display, maskFile: java.io.File, key: String, reason: String) {

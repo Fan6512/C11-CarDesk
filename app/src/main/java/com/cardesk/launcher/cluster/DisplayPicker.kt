@@ -9,7 +9,7 @@ package com.cardesk.launcher.cluster
  * 猜错的后果不是「歌词没显示」，而是**把歌词糊到副驾屏或倒车影像上**——
  * 那比不做还糟。所以这里的判定顺序刻意保守：
  *
- * 1. **上次用的那块屏还在** → 就用它（id 精确命中）；
+ * 1. **上次的 id 仍在**且已保存的名称一致，才复用该 id；
  * 2. **同一块物理屏换了 id** → 按名字找回，但**只有名字唯一命中**才认：
  *    两块屏同名、且都不是上次那块 ⇒ 判不了，不猜；
  * 3. 其它情况一律 [NONE]（不投）。
@@ -49,15 +49,16 @@ object DisplayPicker {
         if (length == 0) return NONE
 
         // 1. 上次那块屏还在 → 就用它。
+        val wanted = wantName.trim()
         if (wantId > 0) {
             for (i in 0 until length) {
-                if (ids[i] == wantId) return i
+                if (ids[i] == wantId &&
+                    (wanted.isEmpty() || wanted.equals(names[i].trim(), ignoreCase = true))) return i
             }
         }
 
         // 2. 同一块物理屏换了 id。只有名字唯一命中才认 ——
         //    两块屏同名且都不是上次那块，恰恰是「猜了就会投错」的情况。
-        val wanted = wantName.trim()
         if (wanted.isNotEmpty()) {
             var match = NONE
             var matches = 0
