@@ -10,7 +10,7 @@ import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.core.media.MediaSourceIconKind
 import com.cardesk.launcher.core.media.MediaSources
-import java.util.concurrent.ConcurrentHashMap
+import android.util.LruCache
 import kotlin.math.max
 
 /**
@@ -42,18 +42,20 @@ object MediaSourceIcons {
     /**
      * 缓存：`sourceId@sizePx` → 位图。
      *
-     * 用 [ConcurrentHashMap] 而不是 [HashMap]：这张表是**后台线程写**
-     * （[load]）、**主线程读**（[cached]，桌面每秒刷新都调一次）。
-     * 普通 HashMap 一边 resize 一边读，理论上会走进死循环 / 丢更新，
-     * 用并发 Map 就不用管了 —— 这里不需要更强的语义。
+     * Thread-safe, byte-bounded and reconstructable; current UI consumers may still
+     * hold an evicted bitmap, so eviction drops only the cache reference.
      */
-    private val cache = ConcurrentHashMap<String, Bitmap>()
+    private val cache = object : LruCache<String, Bitmap>(2 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    fun trimMemory() = cache.evictAll()
 
     /** 真图标的边长（像素）。按**屏幕像素**取，画的时候缩到设计坐标。 */
     const val APP_ICON_PX = 64
 
     /** 缓存命中（不碰 PackageManager，主线程可直接调）。 */
-    fun cached(sourceId: String, sizePx: Int = APP_ICON_PX): Bitmap? = cache[key(sourceId, sizePx)]
+    fun cached(sourceId: String, sizePx: Int = APP_ICON_PX): Bitmap? = cache.get(key(sourceId, sizePx))
 
     /**
      * 取该来源的真实 App 图标；没有对应 App 或没装 → 返回 null（由调用方画自绘符号）。
@@ -61,6 +63,7 @@ object MediaSourceIcons {
      * **会读 PackageManager 与 APK 资源，别在主线程调**（除非先 [cached] 命中）。
      */
     fun load(context: Context, sourceId: String, sizePx: Int = APP_ICON_PX): Bitmap? {
+        if (sizePx !in 1..256) return null
         cached(sourceId, sizePx)?.let { return it }
         val candidates = MediaSources.iconPackageCandidates(sourceId)
         if (candidates.isEmpty()) return null
@@ -73,7 +76,7 @@ object MediaSourceIcons {
             )
             return null
         }
-        cache[key(sourceId, sizePx)] = bmp
+        cache.put(key(sourceId, sizePx), bmp)
         Logx.d(LogTags.MEDIA, "媒体源图标已加载", "sourceId" to sourceId, "pkg" to pkg, "px" to sizePx)
         return bmp
     }
@@ -199,20 +202,20 @@ object MediaSourceIcons {
         val iw = drawable.intrinsicWidth
         val ih = drawable.intrinsicHeight
         if (iw <= 0 || ih <= 0) return null
-        val src = Bitmap.createBitmap(iw, ih, Bitmap.Config.ARGB_8888)
-        drawable.setBounds(0, 0, iw, ih)
-        drawable.draw(Canvas(src))
         val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        drawable.setBounds(0, 0, iw, ih)
         // cover：短边贴满，长边居中裁掉 —— 避免把图标拉变形。
         val scale = max(sizePx.toFloat() / iw, sizePx.toFloat() / ih)
         val dw = iw * scale
         val dh = ih * scale
         val left = (sizePx - dw) / 2f
         val top = (sizePx - dh) / 2f
-        Canvas(out).drawBitmap(
-            src, null, RectF(left, top, left + dw, top + dh),
-            Paint(Paint.FILTER_BITMAP_FLAG),
-        )
+        // Render directly into the fixed output, without an intrinsic-size bitmap.
+        Canvas(out).apply {
+            translate(left, top)
+            scale(scale, scale)
+            drawable.draw(this)
+        }
         return out
     }
 

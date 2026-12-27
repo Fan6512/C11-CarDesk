@@ -16,7 +16,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -70,8 +73,13 @@ object CoverLoader {
     private const val CONNECT_MS = 3000
     private const val READ_MS = 4000
 
-    private val pool = Executors.newFixedThreadPool(2) { r ->
-        Thread(r, "cover-load").apply { isDaemon = true }
+    private val pool = ThreadPoolExecutor(
+        2, 2, 30L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(16),
+        java.util.concurrent.ThreadFactory { r -> Thread(r, "cover-load").apply { isDaemon = true } },
+    ).apply { allowCoreThreadTimeOut(true) }
+
+    private fun submitCover(onBusy: () -> Unit, work: () -> Unit) {
+        try { pool.execute { work() } } catch (_: RejectedExecutionException) { onBusy() }
     }
     private val main = Handler(Looper.getMainLooper())
 
@@ -155,7 +163,7 @@ object CoverLoader {
                 return
             }
         }
-        pool.execute {
+        submitCover({ main.post { onCover(null, "") } }) {
             val url = try {
                 CoverArtSearch.find(title, artist, durationMs)
             } catch (t: Throwable) {
@@ -168,7 +176,7 @@ object CoverLoader {
                     "title" to title, "artist" to artist, "durationMs" to durationMs,
                 )
                 main.post { onCover(null, "") }
-                return@execute
+                return@submitCover
             }
             synchronized(urlMemo) { urlMemo[songKey] = url }
             load(context, url) { bmp ->
@@ -204,7 +212,10 @@ object CoverLoader {
             Logx.d(LogTags.MEDIA, "封面正在下载中，跳过重复请求", "uri" to uri)
             return
         }
-        pool.execute {
+        submitCover({
+            inflight.remove(uri, guard)
+            main.post { onLoaded(null) }
+        }) {
             val bmp = try {
                 loadSync(app, uri)
             } catch (t: Throwable) {
@@ -221,6 +232,7 @@ object CoverLoader {
     /** 清空内存缓存（切歌 / 内存紧张时调用）。 */
     fun trimMemory() {
         mem.evictAll()
+        synchronized(urlMemo) { urlMemo.clear() }
         Logx.d(LogTags.MEDIA, "封面内存缓存已清空")
     }
 
