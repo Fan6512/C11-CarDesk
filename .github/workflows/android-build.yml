@@ -58,6 +58,7 @@ jobs:
             --tests "com.cardesk.launcher.core.BroadcastBoundaryTest" \
             --tests "com.cardesk.launcher.core.wheel.LeapKeyGestureTest" \
             --tests "com.cardesk.launcher.core.AutomationEngineTest" \
+            --tests "com.cardesk.launcher.core.CardLayoutTest" \
             --tests "com.cardesk.launcher.core.update.ArtifactPolicyTest" \
             --tests "com.cardesk.launcher.ui.DriveModePanelTest" \
             --tests "com.cardesk.launcher.vehicle.powertrain.*" \
