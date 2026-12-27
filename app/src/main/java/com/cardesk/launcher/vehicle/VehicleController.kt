@@ -854,6 +854,13 @@ object VehicleController {
     private val camera360Writes = java.util.concurrent.atomic.AtomicLong()
     internal fun camera360WriteVersion(): Long = camera360Writes.get()
 
+    /** 仅更新本次自动打开的本地记忆，绝不向车机发送关闭或返回命令。 */
+    internal fun forgetTurnWindow(source: VehicleGateway, write: Long) {
+        if (initialized && gateway === source && camera360Writes.compareAndSet(write, write + 1)) {
+            is360On = false
+        }
+    }
+
     fun set360(on: Boolean): Boolean {
         if (!initialized) {
             Logx.w(LogTags.CAM360, "360 操作被忽略（车控未初始化）", "on" to on)

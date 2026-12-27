@@ -15,6 +15,65 @@ import org.junit.Test
  * 以及「绝不能误动作」的情形（总开关关、挡位读不到、视角配成 -1）。
  */
 class Camera360PolicyTest {
+
+    @Test
+    fun ambiguousWindowRevokesCloseUntilNextLaunchButStillReleasesOnExit() {
+        val avm = "com.leapmotor.avm"
+        for (other in listOf("com.leapmotor.aroundview", null)) {
+            val window = Camera360Policy.TurnWindow()
+            window.launched(7)
+            window.observe(avm)
+            assertNull(window.observe(other))
+            assertFalse(window.owns(7, other))
+            window.observe(avm)
+            assertFalse(window.owns(7, avm))
+            assertEquals(7L, window.observe("launcher"))
+            assertNull(window.observe("launcher"))
+            window.launched(8)
+            window.observe(avm)
+            assertTrue(window.owns(8, avm))
+        }
+    }
+
+    @Test
+    fun manualAndReopenedWindowsAreNotOwned() {
+        val window = Camera360Policy.TurnWindow()
+        val avm = "com.leapmotor.avm"
+        assertFalse(window.mayOpen(avm))
+        assertFalse(window.mayOpen(null))
+        assertTrue(window.mayOpen("launcher"))
+        window.launched(9)
+        assertFalse(window.owns(9, avm))
+        assertNull(window.observe(avm))
+        assertTrue(window.owns(9, avm))
+        assertFalse(window.owns(10, avm))
+        assertEquals(9L, window.observe("launcher"))
+        assertNull(window.observe(avm))
+        assertFalse(window.owns(9, avm))
+        assertTrue(window.mayOpen("launcher"))
+        window.launched(11)
+        window.observe(avm)
+        assertTrue(window.owns(11, avm))
+    }
+
+    @Test
+    fun turnCameraRejectsStaleOrConflictingGearAndForeignWindows() {
+        val key = com.cardesk.launcher.vehicle.signal.SignalKey.GEAR
+        val local = com.cardesk.launcher.vehicle.signal.SignalOrigin.LOCAL_LOG
+        val sample = com.cardesk.launcher.vehicle.signal.SignalValue<Any>("D", local, 1000L)
+        val drive = com.cardesk.launcher.vehicle.leap.LeapState(gear = 'D', observations = mapOf(key to sample))
+        assertTrue(Camera360Policy.turnDriveEvidence(drive, 1001L))
+        assertFalse(Camera360Policy.turnDriveEvidence(drive, 999L))
+        assertFalse(Camera360Policy.turnDriveEvidence(drive, 60000L))
+        assertFalse(Camera360Policy.turnDriveEvidence(drive.copy(gear = 'R'), 1001L))
+        assertFalse(Camera360Policy.turnDriveEvidence(drive.copy(observations = emptyMap()), 1001L))
+        assertFalse(Camera360Policy.turnDriveEvidence(drive.copy(observations =
+            mapOf(key to sample.copy(source = com.cardesk.launcher.vehicle.signal.SignalOrigin.CLOUD))), 1001L))
+        assertTrue(Camera360Policy.isAroundView("com.leapmotor.aroundview"))
+        assertTrue(Camera360Policy.isAroundView("com.leapmotor.avm"))
+        assertFalse(Camera360Policy.isAroundView(null))
+        assertFalse(Camera360Policy.isAroundView("com.leapmotor.avm.extra"))
+    }
     @Test fun turnLampsCloseOnlyTheirOwnCameraAfterBothSidesGoDark() {
         assertNull(Camera360Policy.turnActive(null, null))
         assertEquals(true, Camera360Policy.turnActive(false, true))

@@ -83,24 +83,71 @@ object Camera360Link {
     private var lastWriteSignature: String? = null
     private var lastWriteAt = 0L
 
+    private val turnWindow = Camera360Policy.TurnWindow()
+    private var windowSource: VehicleGateway? = null
+
+    private fun activePackage(): String? = runCatching {
+        val node = com.cardesk.launcher.core.a11y.LeapA11y.service?.rootInActiveWindow
+        try { node?.packageName?.toString() } finally { node?.recycle() }
+    }.getOrNull()
+
+    internal fun onWindowChanged(pkg: String?) {
+        val source = windowSource ?: return
+        if (source !== currentGateway() || turnWindow.version != VehicleController.camera360WriteVersion()) {
+            windowSource = null
+            turnWindow.clear()
+            return
+        }
+        val active = activePackage()
+        if (pkg.isNullOrBlank() || pkg != active) {
+            turnWindow.observe(null)
+            turnCameraVersion = null
+            return
+        }
+        turnWindow.observe(active)?.let { write ->
+            VehicleController.forgetTurnWindow(source, write)
+            turnCameraVersion = null
+            windowSource = null
+        }
+    }
+
     private var turnCameraVersion: Long? = null
     private var turnLampActive = false
     private var turnSource: VehicleGateway? = null
+    private fun turnDriveConfirmed(source: VehicleGateway, ctx: Context): Boolean =
+        if (source is com.cardesk.launcher.vehicle.leap.LeapmotorGateway) {
+            source.isConnected() && Camera360Policy.turnDriveEvidence(source.state, System.currentTimeMillis())
+        } else GearSource.current(ctx) == 'D'
+
     private val closeTurnCamera = Runnable {
-        val ctx = appContext ?: return@Runnable
-        if (!started || prefs?.camera360TurnLogEnabled != true ||
-            turnSource !== runCatching { VehicleController.gateway }.getOrNull()) return@Runnable
-        val ownsCamera = VehicleController.is360On &&
-            turnCameraVersion == VehicleController.camera360WriteVersion()
-        if (Camera360Policy.canCloseTurnCamera(ownsCamera, GearSource.current(ctx), radarActive, turnLampActive)) {
-            VehicleController.set360(false)
-        }
+        val version = turnCameraVersion ?: return@Runnable
         turnCameraVersion = null
+        val ctx = appContext ?: return@Runnable
+        val source = turnSource ?: return@Runnable
+        if (!started || prefs?.camera360TurnLogEnabled != true || source !== currentGateway()) return@Runnable
+        // 零跑的关窗会发返回操作，不能仅凭之前的启动成功回执关闭其它前台应用。
+        if (source is com.cardesk.launcher.vehicle.leap.LeapmotorGateway) {
+            val active = activePackage()
+            if (!turnWindow.owns(version, active)) {
+                if (turnWindow.mayOpen(active)) onWindowChanged(active)
+                return@Runnable
+            }
+        }
+        val ownsCamera = VehicleController.is360On && version == VehicleController.camera360WriteVersion()
+        val gear = if (turnDriveConfirmed(source, ctx)) 'D' else null
+        if (Camera360Policy.canCloseTurnCamera(ownsCamera, gear, radarActive, turnLampActive)) {
+            if (VehicleController.set360(false)) {
+                turnWindow.clear()
+                windowSource = null
+            }
+        }
     }
 
     internal fun onTurnLogSourceChanged(source: VehicleGateway) {
         main.post {
             if (turnSource !== source) return@post
+            turnCameraVersion = null
+            turnSource = null
             main.removeCallbacks(closeTurnCamera)
             turnLampActive = false
         }
@@ -117,13 +164,27 @@ object Camera360Link {
             }
             turnLampActive = active
             main.removeCallbacks(closeTurnCamera)
-            if (!p.camera360TurnLogEnabled) return@post
+            if (!p.camera360TurnLogEnabled) {
+                turnCameraVersion = null
+                return@post
+            }
             if (active) {
-                if (GearSource.current(ctx) != 'D' ||
+                if (source is com.cardesk.launcher.vehicle.leap.LeapmotorGateway) {
+                    val activePkg = activePackage()
+                    if (!turnWindow.mayOpen(activePkg)) return@post
+                    onWindowChanged(activePkg)
+                }
+                if (!turnDriveConfirmed(source, ctx) ||
                     VehicleController.is360On || radarActive) return@post
                 if (VehicleController.set360(true)) {
                     turnCameraVersion = VehicleController.camera360WriteVersion()
-                    scheduleView(p.camera360LampView, p.camera360DelayMs)
+                    // 零跑仅拉起原厂环影应用，没有确认视角写入的车控接口。
+                    if (source is com.cardesk.launcher.vehicle.leap.LeapmotorGateway) {
+                        windowSource = source
+                        turnWindow.launched(VehicleController.camera360WriteVersion())
+                    } else {
+                        scheduleView(p.camera360LampView, p.camera360DelayMs)
+                    }
                 }
             } else if (turnCameraVersion != null) {
                 main.postDelayed(closeTurnCamera, TURN_CLOSE_DELAY_MS)
@@ -323,6 +384,10 @@ object Camera360Link {
 
     private fun onGearChanged(gear: Char?) {
         if (!started) return
+        if (gear != 'D') {
+            main.removeCallbacks(closeTurnCamera)
+            turnCameraVersion = null
+        }
         if (gear == null) {
             Logx.d(LogTags.CAM360, "挡位未知，跳过联动决策")
             return
@@ -354,6 +419,10 @@ object Camera360Link {
         if (!started) return
         if (radarActive == active) return
         radarActive = active
+        if (active) {
+            main.removeCallbacks(closeTurnCamera)
+            turnCameraVersion = null
+        }
         Logx.i(LogTags.CAM360, "雷达图形状态变化", "active" to active)
         // 雷达只能是一条边沿：挡位没变，所以上一挡位就传当前挡位（不会触发挡位动作）。
         evaluate(if (active) "雷达图形出现" else "雷达图形消失", lastGear)

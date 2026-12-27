@@ -41,6 +41,52 @@ object Camera360Policy {
         else -> null
     }
 
+    /** 仅转向灯补盲使用。灯亮、延迟关窗两次都须有独立且有效的本地 D 挡证据。 */
+    internal fun turnDriveEvidence(state: com.cardesk.launcher.vehicle.leap.LeapState, now: Long): Boolean {
+        val gear = state.freshObservation(com.cardesk.launcher.vehicle.signal.SignalKey.GEAR, now)
+        return gear?.source == com.cardesk.launcher.vehicle.signal.SignalOrigin.LOCAL_LOG &&
+            gear.value == "D" && state.gear == 'D'
+    }
+
+    internal fun isAroundView(pkg: String?): Boolean =
+        pkg == "com.leapmotor.aroundview" || pkg == "com.leapmotor.avm"
+
+    /** 只有本次自动启动后确认进入且未离开的环影窗口可以被延迟关闭。 */
+    internal class TurnWindow {
+        var version: Long? = null
+            private set
+        private var confirmed: String? = null
+        private var closeRevoked = false
+
+        fun mayOpen(active: String?) = !active.isNullOrBlank() && !isAroundView(active)
+
+        fun launched(write: Long) {
+            version = write
+            closeRevoked = false
+            confirmed = null
+        }
+
+        fun observe(active: String?): Long? {
+            val write = version ?: return null
+            if (active.isNullOrBlank()) {
+                closeRevoked = true
+            } else if (!isAroundView(active)) {
+                clear()
+                return write
+            } else if (confirmed == null) confirmed = active
+            else if (confirmed != active) closeRevoked = true
+            return null
+        }
+
+        fun owns(write: Long, active: String?) =
+            !closeRevoked && version == write && confirmed != null && confirmed == active
+
+        fun clear() {
+            version = null
+            confirmed = null
+        }
+    }
+
     internal fun canCloseTurnCamera(
         ownsCamera: Boolean, gear: Char?, radarActive: Boolean, lampActive: Boolean,
     ): Boolean = ownsCamera && gear == 'D' && !radarActive && !lampActive
