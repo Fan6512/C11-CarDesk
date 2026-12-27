@@ -49,7 +49,9 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
-      - name: Run pure JVM unit tests
+      - name: Run selected JVM and Robolectric tests
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2
         if: ${{ !inputs.run_broad_tests }}
         run: |
           ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest \
@@ -69,6 +71,7 @@ jobs:
             --tests "com.cardesk.launcher.core.perm.*" \
             --tests "com.cardesk.launcher.blind.*" \
             --tests "com.cardesk.launcher.core.log.LogAnalyzerTest" \
+            --tests "com.cardesk.launcher.ui.pip.MapTouchScaleTest" \
             --tests "com.cardesk.launcher.energy.CloudSessionTest"
 
       - name: Run broad unit tests
