@@ -987,6 +987,25 @@ class MainActivity : Activity() {
             .onFailure { Logx.w(LogTags.DOCK, "拉起全局 Dock 失败", it) }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) dropRecreatableUiCaches()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        dropRecreatableUiCaches()
+    }
+
+    private fun dropRecreatableUiCaches() {
+        com.cardesk.launcher.core.media.CoverLoader.trimMemory()
+        com.cardesk.launcher.ui.widget.MediaSourceIcons.trimMemory()
+        com.cardesk.launcher.core.VideoWallpaper.invalidateThumbnail()
+        com.cardesk.launcher.core.CustomWallpaper.invalidate()
+        com.cardesk.launcher.ui.widget.WallpaperRenderer.clearCache()
+        launcher?.trimUiMemory()
+    }
+
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { com.cardesk.launcher.ui.LanTransferServer.stop() }

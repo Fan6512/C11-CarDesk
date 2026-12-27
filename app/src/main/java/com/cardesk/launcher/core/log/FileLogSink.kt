@@ -445,7 +445,17 @@ internal class FileLogSink(context: Context) {
         var remaining = lines
         for (file in files().asReversed()) {
             if (remaining <= 0) break
-            val taken = runCatching { file.readLines().takeLast(remaining) }.getOrDefault(emptyList())
+            // Keep only the requested end of this file, not a list of every record.
+            val taken = runCatching {
+                file.useLines { rows ->
+                    val tail = java.util.ArrayDeque<String>()
+                    rows.forEach { line ->
+                        if (tail.size >= remaining) tail.removeFirst()
+                        tail.addLast(line)
+                    }
+                    tail.toList()
+                }
+            }.getOrDefault(emptyList())
             if (taken.isNotEmpty()) {
                 chunks.add(taken)
                 remaining -= taken.size
