@@ -51,6 +51,35 @@ class MemoryLifecycleTest {
         }
     }
 
+    @Test fun hostDetachInvalidatesOldSurfaceCallbacksBeforeNextAttachment() {
+        val host = VideoHostSurfaceEpoch()
+        val old = host.attach()
+        assertTrue(host.current(old))
+        host.detach()
+        assertFalse(host.current(old))
+        val next = host.attach()
+        assertFalse(host.current(old))
+        assertTrue(host.current(next))
+        host.detach()
+        assertFalse(host.current(next))
+    }
+
+    @Test fun releaseCompletionAndBackgroundRetryCannotDispatchWindowUiUntilVisibleAndCurrent() {
+        val fence = VideoReleaseFence()
+        val start = fence.invalidate()
+        fence.beginRelease()
+        assertFalse(fence.permitsUi(start, visible = true, attached = true))
+        var intentConsumed = false
+        fence.whenFree { intentConsumed = fence.permitsUi(start, visible = false, attached = true) }
+        fence.finishRelease()
+        assertFalse(intentConsumed)
+        assertFalse(fence.permitsUi(start, visible = true, attached = false))
+        assertTrue(fence.permitsUi(start, visible = true, attached = true))
+        val stop = fence.invalidate()
+        assertFalse(fence.permitsUi(start, visible = true, attached = true))
+        assertFalse(fence.permitsUi(stop, visible = false, attached = true))
+    }
+
     @Test fun playerOwnershipSurvivesViewRecreationAndBlocksOnUnknownRelease() {
         val flight = VideoPlayerFlight()
         val oldView = requireNotNull(flight.acquire())

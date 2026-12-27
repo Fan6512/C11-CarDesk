@@ -21,6 +21,8 @@ internal class VideoReleaseFence {
 
     fun current(ticket: Long): Boolean = ticket == generation
     fun canStart(ticket: Long): Boolean = current(ticket) && !releasing
+    fun permitsUi(ticket: Long, visible: Boolean, attached: Boolean): Boolean =
+        visible && attached && canStart(ticket)
 
     fun beginRelease() {
         check(!releasing)
@@ -44,6 +46,25 @@ internal class VideoReleaseFence {
         ready = null
         next?.invoke()
     }
+}
+
+/** Surface callbacks belong to one host attachment, regardless of playback request generations. */
+internal class VideoHostSurfaceEpoch {
+    private var epoch = 0L
+    var attached = false
+        private set
+
+    fun attach(): Long {
+        attached = true
+        return ++epoch
+    }
+
+    fun detach() {
+        attached = false
+        ++epoch
+    }
+
+    fun current(ticket: Long): Boolean = attached && ticket == epoch
 }
 
 /** Decode/PixelCopy work remains owned until its actual completion, not UI cancellation. */

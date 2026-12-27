@@ -4,6 +4,13 @@ import android.content.Context
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import com.cardesk.launcher.ui.widget.VideoReleaseFence
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import java.time.Duration
 import com.cardesk.launcher.core.Prefs
 import com.cardesk.launcher.core.VideoWallpaper
 import com.cardesk.launcher.ui.LauncherView
@@ -60,6 +67,9 @@ class VideoWallpaperSurfaceTest {
         return null
     }
 
+    private fun field(launcher: LauncherView, name: String): Any? =
+        launcher.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(launcher)
+
     /** 造一个「已导入视频」的现场（内容是假的，这里只关心起播时机，不解码）。 */
     private fun fakeImportedVideo(ctx: Context) {
         val f = VideoWallpaper.file(ctx)
@@ -91,6 +101,87 @@ class VideoWallpaperSurfaceTest {
         l.startVideoWallpaper()
         assertTrue(prefs.videoWallpaperEnabled)
         assertTrue(prefs.videoWallpaper)
+    }
+
+    @Test
+    fun `宿主摘除后迟到旧Surface销毁不能取消已启用的恢复意图`() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val l = launcher()
+        fakeImportedVideo(ctx)
+        val prefs = Prefs(ctx)
+        prefs.videoWallpaperEnabled = true
+        prefs.videoWallpaper = true
+        l.startVideoWallpaper()
+        val old = field(l, "videoHolderCallback") as SurfaceHolder.Callback
+        val holder = (field(l, "videoSurfaceView") as SurfaceView).holder
+        val host = l.parent as ViewGroup
+        val index = host.indexOfChild(l)
+        val params = l.layoutParams
+        host.removeView(l)
+        assertTrue(l.pendingVideoWallpaperStartForTest())
+        old.surfaceDestroyed(holder)
+        assertTrue(l.pendingVideoWallpaperStartForTest())
+
+        host.addView(l, index, params)
+        val current = field(l, "videoHolderCallback") as SurfaceHolder.Callback
+        assertNotSame(old, current)
+        val before = l.pendingVideoWallpaperStartForTest()
+        old.surfaceDestroyed(holder)
+        assertEquals(before, l.pendingVideoWallpaperStartForTest())
+        l.stopVideoWallpaper()
+        old.surfaceCreated(holder)
+        assertFalse(l.pendingVideoWallpaperStartForTest())
+    }
+
+    @Test
+    fun `释放完成在后台仅保留窗口刷新意图并在回前台消费`() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val l = launcher()
+        fakeImportedVideo(ctx)
+        val prefs = Prefs(ctx)
+        prefs.videoWallpaperEnabled = true
+        prefs.videoWallpaper = true
+        val fence = field(l, "videoFence") as VideoReleaseFence
+        // Fake prior native release: no real media decoder or Surface is started here.
+        fence.beginRelease()
+        l.startVideoWallpaper()
+        val intent = requireNotNull(field(l, "videoWindowIntent"))
+        val applied = intent.javaClass.getDeclaredField("windowApplied").apply { isAccessible = true }
+        val window = (l.context as android.app.Activity).window
+        val beforeFormat = window.attributes.format
+        l.onActivityStopped()
+        fence.finishRelease()
+        assertEquals(intent, field(l, "videoWindowIntent"))
+        assertFalse(applied.getBoolean(intent))
+        assertEquals(beforeFormat, window.attributes.format)
+        l.onActivityStarted()
+        assertNull(field(l, "videoWindowIntent"))
+        l.stopVideoWallpaper()
+    }
+
+    @Test
+    fun `后台错误重试等待前台且不提交窗口刷新`() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val l = launcher()
+        fakeImportedVideo(ctx)
+        val prefs = Prefs(ctx)
+        prefs.videoWallpaperEnabled = true
+        prefs.videoWallpaper = true
+        l.onActivityStopped()
+        l.javaClass.getDeclaredMethod("handleVideoPlaybackError",
+            Int::class.javaPrimitiveType, Int::class.javaPrimitiveType).apply {
+            isAccessible = true
+        }.invoke(l, -1, 0)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(900))
+        assertEquals(true, field(l, "videoRetryWaitingForVisible"))
+        assertNull(field(l, "videoWindowIntent"))
+        // A real Surface loss while still invisible must preserve the retry intent too.
+        val callback = field(l, "videoHolderCallback") as SurfaceHolder.Callback
+        callback.surfaceDestroyed((field(l, "videoSurfaceView") as SurfaceView).holder)
+        assertEquals(true, field(l, "videoRetryWaitingForVisible"))
+        l.onActivityStarted()
+        assertEquals(false, field(l, "videoRetryWaitingForVisible"))
+        l.stopVideoWallpaper()
     }
 
     @Test

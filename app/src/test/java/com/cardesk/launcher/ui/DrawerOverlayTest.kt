@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -241,6 +242,35 @@ class DrawerOverlayTest {
         call(launcher, "showDrawer")
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(cells() > 0)
+    }
+
+    @Test
+    fun `宿主摘挂后抽屉重新打开且旧关闭动画不能摘掉新实例`() {
+        val a = activity()
+        injectLauncherApp(a)
+        val launcher = launcherOf(a)
+        call(launcher, "showDrawer")
+        shadowOf(Looper.getMainLooper()).idle()
+        val retired = drawerOf(launcher)
+        assertTrue(findAll(retired, View::class.java).any { it.tag === DrawerPage.APP_CELL_MARK })
+
+        // Start the old close animation but detach before its completion.
+        call(launcher, "closeDrawer")
+        val host = launcher.parent as ViewGroup
+        val index = host.indexOfChild(launcher)
+        val params = launcher.layoutParams
+        host.removeView(launcher)
+        assertNull(retired.parent)
+        assertFalse(findAll(retired, View::class.java).any { it.tag === DrawerPage.APP_CELL_MARK })
+
+        host.addView(launcher, index, params)
+        launcherOf(a)
+        call(launcher, "showDrawer")
+        val reopened = drawerOf(launcher)
+        assertNotSame(retired, reopened)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        assertNotNull(reopened.parent)
+        assertTrue(findAll(reopened, View::class.java).any { it.tag === DrawerPage.APP_CELL_MARK })
     }
 
     // ------------------------------------------------------------ DrawerPage 层
