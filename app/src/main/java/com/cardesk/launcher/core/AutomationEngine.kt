@@ -63,9 +63,23 @@ object AutomationEngine {
         val locked: Boolean? = null,
         /** 星期（1 = 周一 … 7 = 周日）。 */
         val dayOfWeek: Int? = null,
+        val speedFenceAt: Long = 0L,
     )
 
     private val lastMatched = HashMap<String, Boolean>()
+    private val motionGaps = HashSet<String>()
+    private val speedFences = HashMap<String, Long>()
+    private fun speedCondition(condition: String): Boolean = condition in setOf(
+        ScheduledTasks.COND_SPEED_GT, ScheduledTasks.COND_SPEED_LT, ScheduledTasks.COND_SPEED_ZERO)
+    private fun motionCondition(condition: String): Boolean = condition in setOf(
+        ScheduledTasks.COND_GEAR_EQ, ScheduledTasks.COND_SPEED_GT, ScheduledTasks.COND_SPEED_LT, ScheduledTasks.COND_SPEED_ZERO)
+
+    /** Legacy snapshots are usable only for the still-selected real non-C11 gateway. */
+    internal fun legacyMotionAllowed(snapshotC11: Boolean, snapshotSimulated: Boolean, realLegacyGateway: Boolean): Boolean =
+        realLegacyGateway && !snapshotC11 && !snapshotSimulated
+
+    internal fun motionFresh(c11: Boolean, observed: Long?, now: Long, key: com.cardesk.launcher.vehicle.signal.SignalKey): Boolean =
+        !c11 || (observed != null && observed in 1L..now && now - observed <= key.staleMs)
     private val lastFiredAtMs = HashMap<String, Long>()
     private var lastIgnitionState: Int? = null
 
@@ -105,18 +119,33 @@ object AutomationEngine {
     fun fromVehicle(info: VehicleInfo, weatherTempC: Int?, isNight: Boolean?): Snapshot {
         val temp = info.ambientTemp.takeIf { !it.isNaN() } ?: weatherTempC?.toFloat()
         val hvac = runCatching { VehicleController.state }.getOrNull()
+        val now = System.currentTimeMillis()
+        // A previously built UI snapshot cannot authorize work after the live gateway vetoed
+        // its motion evidence (even before its nominal TTL expires).
+        val gateway = runCatching { VehicleController.gateway }.getOrNull()
+        val liveLeap = gateway as? com.cardesk.launcher.vehicle.leap.LeapmotorGateway
+        val c11 = liveLeap != null || info.c11MotionEvidence
+        val liveMotion = liveLeap?.takeIf { it.isConnected() && !info.simulated }?.state
+        val speedSample = liveMotion?.freshObservation(com.cardesk.launcher.vehicle.signal.SignalKey.SPEED_KMH, now)
+        val gearSample = liveMotion?.freshObservation(com.cardesk.launcher.vehicle.signal.SignalKey.GEAR, now)
+        val legacy = legacyMotionAllowed(info.c11MotionEvidence, info.simulated,
+            gateway != null && liveLeap == null && gateway !is com.cardesk.launcher.vehicle.MockVehicleGateway)
+        val speed = if (c11) (speedSample?.value as? Number)?.toInt() else info.speedKmh.takeIf { legacy }
+        val gear = if (c11) gearSample?.value as? String else info.gear.takeIf { legacy }
         return Snapshot(
             tempC = temp,
             aqiIndoor = info.aqiIndoor,
             pm25Indoor = info.pm25Indoor,
-            speedKmh = info.speedKmh,
+            speedKmh = speed?.takeIf { it >= 0 &&
+                motionFresh(c11, speedSample?.timestampMs, now, com.cardesk.launcher.vehicle.signal.SignalKey.SPEED_KMH) },
             batteryVoltage = info.batteryVoltage,
             isNight = isNight,
             ignitionState = info.ignitionState,
             doorOpen = info.doorsClosed?.any { it == false },
             trunkOpen = info.trunkClosed?.let { !it },
             windowOpen = info.windowsOpen?.any { it },
-            gear = info.gear.takeIf { it.isNotBlank() },
+            gear = gear?.takeIf { it in setOf("P", "R", "N", "D") &&
+                motionFresh(c11, gearSample?.timestampMs, now, com.cardesk.launcher.vehicle.signal.SignalKey.GEAR) },
             acOn = hvac?.let { it.power || it.ac },
             seatHeatDriver = hvac?.seatHeatDriver,
             driveModeRaw = info.driveModeRaw,
@@ -128,6 +157,7 @@ object AutomationEngine {
             charging = leapState()?.charging,
             locked = leapState()?.locked,
             dayOfWeek = dayOfWeek(System.currentTimeMillis()),
+            speedFenceAt = liveMotion?.let { maxOf(it.speedVetoAt, it.motionGapAt) } ?: 0L,
         )
     }
 
@@ -228,7 +258,7 @@ object AutomationEngine {
         ScheduledTasks.COND_AQI_GT -> s.aqiIndoor?.let { it >= task.threshold }
         ScheduledTasks.COND_AQI_LT -> s.aqiIndoor?.let { it <= task.threshold }
         ScheduledTasks.COND_PM25_GT -> s.pm25Indoor?.let { it >= task.threshold }
-        ScheduledTasks.COND_SPEED_GT -> s.speedKmh?.let { it >= task.threshold }
+        ScheduledTasks.COND_SPEED_GT -> s.speedKmh?.takeIf { it >= 0 }?.let { it >= task.threshold }
         ScheduledTasks.COND_VOLTAGE_LT -> s.batteryVoltage?.let { it <= task.threshold }
         ScheduledTasks.COND_NIGHT_ON -> s.isNight?.let { it }
         ScheduledTasks.COND_DAY_ON -> s.isNight?.let { !it }
@@ -253,9 +283,9 @@ object AutomationEngine {
         ScheduledTasks.COND_WINDOW_OPEN -> s.windowOpen
         ScheduledTasks.COND_GEAR_EQ -> {
             val want = task.target.trim().uppercase().ifBlank { "P" }
-            s.gear?.let { it.trim().uppercase().startsWith(want) }
+            s.gear?.takeIf { it in setOf("P", "R", "N", "D") }?.let { it == want }
         }
-        ScheduledTasks.COND_SPEED_LT -> s.speedKmh?.let { it <= task.threshold }
+        ScheduledTasks.COND_SPEED_LT -> s.speedKmh?.takeIf { it >= 0 }?.let { it <= task.threshold }
         ScheduledTasks.COND_FUEL_LT -> s.fuelPercent?.let { it <= task.threshold }
         ScheduledTasks.COND_AC_ON -> s.acOn
         ScheduledTasks.COND_SEAT_HEAT_ON -> s.seatHeatDriver?.let { it > 0 }
@@ -277,7 +307,7 @@ object AutomationEngine {
 
         ScheduledTasks.COND_DOOR_CLOSE -> s.doorOpen?.let { !it }
         ScheduledTasks.COND_TRUNK_CLOSE -> s.trunkOpen?.let { !it }
-        ScheduledTasks.COND_SPEED_ZERO -> s.speedKmh?.let { it <= 1 }
+        ScheduledTasks.COND_SPEED_ZERO -> s.speedKmh?.takeIf { it >= 0 }?.let { it <= 1 }
         ScheduledTasks.COND_CHARGING -> s.charging
         ScheduledTasks.COND_LOCKED -> s.locked
         ScheduledTasks.COND_SOC_GT -> s.socPercent?.let { it >= task.threshold }
@@ -308,7 +338,22 @@ object AutomationEngine {
         val triggered = mutableListOf<ScheduledTask>()
         for (task in tasks) {
             if (!task.enabled || !ScheduledTasks.isAutomaticActionAllowed(task.action) || ScheduledTasks.isStartupCondition(task.condition)) continue
-            val matched = matches(task, snapshot) ?: continue
+            if (speedCondition(task.condition)) {
+                val previous = speedFences.put(task.id, snapshot.speedFenceAt)
+                if (previous != null && previous != snapshot.speedFenceAt ||
+                    previous == null && snapshot.speedFenceAt > 0L) motionGaps.add(task.id)
+            }
+            val matched = matches(task, snapshot)
+            if (matched == null) {
+                if (motionCondition(task.condition)) motionGaps.add(task.id)
+                continue
+            }
+            // A sampling gap cannot prove an edge. The first known value after it
+            // only establishes a new baseline; continued/queued repeats are not resumed.
+            if (motionGaps.remove(task.id)) {
+                lastMatched[task.id] = matched
+                continue
+            }
             if (!matched) {
                 lastMatched[task.id] = false
                 continue
@@ -348,6 +393,8 @@ object AutomationEngine {
     @Synchronized
     fun resetState() {
         lastMatched.clear()
+        motionGaps.clear()
+        speedFences.clear()
         lastFiredAtMs.clear()
         lastIgnitionState = null
         repeatJobs.clear()
@@ -368,6 +415,8 @@ object AutomationEngine {
     @Synchronized
     fun resetTask(taskId: String) {
         lastMatched.remove(taskId)
+        motionGaps.remove(taskId)
+        speedFences.remove(taskId)
         lastFiredAtMs.remove(taskId)
         repeatJobs.remove(taskId)
     }
@@ -454,6 +503,11 @@ object AutomationEngine {
                 current.target != job.task.target ||
                 current.repeatCount != job.task.repeatCount
             ) {
+                iterator.remove()
+                continue
+            }
+            // A hidden veto/recovery between ticks cannot renew an in-flight speed repeat.
+            if (speedCondition(current.condition) && speedFences[id] != snapshot.speedFenceAt) {
                 iterator.remove()
                 continue
             }

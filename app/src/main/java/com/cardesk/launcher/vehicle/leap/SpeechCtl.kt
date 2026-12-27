@@ -29,7 +29,25 @@ import org.json.JSONObject
 object SpeechCtl {
 
     /** 结果：是否已投递 + 给人看的一句话。 */
-    data class Sent(val delivered: Boolean, val reason: String = "")
+    data class Sent(val delivered: Boolean, val reason: String = "",
+                    val outcome: WriteOutcome = if (delivered) WriteOutcome.ACCEPTED else WriteOutcome.NOT_DISPATCHED) {
+        val canFallback: Boolean get() = outcome.canFallback
+    }
+
+    private fun WriteOutcome.sent(): Sent = Sent(accepted, when (this) {
+        WriteOutcome.ACCEPTED -> "已投递，效果待确认"
+        WriteOutcome.NOT_DISPATCHED -> "未选择可用通道"
+        WriteOutcome.DENIED -> "通道授权被拒绝"
+        WriteOutcome.UNCONFIRMED -> "投递结果未确认"
+    }, this)
+
+    private fun shellReceipt(result: LeapShell.Result, marker: (String) -> Boolean): WriteOutcome =
+        if (result.outcome != WriteOutcome.ACCEPTED) result.outcome
+        else if (marker(result.out)) WriteOutcome.ACCEPTED else WriteOutcome.UNCONFIRMED
+
+    private fun failed(t: Throwable): Sent =
+        (if (t is SecurityException || t.cause is SecurityException) WriteOutcome.DENIED
+        else WriteOutcome.UNCONFIRMED).sent()
 
     private fun app(): Context? = LeapIo.appContext()
 
@@ -52,16 +70,16 @@ object SpeechCtl {
      *
      * @return true = shell 回执里有 `Broadcast completed`
      */
-    fun amBroadcast(args: String): Boolean {
+    private fun amBroadcast(args: String): WriteOutcome {
         // 统一走 [LeapShell]：已连的 ADB 或权限底座命令泵（uid=0），绝不主动连 5555。
         // 第318轮：底座泵一次 6~20 秒，旧代码 6 秒超时把「行人警示音」等命令全判失败了。
-        val out = runCatching { LeapShell.run("am broadcast $args", 12_000) }.getOrDefault("")
-        val ok = out.contains("Broadcast completed")
-        if (ok) {
+        val result = runCatching { LeapShell.runResult("am broadcast $args", 12_000, allowBridge = false) }.getOrElse { return WriteOutcome.UNCONFIRMED }
+        val outcome = shellReceipt(result) { it.contains("Broadcast completed") }
+        if (outcome.accepted) {
             LeapIo.noteBroadcast(LeapIo.Path.ADB)
             Logx.event(LogTags.VEHICLE, "车控广播(shell)", "args" to args.take(60))
         }
-        return ok
+        return outcome
     }
 
     /**
@@ -72,16 +90,16 @@ object SpeechCtl {
      * `--ei state`）。之前这里一律走 `--es state`（字符串），「开 = 1」到接收方变成默认值 0，
      * 表现就是行人警示 / 灯光「只能关不能开」或干脆没反应。
      */
-    private fun amBroadcastInt(action: String, type: String, state: Int): Boolean {
-        val out = runCatching {
-            LeapShell.run("am broadcast -a $action --es type ${q(type)} --ei state $state", 12_000)
-        }.getOrDefault("")
-        val ok = out.contains("Broadcast completed")
-        if (ok) {
+    private fun amBroadcastInt(action: String, type: String, state: Int): WriteOutcome {
+        val result = runCatching {
+            LeapShell.runResult("am broadcast -a $action --es type ${q(type)} --ei state $state", 12_000, allowBridge = false)
+        }.getOrElse { return WriteOutcome.UNCONFIRMED }
+        val outcome = shellReceipt(result) { it.contains("Broadcast completed") }
+        if (outcome.accepted) {
             LeapIo.noteBroadcast(LeapIo.Path.ADB)
             Logx.event(LogTags.VEHICLE, "车控广播(shell, int)", "action" to action, "type" to type, "state" to state)
         }
-        return ok
+        return outcome
     }
 
     /** shell 不可用/未回执时给人看的原因（面板与自动任务日志共用）。 */
@@ -94,9 +112,9 @@ object SpeechCtl {
     }
 
     /** `am startservice`（Kanzi 温度服务）。 */
-    fun amStartService(args: String): Boolean {
-        val out = runCatching { LeapShell.run("am startservice $args", 12_000) }.getOrDefault("")
-        return out.contains("Starting service") || out.contains("Service started")
+    private fun amStartService(args: String): WriteOutcome {
+        val result = runCatching { LeapShell.runResult("am startservice $args", 12_000, allowBridge = false) }.getOrElse { return WriteOutcome.UNCONFIRMED }
+        return shellReceipt(result) { it.contains("Starting service") || it.contains("Service started") }
     }
 
     /** shell 里拼 `--es` 参数时把值包成单引号（JSON 里有双引号，不能再用双引号包）。 */
@@ -117,10 +135,12 @@ object SpeechCtl {
      */
     fun send(action: String, type: String, state: Int): Sent {
         // ① shell 身份优先（过车机 receiver 的权限校验，有回执可确认）
-        if (amBroadcastInt(action, type, state)) {
+        val shell = amBroadcastInt(action, type, state)
+        if (shell.accepted) {
             Logx.event(LogTags.VEHICLE, "车控广播(shell)", "action" to action, "type" to type, "state" to state)
-            return Sent(true)
+            return shell.sent()
         }
+        if (!shell.canFallback) return shell.sent()
         val ctx = app() ?: return Sent(false, "未初始化")
         return try {
             ctx.sendBroadcast(
@@ -130,10 +150,10 @@ object SpeechCtl {
             )
             LeapIo.noteBroadcast(LeapIo.Path.DIRECT)
             Logx.event(LogTags.VEHICLE, "车控广播(直发)", "action" to action, "type" to type, "state" to state)
-            Sent(true, if (LeapShell.available()) "shell 未回执，已直发" else "直发")
+            WriteOutcome.ACCEPTED.sent()
         } catch (t: Throwable) {
             Logx.w(LogTags.VEHICLE, "车控广播失败", "action" to action, "type" to type, "err" to t.message)
-            Sent(false, notDelivered(t.message ?: "sendBroadcast 失败"))
+            failed(t)
         }
     }
 
@@ -145,10 +165,12 @@ object SpeechCtl {
      */
     fun sendText(action: String, type: String, state: String): Sent {
         // ① 先用 shell 身份重发（这条才过得了车机 receiver 的权限校验）
-        if (amBroadcast("-a $action --es type ${q(type)} --es state ${q(state)}")) {
+        val shell = amBroadcast("-a $action --es type ${q(type)} --es state ${q(state)}")
+        if (shell.accepted) {
             Logx.event(LogTags.VEHICLE, "车控广播(shell)", "action" to action, "type" to type, "state" to state)
-            return Sent(true)
+            return shell.sent()
         }
+        if (!shell.canFallback) return shell.sent()
         val ctx = app() ?: return Sent(false, "未初始化")
         return try {
             ctx.sendBroadcast(
@@ -158,10 +180,10 @@ object SpeechCtl {
             )
             LeapIo.noteBroadcast(LeapIo.Path.DIRECT)
             Logx.event(LogTags.VEHICLE, "车控广播(直发 str)", "action" to action, "type" to type, "state" to state)
-            Sent(true, if (LeapShell.available()) "shell 未回执，已直发" else "直发")
+            WriteOutcome.ACCEPTED.sent()
         } catch (t: Throwable) {
             Logx.w(LogTags.VEHICLE, "车控广播失败", "action" to action, "type" to type, "err" to t.message)
-            Sent(false, notDelivered(t.message ?: "sendBroadcast 失败"))
+            failed(t)
         }
     }
 
@@ -238,14 +260,16 @@ object SpeechCtl {
         }.toString()
         return try {
             // ① shell 身份优先（与作者 sendVoice 完全一致：-a action + -p 包名）
-            if (amBroadcast("-a ${LeapSpec.ACT_HAND} -p ${LeapSpec.PKG_SPEECH} --es value ${q(json)}")) {
+            val shell = amBroadcast("-a ${LeapSpec.ACT_HAND} -p ${LeapSpec.PKG_SPEECH} --es value ${q(json)}")
+            if (shell.accepted) {
                 Logx.event(
                     LogTags.VEHICLE, "车控语义(shell)",
                     "name" to name, "op" to operation, "focus" to focus, "service" to service,
                     "payload" to json,
                 )
-                return Sent(true)
+                return shell.sent()
             }
+            if (!shell.canFallback) return shell.sent()
             // ② 直发兜底：同样要带 action + 包名（旧版 setComponent 只在点名组件时有效）
             ctx.sendBroadcast(
                 Intent(LeapSpec.ACT_HAND)
@@ -261,7 +285,7 @@ object SpeechCtl {
             Sent(true)
         } catch (t: Throwable) {
             Logx.w(LogTags.VEHICLE, "车控语义失败", "name" to name, "err" to t.message)
-            Sent(false, t.message ?: "语义广播失败")
+            failed(t)
         }
     }
 
@@ -307,13 +331,14 @@ object SpeechCtl {
     fun kanziService(type: String, state: String): Sent {
         val ctx = app()
         // ① shell 身份优先（system uid 的 service 会校验调用方）
-        if (amStartService(
+        val shell = amStartService(
                 "-n ${LeapSpec.PKG_KANZI}/${LeapSpec.CLS_KANZI} --es type ${q(type)} --es state ${q(state)}",
             )
-        ) {
+        if (shell.accepted) {
             Logx.event(LogTags.VEHICLE, "车控服务(shell)", "type" to type, "state" to state)
-            return Sent(true)
+            return shell.sent()
         }
+        if (!shell.canFallback) return shell.sent()
         if (ctx == null) return Sent(false, "未初始化")
         return try {
             val started = ctx.startService(
@@ -331,7 +356,7 @@ object SpeechCtl {
             }
         } catch (t: Throwable) {
             Logx.w(LogTags.VEHICLE, "车控服务失败", "type" to type, "err" to t.message)
-            Sent(false, t.message ?: "startService 失败")
+            failed(t)
         }
     }
 }

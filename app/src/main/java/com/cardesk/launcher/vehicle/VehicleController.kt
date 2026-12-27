@@ -79,6 +79,10 @@ object VehicleController {
 
     /** 还没执行的下一次 360 视角请求（单飞）。 */
     private var pending360View: Runnable? = null
+    // Manual scheduling above remains separate. Automatic view requests are disposable.
+    @Volatile private var pendingAutomatic360View: Runnable? = null
+    private val automaticViewFence = com.cardesk.launcher.core.Camera360Policy.AutomaticViewFence()
+    private val gatewayBindingVersion = java.util.concurrent.atomic.AtomicLong()
 
     /** 当前平台画像（屏幕密度/长边/签名/uid/通知权），设置页与兼容逻辑共用。 */
     var platformProfile: com.cardesk.launcher.core.PlatformProfile? = null
@@ -156,6 +160,8 @@ object VehicleController {
         context: Context,
         clock: () -> Long,
     ) {
+        cancelAutomatic360View()
+        gatewayBindingVersion.incrementAndGet()
         gateway = testGateway
         logic = testLogic
         appCtx = context.applicationContext
@@ -176,6 +182,8 @@ object VehicleController {
     /** 单测专用：清掉排队、挂起的主线程任务与汇总状态，避免用例之间串场。 */
     internal fun resetAfterTest() {
         main.removeCallbacksAndMessages(null)
+        cancelAutomatic360View()
+        gatewayBindingVersion.incrementAndGet()
         startupGate.clear()
         startupGatePumpScheduled = false
         flushThread = null
@@ -855,6 +863,7 @@ object VehicleController {
     internal fun camera360WriteVersion(): Long = camera360Writes.get()
 
     fun set360(on: Boolean): Boolean {
+        cancelAutomatic360View()
         if (!initialized) {
             Logx.w(LogTags.CAM360, "360 操作被忽略（车控未初始化）", "on" to on)
             return false
@@ -887,11 +896,16 @@ object VehicleController {
     }
 
     fun select360View(view: Int): Boolean {
+        cancelAutomatic360View()
         if (!initialized) {
             Logx.w(LogTags.CAM360, "360 视角切换被忽略（车控未初始化）", "view" to view)
             return false
         }
-        val ok = gateway.select360View(view)
+        return select360ViewOn(gateway, view)
+    }
+
+    private fun select360ViewOn(source: VehicleGateway, view: Int): Boolean {
+        val ok = source.select360View(view)
         if (!ok) {
             val reason = gateway.lastError() ?: "通道 ${runCatching { gateway.id }.getOrDefault("?")} 未接受视角切换"
             lastWriteError = reason
@@ -926,6 +940,7 @@ object VehicleController {
      * @param view 车端视角编号（0..9，-1 = 不设置）
      */
     fun schedule360View(view: Int, delayMs: Int) {
+        cancelAutomatic360View()
         if (!initialized) {
             Logx.w(LogTags.CAM360, "360 视角调度被忽略（车控未初始化）", "view" to view)
             return
@@ -952,6 +967,70 @@ object VehicleController {
         }
         pending360View = runnable
         main.postDelayed(runnable, delayMs.toLong())
+    }
+
+    internal data class AutomaticOpenReceipt(
+        val gateway: VehicleGateway, val binding: Long, val openVersion: Long,
+    )
+
+    /** Reuses exactly one original open action; ACK is not physical-open confirmation. */
+    internal fun open360ForAutomaticView(source: VehicleGateway): AutomaticOpenReceipt? {
+        if (!initialized || gateway !== source || Looper.myLooper() != main.looper) return null
+        val binding = gatewayBindingVersion.get()
+        val before = camera360WriteVersion()
+        if (!set360(true)) return null
+        val after = camera360WriteVersion()
+        return if (initialized && gateway === source && gatewayBindingVersion.get() == binding &&
+            after == before + 1L) AutomaticOpenReceipt(source, binding, after) else null
+    }
+
+    internal fun cancelAutomatic360View() {
+        automaticViewFence.cancel()
+        pendingAutomatic360View?.let { main.removeCallbacks(it) }
+        pendingAutomatic360View = null
+    }
+
+    /** Automatic only: current gear/evidence and independent positive open readback are
+     * required at execution; no automatic corrective re-dispatch on readback mismatch. */
+    internal fun scheduleAutomatic360View(view: Int, delayMs: Int, receipt: AutomaticOpenReceipt,
+                                          evidenceCurrent: () -> Boolean) {
+        if (!initialized || Looper.myLooper() != main.looper || view < 0 ||
+            pending360View != null || gateway !== receipt.gateway ||
+            gatewayBindingVersion.get() != receipt.binding ||
+            camera360WriteVersion() != receipt.openVersion || !is360On ||
+            !runCatching { evidenceCurrent() }.getOrDefault(false)) return
+        cancelAutomatic360View()
+        val ticket = automaticViewFence.issue(receipt.gateway, receipt.binding, receipt.openVersion, true) ?: return
+        lateinit var request: Runnable
+        request = Runnable {
+            if (pendingAutomatic360View !== request) return@Runnable
+            pendingAutomatic360View = null
+            if (!initialized || !is360On ||
+                !automaticViewFence.current(ticket, gateway, gatewayBindingVersion.get(), camera360WriteVersion()) ||
+                !runCatching { evidenceCurrent() }.getOrDefault(false)) {
+                automaticViewFence.cancel()
+                return@Runnable
+            }
+            // Do not infer actual state from an accepted write or cached is360On.
+            val confirmedOpen = runCatching {
+                receipt.gateway.readValue(HvacIds.FUNC_360, HvacIds.ZONE_GLOBAL) == 1
+            }.getOrDefault(false)
+            val confirmedEvidence = runCatching { evidenceCurrent() }.getOrDefault(false)
+            // Cancellation/consumption is serialized. Once a send has begun it is not
+            // retried, and it always targets the captured gateway.
+            val sent = automaticViewFence.consume(ticket, if (initialized) gateway else null,
+                gatewayBindingVersion.get(), camera360WriteVersion(), confirmedOpen && is360On, confirmedEvidence) {
+                if (initialized && gateway === receipt.gateway && gatewayBindingVersion.get() == receipt.binding &&
+                    camera360WriteVersion() == receipt.openVersion &&
+                    runCatching { evidenceCurrent() }.getOrDefault(false)) {
+                    select360ViewOn(receipt.gateway, view)
+                } else false
+            }
+            if (!sent) Logx.d(LogTags.CAM360, "自动视角未执行或未确认；不补发")
+
+        }
+        pendingAutomatic360View = request
+        main.postDelayed(request, delayMs.toLong().coerceAtLeast(0L))
     }
 
     /**
@@ -1239,6 +1318,8 @@ object VehicleController {
             }
             old.on360State = null
         }
+        cancelAutomatic360View()
+        gatewayBindingVersion.incrementAndGet()
         gateway = gw
         resetSupportedDriveModesCache()
         // 排障场景：通道实现切换（AdaptAPI / AOSP Car / 模拟车）必须留痕——
@@ -1246,7 +1327,11 @@ object VehicleController {
         Logx.i(LogTags.VEHICLE, "切换车控通道实现", "from" to previous, "to" to gw.id, "impl" to gw.displayName)
         gw.on360State = { on ->
             Logx.i(LogTags.CAM360, "360 状态通知", "on" to on, "channel" to gw.id)
-            main.post { is360On = on; on360State?.invoke(on) }
+            main.post {
+                if (gateway === gw && !on) cancelAutomatic360View()
+                is360On = on
+                on360State?.invoke(on)
+            }
         }
         logic = HvacLogic(
             clock = { SystemClock.elapsedRealtime() },

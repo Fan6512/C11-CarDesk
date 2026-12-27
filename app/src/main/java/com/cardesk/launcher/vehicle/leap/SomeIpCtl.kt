@@ -81,6 +81,8 @@ object SomeIpCtl {
     var lastError: String = ""
         private set
 
+    @Volatile private var initDenied = false
+
     /** 失败过一次就不再反复反射（每次都是 ClassNotFound，白费 CPU）。 */
     @Volatile
     private var initTried = false
@@ -124,71 +126,45 @@ object SomeIpCtl {
             )
             pub = pubObj
             available = true
+            initDenied = false
             lastError = ""
             Logx.i(LogTags.VEHICLE, "SOME/IP 直发已就绪", "events" to EVENTS.size)
             true
         } catch (t: Throwable) {
             available = false
-            lastError = t.javaClass.simpleName + ": " + (t.message ?: "")
+            initDenied = t is SecurityException || t.cause is SecurityException
+            lastError = if (initDenied) "通道授权被拒绝" else t.javaClass.simpleName
             Logx.i(LogTags.VEHICLE, "SOME/IP 不可用（自动降级到广播）", "why" to lastError)
             false
         }
     }
 
-    /**
-     * 发一帧事件（**双发**：真实值 + `"#"` 哨兵）。
-     *
-     * ## 2.0.63：反射不可用时，补一路「车友底座」（C11Privilege）
-     *
-     * 这台车上 `VSomeipPubNative` 在普通 App 的 classloader 里根本不存在
-     * （诊断一直是 `ClassNotFoundException`），反射这条路 100% 走不通。
-     * 车友的 `C11Privilege` 底座用 DF hook + `/dev/pubinit` 跑真 vsomeip，
-     * 提供 `GET /api/someip?native=1&app=…&service=…&event=…&value=…`。
-     *
-     * 这里把它接成**补充通道**而不是替代：
-     * - 只对**设值类**事件走底座（温度 / 风量 / 位置 / 模式 / 档位）——
-     *   这类重复发不会翻转状态；
-     * - **异步**发 + 返回 false，让上层继续走广播 / 语义 / 设置键兜底 ——
-     *   底座 native 一次要跑 force-stop + 拷 pubinit，实测可达十几秒，
-     *   不能让车控等它；
-     * - 同一事件 1.2 秒内只补一次（防连点堆线程）。
-     *
-     * @return true = 本地反射两帧都发出去了（不代表车一定执行 —— 车端不回执）
-     */
-    fun publish(eventId: Int, value: String): Boolean {
+    /** Select one existing route. A possible dispatch or permission rejection is terminal. */
+    internal fun publish(eventId: Int, value: String): WriteOutcome {
         if (init()) {
             val p = pub
             val m = notifyMethod
             if (p != null && m != null) {
-                try {
+                return try {
                     val payload = value.toByteArray(Charsets.UTF_8)
                     m.invoke(p, eventId, payload)
                     m.invoke(p, eventId, SENTINEL)
-                    return true
+                    WriteOutcome.ACCEPTED
                 } catch (t: Throwable) {
-                    lastError = t.javaClass.simpleName + ": " + (t.message ?: "")
-                    Logx.w(LogTags.VEHICLE, "SOME/IP 发布失败", "event" to eventId, "err" to lastError)
+                    val denied = t is SecurityException || t.cause is SecurityException
+                    lastError = if (denied) "通道授权被拒绝" else "发布结果未确认"
+                    Logx.w(LogTags.VEHICLE, "SOME/IP 发布未确认", "reason" to lastError)
+                    if (denied) WriteOutcome.DENIED else WriteOutcome.UNCONFIRMED
                 }
             }
+            return WriteOutcome.UNCONFIRMED
         }
-        if (eventId in BRIDGE_SAFE_EVENTS) {
-            // 2.0.66：底座快通道（UDP Notify，毫秒级）先补一枪；
-            // native 慢通道继续异步兜底（绝对设值，重复发不会翻转状态）。
-            bridgeQuick(eventId, value)
-            bridgeAsync(eventId, value)
-        }
-        return false
+        if (initDenied) return WriteOutcome.DENIED
+        return if (eventId in BRIDGE_SAFE_EVENTS) PrivilegeBridge.someIpPublishQuick(eventId, value)
+            else WriteOutcome.NOT_DISPATCHED
     }
 
-    /**
-     * 可以放心交给底座「补一帧」的事件 —— 全部是**绝对设值**语义
-     * （重复发同一个值不会翻转状态）。
-     *
-     * 2.0.66 起把 A/C 制冷（1400）、空调总开关（1402）、最大制冷（1401）也接进来：
-     * 这台车本地反射 `VSomeipPubNative` 恒 ClassNotFound，Dock 的 A/C 键
-     * 之前是唯一一条只认 SOME/IP、又没有任何兜底的通道 —— 表现就是「按了没用」。
-     * 其它开关类（除霜 / 后备箱 / 座椅加热开关…）暂不纳入，避免语义不明确的事件被误发。
-     */
+    // Existing allowlist only: no new operations or values.
     private val BRIDGE_SAFE_EVENTS: Set<Int> = setOf(
         LeapSpec.EV_TEMP_DRIVER, LeapSpec.EV_TEMP_PASSENGER,
         LeapSpec.EV_FAN, LeapSpec.EV_CIRCULATION,
@@ -201,74 +177,21 @@ object SomeIpCtl {
         LeapSpec.EV_TRUNK,
     ) + LeapSpec.EV_WINDOWS.toSet()
 
-    private val bridgeAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
-
-    /** 每个事件只保留最新待发的值（连点时旧值直接丢掉，防止慢通道乱序翻回）。 */
-    private val bridgePending = java.util.concurrent.ConcurrentHashMap<Int, String>()
-
-    /** 底座 native 慢通道单线程串行：保证不会两个请求并发导致到达顺序错乱。 */
-    private val bridgeQueue = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "someip-bridge").apply { isDaemon = true }
-    }
-
-    /**
-     * 底座快通道：同步 HTTP（超时 1.5s），返回 `sent > 0` 即认为帧已发出。
-     *
-     * 失败/超时只记日志，不抛异常，不影响后面的 native 兜底。
-     */
-    private fun bridgeQuick(eventId: Int, value: String): Boolean {
-        if (!PrivilegeBridge.online()) return false
-        val res = PrivilegeBridge.someIpPublishQuick(eventId, value) ?: run {
-            Logx.event(
-                LogTags.VEHICLE, "SOME/IP 底座快发失败",
-                "event" to eventId, "value" to value,
-                "err" to PrivilegeBridge.lastError.take(60),
-            )
-            return false
-        }
-        val sent = res.optInt("sent", 0)
-        Logx.event(
-            LogTags.VEHICLE, "SOME/IP 底座快发",
-            "event" to eventId, "value" to value, "sent" to sent,
-        )
-        return sent > 0
-    }
-
-    private fun bridgeAsync(eventId: Int, value: String) {
-        if (!PrivilegeBridge.online()) return
-        val now = android.os.SystemClock.elapsedRealtime()
-        val last = bridgeAt[eventId] ?: 0L
-        if (now - last < 1_200L) return
-        bridgeAt[eventId] = now
-        bridgePending[eventId] = value
-        bridgeQueue.execute {
-            // 排队期间用户又按了别的值：只发最新的那个。
-            val v = bridgePending.remove(eventId) ?: return@execute
-            val res = PrivilegeBridge.someIpPublish(eventId, v)
-            Logx.event(
-                LogTags.VEHICLE, "SOME/IP 底座补发",
-                "event" to eventId, "value" to v,
-                "ok" to (res != null),
-                "err" to PrivilegeBridge.lastError.take(60),
-            )
-        }
-    }
-
     /** 座椅加热开/关（主驾；副驾用 [seatHeat] 的 driver 参数）。 */
-    fun seatHeat(on: Boolean, driver: Boolean = true): Boolean = publish(
+    internal fun seatHeat(on: Boolean, driver: Boolean = true): WriteOutcome = publish(
         if (driver) LeapSpec.EV_SEAT_HEAT_DRIVER else LeapSpec.EV_SEAT_HEAT_PASSENGER,
         if (on) "1" else "0",
     )
 
     /** 座椅通风开/关。 */
-    fun seatVent(on: Boolean, driver: Boolean = true): Boolean = publish(
+    internal fun seatVent(on: Boolean, driver: Boolean = true): WriteOutcome = publish(
         if (driver) LeapSpec.EV_SEAT_VENT_DRIVER else LeapSpec.EV_SEAT_VENT_PASSENGER,
         if (on) "1" else "0",
     )
 
     /** 能量回收：0 低 / 1 中 / 2 高（映射成事件的 1/2/3）。 */
-    fun energyRecovery(level: Int): Boolean {
-        if (level !in 0..2) return false
+    internal fun energyRecovery(level: Int): WriteOutcome {
+        if (level !in 0..2) return WriteOutcome.NOT_DISPATCHED
         return publish(EV_ENERGY_RECOVERY, (level + 1).toString())
     }
 
@@ -279,13 +202,13 @@ object SomeIpCtl {
     // 车窗/天窗/遮阳帘是 **0..10**（不是百分比），后备箱 **2 = 开、1 = 关**。
 
     /** 空调总开关（`1402`，2 开 / 1 关）。 */
-    fun acPower(on: Boolean): Boolean = publish(LeapSpec.EV_AC_POWER, if (on) "2" else "1")
+    internal fun acPower(on: Boolean): WriteOutcome = publish(LeapSpec.EV_AC_POWER, if (on) "2" else "1")
 
     /** AC 制冷 / 压缩机（`1400`，2 开 / 1 关）。 */
-    fun acCompressor(on: Boolean): Boolean = publish(LeapSpec.EV_AC, if (on) "2" else "1")
+    internal fun acCompressor(on: Boolean): WriteOutcome = publish(LeapSpec.EV_AC, if (on) "2" else "1")
 
     /** 最大制冷（`1401`，只发 2 表示进入；退出走广播）。 */
-    fun acMax(): Boolean = publish(LeapSpec.EV_AC_MAX, "2")
+    internal fun acMax(): WriteOutcome = publish(LeapSpec.EV_AC_MAX, "2")
 
     /**
      * 空调自动模式（`1404 MMI_HVACMODE`，`1` 自动）。
@@ -294,17 +217,17 @@ object SomeIpCtl {
      * 可能被车机当成非法值，所以**只在开启时发 1404**，关闭走调用方的
      * `strCarAirStatus=1`（制冷）与语义兜底。
      */
-    fun autoMode(on: Boolean): Boolean =
-        if (on) publish(LeapSpec.EV_AC_AUTO, "1") else false
+    internal fun autoMode(on: Boolean): WriteOutcome =
+        if (on) publish(LeapSpec.EV_AC_AUTO, "1") else WriteOutcome.NOT_DISPATCHED
 
     /** 风量 1..7。 */
-    fun fan(level: Int): Boolean {
-        if (level !in 1..7) return false
+    internal fun fan(level: Int): WriteOutcome {
+        if (level !in 1..7) return WriteOutcome.NOT_DISPATCHED
         return publish(LeapSpec.EV_FAN, level.toString())
     }
 
     /** 温度（℃，车机编码是 ℃×2，16..32）。 */
-    fun temp(passenger: Boolean, celsius: Int): Boolean {
+    internal fun temp(passenger: Boolean, celsius: Int): WriteOutcome {
         val c = celsius.coerceIn(16, 32) * 2
         return publish(
             if (passenger) LeapSpec.EV_TEMP_PASSENGER else LeapSpec.EV_TEMP_DRIVER,
@@ -313,54 +236,54 @@ object SomeIpCtl {
     }
 
     /** 内外循环（1 内 / 2 外）。 */
-    fun circulation(inner: Boolean): Boolean =
+    internal fun circulation(inner: Boolean): WriteOutcome =
         publish(LeapSpec.EV_CIRCULATION, if (inner) "1" else "2")
 
     /** 前 / 后除霜（2 开 / 1 关）。 */
-    fun defrost(front: Boolean, on: Boolean): Boolean = publish(
+    internal fun defrost(front: Boolean, on: Boolean): WriteOutcome = publish(
         if (front) LeapSpec.EV_DEFROST_FRONT else LeapSpec.EV_DEFROST_REAR,
         if (on) "2" else "1",
     )
 
     /** 方向盘加热（1 开 / 0 关）。 */
-    fun steerHeat(on: Boolean): Boolean = publish(LeapSpec.EV_STEER_HEAT, if (on) "1" else "0")
+    internal fun steerHeat(on: Boolean): WriteOutcome = publish(LeapSpec.EV_STEER_HEAT, if (on) "1" else "0")
 
     /** 主驾按摩：模式 1..6 / 强度 1..3 / 开关。 */
-    fun massageMode(mode: Int): Boolean =
-        if (mode !in 1..6) false else publish(LeapSpec.EV_MASSAGE_MODE, mode.toString())
+    internal fun massageMode(mode: Int): WriteOutcome =
+        if (mode !in 1..6) WriteOutcome.NOT_DISPATCHED else publish(LeapSpec.EV_MASSAGE_MODE, mode.toString())
 
-    fun massageLevel(level: Int): Boolean =
-        if (level !in 1..3) false else publish(LeapSpec.EV_MASSAGE_LEVEL, level.toString())
+    internal fun massageLevel(level: Int): WriteOutcome =
+        if (level !in 1..3) WriteOutcome.NOT_DISPATCHED else publish(LeapSpec.EV_MASSAGE_LEVEL, level.toString())
 
-    fun massage(on: Boolean): Boolean =
+    internal fun massage(on: Boolean): WriteOutcome =
         publish(LeapSpec.EV_MASSAGE_ENABLE, if (on) "1" else "0")
 
     /** 单扇车窗位置（0..10，10 = 全开）。index：0 左前 / 1 右前 / 2 左后 / 3 右后。 */
-    fun window(index: Int, pos: Int): Boolean {
-        val ev = LeapSpec.EV_WINDOWS.getOrNull(index) ?: return false
+    internal fun window(index: Int, pos: Int): WriteOutcome {
+        val ev = LeapSpec.EV_WINDOWS.getOrNull(index) ?: return WriteOutcome.NOT_DISPATCHED
         return publish(ev, pos.coerceIn(0, LeapSpec.POSITION_MAX).toString())
     }
 
     /** 四窗同控（0..10）。 */
-    fun windowAll(pos: Int): Boolean =
+    internal fun windowAll(pos: Int): WriteOutcome =
         publish(LeapSpec.EV_WINDOW_ALL, pos.coerceIn(0, LeapSpec.POSITION_MAX).toString())
 
     /** 天窗 / 遮阳帘位置（0..10）。 */
-    fun sunroof(pos: Int): Boolean =
+    internal fun sunroof(pos: Int): WriteOutcome =
         publish(LeapSpec.EV_SUNROOF, pos.coerceIn(0, LeapSpec.POSITION_MAX).toString())
 
-    fun rollo(pos: Int): Boolean =
+    internal fun rollo(pos: Int): WriteOutcome =
         publish(LeapSpec.EV_ROLLO, pos.coerceIn(0, LeapSpec.POSITION_MAX).toString())
 
     /** 后备箱（2 开 / 1 关）。 */
-    fun trunk(open: Boolean): Boolean = publish(LeapSpec.EV_TRUNK, if (open) "2" else "1")
+    internal fun trunk(open: Boolean): WriteOutcome = publish(LeapSpec.EV_TRUNK, if (open) "2" else "1")
 
     /** 驾驶模式（0 舒适 / 1 运动 / 2 自定义 / 3 极致 / 4 经济）。 */
-    fun driveMode(mode: Int): Boolean =
-        if (mode !in 0..4) false else publish(LeapSpec.EV_DRIVE_MODE, mode.toString())
+    internal fun driveMode(mode: Int): WriteOutcome =
+        if (mode !in 0..4) WriteOutcome.NOT_DISPATCHED else publish(LeapSpec.EV_DRIVE_MODE, mode.toString())
 
     /** 音量（0..30）。 */
-    fun volume(level: Int): Boolean =
+    internal fun volume(level: Int): WriteOutcome =
         publish(LeapSpec.EV_VOLUME, level.coerceIn(0, LeapSpec.VOLUME_MAX).toString())
 
     /** 百分比 → 车窗位置档（0..10）。 */

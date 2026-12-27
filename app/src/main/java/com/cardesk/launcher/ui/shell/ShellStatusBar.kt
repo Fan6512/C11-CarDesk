@@ -251,7 +251,7 @@ class ShellStatusBar(context: Context) : View(context) {
         }
 
     /** 挡位（`P/R/N/D`）；左段 `PRND` 里高亮的那一个。 */
-    var gear: String = "P"
+    var gear: String = "--"
         set(v) {
             val up = v.trim().uppercase(Locale.CHINA)
             if (field == up) return
