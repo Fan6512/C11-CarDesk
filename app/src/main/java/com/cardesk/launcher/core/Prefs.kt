@@ -564,19 +564,10 @@ class Prefs(context: Context) {
         get() = stringValue("pip2_app", "")
         set(value) = setStringValue("pip2_app", value)
 
-    /**
-     * 导航页地图卡的显示方式：**恒为悬浮**（`float`）。
-     *
-     * 第335轮按用户要求删除内嵌地图这条路径 —— 现在只用悬浮：地图应用把自己的悬浮窗
-     * 按卡片矩形贴上来，Z 序在桌面之上。旧的 `embed` / `pip` 值（含历史残留）一律读成
-     * `float`，保证老车友升级后自动走悬浮，不用手动清数据。
-     *
-     * 内嵌相关的底层类（`ui/embed/ActivityEmbed`、`HostTaskMigration`）保留，因为画中画
-     * 与「悬浮应用」浮窗仍依赖它们；只是地图卡不再提供内嵌这个选项。
-     */
+    /** User choice only. A new key keeps legacy installations on float until the owner explicitly opts in. */
     var navMapMode: String
-        get() = "float"
-        set(value) = setStringValue("nav_map_mode", "float")
+        get() = MapModeChoice.normalized(stringValue("nav_map_mode_v2", "float"))
+        set(value) = setStringValue("nav_map_mode_v2", MapModeChoice.normalized(value))
 
     /**
      * 地图卡**锁定**哪个应用：`amap`（高德，默认）/ `carlife`（百度 CarLife）。
@@ -1121,9 +1112,9 @@ class Prefs(context: Context) {
         set(v) = setFlag("desk_instrument_mask", v)
 
     /**
-     * 只对指定应用显示遮罩（`desk_instrument_mask_apps`，逗号分隔包名，默认空 = 只要有应用投仪表就显示）。
+     * 只对指定应用显示遮罩（`desk_instrument_mask_apps`，逗号分隔包名，默认空 = 不显示）。
      * 车友那边的 `enabled_for_instrument_apps` 是开关，这里做成包名集合更灵活：
-     * 填了就只在**这些应用之一处于前台**时才贴遮罩。
+     * 须在本次明确选定的副屏遮罩区域内观测到对应应用。
      */
     var instrumentMaskApps: String
         get() = stringValue("desk_instrument_mask_apps", "")

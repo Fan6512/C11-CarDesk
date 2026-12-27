@@ -336,4 +336,31 @@ class Camera360PolicyTest {
         assertEquals(Camera360Policy.decide(state), Camera360Policy.evaluate(state))
         assertNotNull(Camera360Policy.evaluate(state))
     }
+    @Test
+    fun automaticViewTicketNeedsLiveReadbackAndCannotReplay() {
+        val fence = Camera360Policy.AutomaticViewFence()
+        val gateway = Any()
+        val replacement = Any()
+        assertNull(fence.issue(gateway, 1, 3, false))
+        val noReadback = fence.issue(gateway, 1, 4, true)!!
+        assertFalse(fence.consume(noReadback, gateway, 1, 4, false, true))
+        assertFalse(fence.consume(noReadback, gateway, 1, 4, true, true))
+        val unknown = fence.issue(gateway, 1, 5, true)!!
+        assertFalse(fence.consume(unknown, gateway, 1, 5, true, false))
+        assertFalse(fence.consume(unknown, gateway, 1, 5, true, true))
+        val switched = fence.issue(gateway, 1, 6, true)!!
+        assertFalse(fence.current(switched, replacement, 1, 6))
+        assertFalse(fence.current(switched, gateway, 2, 6))
+        assertFalse(fence.current(switched, gateway, 1, 7))
+        fence.cancel()
+        assertFalse(fence.consume(switched, gateway, 1, 6, true, true))
+        val valid = fence.issue(gateway, 2, 8, true)!!
+        assertTrue(fence.consume(valid, gateway, 2, 8, true, true))
+        assertFalse(fence.consume(valid, gateway, 2, 8, true, true))
+        val stale = fence.issue(gateway, 2, 8, true)!!
+        val latest = fence.issue(gateway, 2, 9, true)!!
+        assertFalse(fence.consume(stale, gateway, 2, 8, true, true))
+        assertTrue(fence.consume(latest, gateway, 2, 9, true, true))
+    }
+
 }

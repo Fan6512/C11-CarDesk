@@ -63,7 +63,6 @@ object WallpaperRenderer {
     private val cache = object : LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
             if (size <= MAX_CACHE) return false
-            eldest?.value?.recycle()
             cacheBytes -= eldest?.value?.byteCount?.toLong() ?: 0L
             return true
         }
@@ -98,7 +97,7 @@ object WallpaperRenderer {
                 val eldest = it.next()
                 it.remove()
                 cacheBytes -= eldest.value.byteCount.toLong()
-                if (!eldest.value.isRecycled) eldest.value.recycle()
+                // Hardware display lists may still reference the bitmap.
             }
             created
         } else {
@@ -110,7 +109,7 @@ object WallpaperRenderer {
 
     /** 丢掉缓存（内存吃紧时可以调）。 */
     fun clearCache() {
-        cache.values.forEach { if (!it.isRecycled) it.recycle() }
+        // Drop references only; a hardware canvas may still hold the last image.
         cache.clear()
         cacheBytes = 0L
     }

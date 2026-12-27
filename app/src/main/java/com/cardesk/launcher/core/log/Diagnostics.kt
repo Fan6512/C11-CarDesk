@@ -566,7 +566,7 @@ object Diagnostics {
                 if (com.cardesk.launcher.vehicle.leap.PrivilegeBridge.online()) {
                     val st = com.cardesk.launcher.vehicle.leap.PrivilegeBridge.stateSettings()
                     if (st != null) {
-                        sb.append("底座车辆信号: ").append(st.toString().take(400)).append('\n')
+                        sb.append("底座车辆信号：只读响应已确认（不记录原始内容）").append('\n')
                     }
                 }
             }.onFailure {

@@ -89,14 +89,14 @@ object VehicleSignalHub {
         val now = System.currentTimeMillis()
         val gateway = runCatching { VehicleController.gateway }.getOrNull()
         val leapState: LeapState? = if (gateway is LeapmotorGateway) {
-            gateway.state
+            if (gateway.isConnected()) gateway.state else gateway.state.invalidateMotion(now)
         } else {
             // 网关不是零跑通道时，自己增量读日志文件兜底（不与网关抢同一偏移）
             val text = runCatching { LogFileChannel.readRecent(false) }.getOrNull().orEmpty()
             val hasNew = text.isNotEmpty()
             if (hasNew) {
                 val lines = text.lineSequence().toList()
-                val (next, _) = LeapSignals.merge(fallbackState, lines, now)
+                val (next, _) = LeapSignals.merge(fallbackState, lines, now, pairRawTpms = false)
                 fallbackState = next
             }
             fallbackState.takeIf { it.updatedAt > 0L }
@@ -104,6 +104,14 @@ object VehicleSignalHub {
         lastLeapState = leapState
 
         if (leapState != null) {
+            if (leapState.gearObservedAt > 0L && leapState.observations[SignalKey.GEAR] == null)
+                engine.vetoLocalMotion(SignalKey.GEAR, leapState.gearObservedAt)
+            if (leapState.speedVetoAt > 0L)
+                engine.vetoLocalMotion(SignalKey.SPEED_KMH, leapState.speedVetoAt)
+            if (leapState.motionGapAt > 0L) {
+                engine.vetoLocalMotion(SignalKey.GEAR, leapState.motionGapAt)
+                engine.vetoLocalMotion(SignalKey.SPEED_KMH, leapState.motionGapAt)
+            }
             for ((key, observation) in leapState.observations) {
                 engine.offer(key, observation.value, observation.source, observation.timestampMs)
             }
@@ -247,6 +255,12 @@ object VehicleSignalHub {
         append("底座 live: ").append(lastLiveSummary).append('\n')
         if (lastLiveKeys.isNotEmpty()) append("底座 live keys: ").append(lastLiveKeys.take(24).joinToString(",")).append('\n')
         append("strCar1609=").append(lastSettingsRawPowerMode).append(" strCar1621=").append(lastSettingsRawForceCharge).append('\n')
+        lastLeapState?.let { state ->
+            if (state.gearObservedAt > 0) append("839 raw gear=").append(state.rawGear ?: "--")
+                .append(" age=").append(nowMs - state.gearObservedAt).append("ms (非驻车证明)").append('\n')
+            if (state.rawTpms.latestAt > 0) append("839 TPMS 原轮位候选：")
+                .append(state.rawTpms.describe(nowMs)).append('\n')
+        }
         append(engine.describe(nowMs))
     }
 

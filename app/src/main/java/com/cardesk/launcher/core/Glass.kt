@@ -273,6 +273,7 @@ object Glass {
         // 上一张静态壁纸的模糊图会晚到并被发布出去（盖在视频上 ⇒ 卡片后面
         // 透出一块静态糊图），得等下一次刷新才会消失。
         blurGen.incrementAndGet()
+        discardBlur(pendingBlur.clear())
     }
 
     /**
@@ -406,45 +407,63 @@ object Glass {
     fun blurAsync(context: Context?, src: Bitmap, radius: Int, onDone: (Bitmap) -> Unit): Boolean {
         val gen = blurGen.incrementAndGet()
         val handler = ensureBlurHandler() ?: return false
-        val posted = handler.post worker@{
-            // 排队期间又有新请求 / 被 clear 了 ⇒ 这张已经过时，别白算。
-            if (blurGen.get() != gen) {
-                blurDropCount++
-                src.recycle()
-                return@worker
-            }
-            val t0 = SystemClock.uptimeMillis()
-            val out = blurNow(context, src, radius)
-            val ms = SystemClock.uptimeMillis() - t0
-            if (out !== src) src.recycle()
-            ui().post {
+        val task = object : Runnable {
+            override fun run() {
+                if (!pendingBlur.claim(this)) return
                 if (blurGen.get() != gen) {
                     blurDropCount++
-                    out.recycle()
-                    return@post
+                    src.recycle()
+                    return
                 }
-                blurCount++
-                publish(out)
-                Logx.i(
-                    LogTags.SCENE, "玻璃模糊完成",
-                    "ms" to ms,
-                    "via" to if (rsAvailable && !rsFallback) "rs" else "box",
-                    "size" to "${out.width}x${out.height}",
-                    "radius" to radius,
-                    "blurCount" to blurCount,
-                    "drop" to blurDropCount,
-                )
-                onDone(out)
+                val t0 = SystemClock.uptimeMillis()
+                val out = try { blurNow(context, src, radius) } catch (failure: Throwable) {
+                    src.recycle()
+                    Logx.w(LogTags.SCENE, "glass blur failed", failure)
+                    return
+                }
+                val ms = SystemClock.uptimeMillis() - t0
+                if (out !== src) src.recycle()
+                if (!ui().post {
+                    if (blurGen.get() != gen) {
+                        blurDropCount++
+                        out.recycle()
+                        return@post
+                    }
+                    blurCount++
+                    publish(out)
+                    Logx.i(
+                        LogTags.SCENE, "玻璃模糊完成",
+                        "ms" to ms,
+                        "via" to if (rsAvailable && !rsFallback) "rs" else "box",
+                        "size" to "${out.width}x${out.height}",
+                        "radius" to radius,
+                        "blurCount" to blurCount,
+                        "drop" to blurDropCount,
+                    )
+                    onDone(out)
+                }) out.recycle()
             }
         }
-        if (!posted) {
-            src.recycle()
-            return false
+        val job = BlurJob(task, src)
+        discardBlur(pendingBlur.replace(job))
+        if (!handler.post(task)) {
+            // Return false only while we still own this input; the caller's synchronous
+            // fallback then uses it, so never recycle it here.
+            return !pendingBlur.claim(task)
         }
         return true
     }
 
-    /** 后台线程里跑：先 RS，失败/不可用回退盒式。永远返回一张可用的图。 */
+    private data class BlurJob(val task: Runnable, val bitmap: Bitmap)
+    private val pendingBlur = LatestQueued<BlurJob, Runnable> { it.task }
+
+    private fun discardBlur(job: BlurJob?) {
+        if (job == null) return
+        blurHandler?.removeCallbacks(job.task)
+        job.bitmap.recycle()
+        blurDropCount++
+    }
+
     private fun blurNow(context: Context?, src: Bitmap, radius: Int): Bitmap =
         rsBlurInternal(context, src, radius) ?: boxBlur(src, radius)
 

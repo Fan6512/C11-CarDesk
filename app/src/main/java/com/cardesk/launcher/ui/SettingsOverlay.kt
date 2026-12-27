@@ -470,6 +470,7 @@ class SettingsOverlay(
                 NavItem("leapaccount", "零跑账号"),
                 NavItem("hotspot", "自动热点"),
                 NavItem("adb", "ADB 调试"),
+                NavItem("localcapability", "本机能力与诊断"),
             ),
         ),
         NavGroup(
@@ -1004,6 +1005,7 @@ class SettingsOverlay(
             "instrumentmask" -> pageInstrumentMask()
             "hotspot" -> pageHotspot()
             "adb" -> pageAdb()
+            "localcapability" -> pageLocalCapabilities()
             "desktoplyric" -> pageLyric()
             "clusterlyric" -> pageLyric()
             "carinfo" -> pageCarInfo()
@@ -2147,6 +2149,9 @@ class SettingsOverlay(
         unit: String = "",
         step: Int = 1,
         format: ((Int) -> String)? = null,
+        parent: LinearLayout = hostCol,
+        notifyApply: Boolean = true,
+        onSettled: (() -> Unit)? = null,
         onChange: (Int) -> Unit,
     ) {
         // 用**水平 LinearLayout + 权重**而不是 FrameLayout 叠放。
@@ -2216,7 +2221,7 @@ class SettingsOverlay(
                     }
                     if (fromUser) {
                         onChange(v)
-                        onApply?.invoke()
+                        if (notifyApply) onApply?.invoke()
                     }
                 }
 
@@ -2243,7 +2248,7 @@ class SettingsOverlay(
                     holder.requestDisallowInterceptTouchEvent(true)
                 }
 
-                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) { onSettled?.invoke() }
             })
         }
         holder.addView(bar, LinearLayout.LayoutParams(0, 40, 1f).also {
@@ -2252,9 +2257,9 @@ class SettingsOverlay(
             it.marginEnd = 16
         })
         holder.addView(readout, LinearLayout.LayoutParams(SLIDER_READOUT_W, -1))
-        hostCol.addView(holder, LinearLayout.LayoutParams(-1, 96))
+        parent.addView(holder, LinearLayout.LayoutParams(-1, 96))
         // 分割线统一走 [hairline]（1px `Skin.GLASS_STROKE`）。
-        hairline()
+        hairline(parent)
     }
 
     private fun bodyField(view: android.view.View, height: Int = 60) {
@@ -4642,26 +4647,20 @@ class SettingsOverlay(
         return if (c == 0) "跟随主题" else String.format("#%06X", c and 0xFFFFFF)
     }
 
-    /**
-     * 地图卡（原名「双画中画」）。
-     *
-     * 第335轮按用户要求删除内嵌地图这条路径 —— 现在只用悬浮：地图应用把自己的悬浮窗
-     * 按卡片矩形贴上来，Z 序在桌面之上。设置页不再有「显示方式」下拉、也不锁应用，
-     * 只留「地图应用」选择器：高德 / 百度 / 其他已装地图都能选。
-     */
+    /** Only selects the center-screen route; neither option owns the instrument navigation session. */
     private fun pageDualPip() {
         section("地图卡")
-        // 第337轮：显示方式补一行只读状态（内嵌已删，固定悬浮）—— 以前这行下拉被删后
-        // 整页只剩说明文字，用户以为「地图卡显示」坏了。
-        kvRow("显示方式", "悬浮地图", true)
-        note("需要跨屏搬移地图时，请先在设置中手动连接 ADB。")
-        note("地图应用把自己的悬浮窗按卡片矩形贴上来，浮在桌面之上；不需要 ADB。点卡片空白处会拉起地图应用并立刻回桌面。")
+        chipRow("中控地图", listOf("悬浮", "内嵌"), if (prefs.navMapMode == "embed") "内嵌" else "悬浮") { choice ->
+            prefs.navMapMode = if (choice == "内嵌") "embed" else "float"
+            onApply?.invoke()
+        }
+        note("默认悬浮。内嵌须系统和地图双方允许；无法确认时点地图卡，可选择悬浮或正常打开。此选择不切换仪表。")
         note("地图应用不限于高德：百度地图、车机版、悬浮版……已装的地图都能在下面选。")
         note("认 showmap 悬浮协议、能贴到卡片上的：高德系、百度车机导航悬浮版（20.13.2，com.baidu.naviauto）、百度 CarLife 车机版（设置里打开「悬浮(配合桌面使用)」并给「显示悬浮窗」权限）；普通手机百度地图没有这套桥。")
         // 这一行只是「地图应用」本身，点开是已装应用列表，高德 / 百度 / 其他地图都能选。
         pickerRow("地图应用", pipPickerValue(prefs.pipApp)) {
             // 排障场景：地图应用选不了 / 选错 —— 记下打开了选择器
-            Logx.event(LogTags.SETTING, "打开地图应用选择器", "current" to prefs.pipApp, "mode" to "float")
+            Logx.event(LogTags.SETTING, "打开地图应用选择器", "current" to prefs.pipApp, "mode" to prefs.navMapMode)
             (onShowMapAppPicker ?: { onShowPipPicker?.invoke(false) })()
         }
     }
@@ -4688,10 +4687,10 @@ class SettingsOverlay(
             onApply?.invoke()
         }
 
-        note("只在下面这些应用处于前台时显示遮罩；一个都不选 = 只要有应用投到仪表就显示。")
+        note("仅在明确选定的仪表屏上确认指定应用时显示遮罩；空列表或窗口不明确时不显示。")
         val apps = prefs.instrumentMaskApps.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         val appsValue = if (apps.isEmpty()) {
-            "全部应用"
+            "未选择（不遮罩）"
         } else {
             apps.joinToString("、") { pkg -> appLabelShort(pkg) }
         }
@@ -4724,27 +4723,18 @@ class SettingsOverlay(
             }
         }
 
-        // 目标屏：默认跟随歌词投射那块屏（-1）；要单独指定就在这里选。
-        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
-        val displays = dm?.getDisplays()?.filter { it.displayId > 0 } .orEmpty()
-        val displayOptions = listOf("跟随歌词投射") + displays.map { "${it.name} (ID ${it.displayId})" }
-        val currentIdx = if (prefs.instrumentMaskDisplayId < 0) {
-            0
-        } else {
-            displays.indexOfFirst { it.displayId == prefs.instrumentMaskDisplayId }.let { if (it >= 0) it + 1 else 0 }
+        // Do not interpret a stale persisted numeric ID as a new user selection.
+        val selector = com.cardesk.launcher.cluster.InstrumentMaskSelection
+        val displays = selector.options(context)
+        val active = selector.current(context, prefs.instrumentMaskDisplayId)
+        val labels = listOf("未选择（不遮罩）") + displays.map { "${it.name} (ID ${it.displayId})" }
+        dropdownRow(label = "本次连接的仪表屏", options = labels,
+            selectedIndex = displays.indexOfFirst { it === active } + 1) { idx ->
+            val picked = displays.getOrNull(idx - 1)
+            selector.pick(context, picked); prefs.instrumentMaskDisplayId = picked?.displayId ?: -1
+            onApply?.invoke(); select(selectedKey)
         }
-        dropdownRow(
-            label = "目标屏",
-            options = displayOptions,
-            selectedIndex = currentIdx,
-        ) { idx ->
-            val picked = if (idx == 0) -1 else displays.getOrNull(idx - 1)?.displayId ?: -1
-            val from = prefs.instrumentMaskDisplayId
-            prefs.instrumentMaskDisplayId = picked
-            logSetting("desk_instrument_mask_display", "仪表遮罩目标屏", from, picked)
-            onApply?.invoke()
-            select(selectedKey)
-        }
+        note("屏幕断开或桌面重启后需重新选择，不会将旧屏号套到其他屏幕。")
 
         // 悬浮窗权限入口（跟「弹窗与浮层」页那一项同一套动作）。
         if (!runCatching {
@@ -6586,9 +6576,16 @@ class SettingsOverlay(
             vc.lastWriteOk,
         )
         vc.lastWriteError?.let { kvRow("失败原因", it, false) }
-        section("系统能力")
-        val caps = com.cardesk.launcher.core.SystemOps.capabilityReport(context)
-        for ((cap, ok) in caps) {
+        section("系统能力 · 只读授权自查")
+        note("系统授权、平台身份与实际操作结果是不同证据，授权已确认不代表操作已生效。")
+        val caps = com.cardesk.launcher.core.SystemOps.capabilityEvidenceReport(context)
+        for ((cap, evidence) in caps) {
+            val ok = evidence.authorized
+            val badge = when (evidence.authorization) {
+                com.cardesk.launcher.core.perm.AuthorizationState.CONFIRMED -> "已确认"
+                com.cardesk.launcher.core.perm.AuthorizationState.DENIED -> "未授予"
+                com.cardesk.launcher.core.perm.AuthorizationState.UNCONFIRMED -> "待确认"
+            }
             // 画板 s23：能力状态右侧是**胶囊**（绿「可用」/ 灰「不可用」），不是一行彩色文字。
             val capRow = FrameLayout(context)
             capRow.addView(
@@ -6596,7 +6593,7 @@ class SettingsOverlay(
                 FrameLayout.LayoutParams(-2, -1, Gravity.START or Gravity.CENTER_VERTICAL),
             )
             capRow.addView(
-                pillTag(if (ok) "可用" else "不可用", if (ok) pal.ok else pal.textDim),
+                pillTag(badge, if (ok) pal.ok else pal.textDim),
                 FrameLayout.LayoutParams(-2, PILL_TAG_H, Gravity.END or Gravity.CENTER_VERTICAL),
             )
             hostCol.addView(capRow, LinearLayout.LayoutParams(-1, S23_CAP_ROW_H))
@@ -6606,7 +6603,7 @@ class SettingsOverlay(
         Logx.i(
             LogTags.SYS,
             "系统能力报告",
-            "caps" to caps.joinToString(",") { "${it.first.label}=${if (it.second) "可用" else "不可用"}" },
+            "caps" to caps.joinToString(",") { "${it.first.label}=${it.second.authorization.name}" },
         )
         actionButton("重新探测平台与通道", primary = true, full = true) {
             com.cardesk.launcher.vehicle.VehicleController.reconnect(context, prefs)
@@ -6954,11 +6951,29 @@ class SettingsOverlay(
         }
     }
 
-    /** 普通桌面不加载、启动、安装或代授权第三方补盲代码。 */
+    /** Global read-only local capability page, separate from OEM and log diagnostic tools. */
+    private fun pageLocalCapabilities() {
+        val page = LocalCapabilityPage(context,pal,hostCol,::sc,
+            { value,size,color,bold -> stext(value,size,color,bold) },
+            { value,primary -> makeButton(value,primary,danger=false,full=false) })
+        pageTeardown = page::dispose
+        page.attach()
+    }
+
+    /** Single-APK preview settings; lifecycle belongs to the existing settings overlay. */
     private fun pageBlind() {
-        section("乐盯补盲助手")
-        kvRow("融合状态", "暂未启用", ok = false)
-        noteRaw("乐盯单 APK 融合仍在独立实验中。当前桌面不会安装单独 APK 或代授权限，原厂环影不受此页影响。")
+        val page = BlindSettingsPage(
+            context, prefs, pal, this, hostCol, ::sc,
+            { value, size, color, bold -> stext(value, size, color, bold) },
+            { value, primary -> makeButton(value, primary, danger = false, full = false) },
+            { parent, label, value, min, max, unit, step, settled, changed ->
+                sliderRow(label, value, min, max, unit, step, parent = parent, notifyApply = false, onSettled = settled, onChange = changed)
+            },
+            bottomReserve.toInt(),
+            { com.cardesk.launcher.MainActivity.openPermissionCenter() },
+        )
+        pageTeardown = page::dispose
+        page.render()
     }
 
     /**
@@ -7928,7 +7943,7 @@ class SettingsOverlay(
  * 按下时也有反馈（[MotionSpec.PRESS_SCALE_ICON]），
  * 否则「点开关」和「点普通文字」手感一样。
  */
-private class BoardSwitch(context: Context) : View(context) {
+internal class BoardSwitch(context: Context) : View(context) {
 
     /** 开启时的强调色。 */
     var tint: Int = Skin.ACCENT

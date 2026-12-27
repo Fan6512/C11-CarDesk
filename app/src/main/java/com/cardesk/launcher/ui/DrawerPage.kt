@@ -478,27 +478,7 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
         val mono: Bitmap?,
     )
 
-    @Volatile
-    private var preloadedApps: List<LoadedApp>? = null
-
-    @Volatile
-    private var preloading = false
-
-    /** 后台线程预扫描应用并预解码单色图标，避免首次打开抽屉时在主线程阻塞。 */
-    fun preloadAsync() {
-        if (preloading || preloadedApps != null) return
-        preloading = true
-        Thread({
-            try {
-                preloadedApps = queryLoadedApps()
-            } catch (t: Throwable) {
-                Logx.w(LogTags.DRAWER, "抽屉应用后台预加载失败", t)
-            } finally {
-                preloading = false
-            }
-        }, "cardesk-drawer-preload").apply { isDaemon = true }.start()
-    }
-
+    /** App metadata/icons are loaded only when the drawer is opened or refreshed. */
     private fun queryLoadedApps(): List<LoadedApp> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -548,8 +528,7 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
         grid.removeAllViews()
         // 排障场景：「抽屉里一个应用都没有」——加载耗时与数量要能查。
         val startMs = System.currentTimeMillis()
-        val cached = preloadedApps?.also { preloadedApps = null }
-        val loaded = cached ?: queryLoadedApps()
+        val loaded = queryLoadedApps()
         currentPackages = loaded.map { it.info.activityInfo.packageName }
         hint.visibility = if (loaded.isEmpty()) View.VISIBLE else View.GONE
         // 排障场景：「抽屉打开很慢 / 应用数量不对」——数量 + 耗时落盘。
@@ -559,7 +538,7 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
             "count" to loaded.size,
             "costMs" to (System.currentTimeMillis() - startMs),
             "ordered" to prefs.appOrder.size,
-            "preloaded" to (cached != null),
+            "preloaded" to false,
         )
         for ((index, app) in loaded.withIndex()) {
             val info = app.info
@@ -821,6 +800,13 @@ class DrawerPage(context: Context, private val pal: Palette) : FrameLayout(conte
         dismissItemMenu()
         dismissRenameDialog()
         dismissConfirmDialog()
+    }
+
+    /** Keep the lightweight shell for fast reopening; release all app rows and icons. */
+    fun releaseLoadedApps() {
+        clearOverlays()
+        grid.removeAllViews()
+        currentPackages = emptyList()
     }
 
     private fun componentOf(info: ResolveInfo) =

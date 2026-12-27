@@ -37,10 +37,13 @@ object LeapA11y {
         ComponentName(context.packageName, LeapA11yService::class.java.name)
 
     /** 无障碍服务是否已启用。 */
-    fun enabled(context: Context): Boolean {
+    fun enabled(context: Context): Boolean = enabledReadOnlyStatus(context) == true
+
+    /** Preserve unknown on an unavailable/failed read instead of treating it as a denial. */
+    fun enabledReadOnlyStatus(context: Context): Boolean? {
         val raw = runCatching {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-        }.getOrNull().orEmpty()
+        }.getOrNull() ?: return null
         if (raw.isEmpty()) return false
         val target = component(context).flattenToString()
         val targetShort = component(context).flattenToShortString()

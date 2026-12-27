@@ -436,6 +436,10 @@ class LauncherView(context: Context) : FrameLayout(context) {
      */
     private var videoSurfaceReady = false
 
+    // init -> build -> refresh reads attachment before the first onAttachedToWindow.
+    private val videoHostSurface = com.cardesk.launcher.ui.widget.VideoHostSurfaceEpoch()
+    private val videoHostDetached: Boolean get() = !videoHostSurface.attached
+
     /**
      * 当前实际使用的视频层视图（按 [videoBackend] 选，启动时定死）。
      */
@@ -446,7 +450,16 @@ class LauncherView(context: Context) : FrameLayout(context) {
             videoTextureView
         }
 
-    init {
+    private var videoHolderCallback: android.view.SurfaceHolder.Callback? = null
+
+    private fun unbindVideoSurfaceCallbacks() {
+        videoHolderCallback?.let { videoSurfaceView.holder.removeCallback(it) }
+        videoHolderCallback = null
+        videoTextureView.surfaceTextureListener = null
+    }
+
+    private fun bindVideoSurfaceCallbacks(attachment: Long) {
+        unbindVideoSurfaceCallbacks()
         // 第214轮：`SurfaceView` 的 Surface 生命周期。
         //
         // ⚠️ `surfaceDestroyed` 一定要把播放器放掉：切半透明窗口会让窗口
@@ -457,51 +470,32 @@ class LauncherView(context: Context) : FrameLayout(context) {
         // 没被选中的那一路不会 attach（它不在视图树里），
         // 它的回调自然也不会触发（`TextureView` 没 attach 就没有 SurfaceTexture；
         // `SurfaceView` 没 attach 就没有 surface）。
-        videoSurfaceView.holder.addCallback(
-            object : android.view.SurfaceHolder.Callback {
-                override fun surfaceCreated(holder: android.view.SurfaceHolder) {
-                    videoSurfaceReady = true
-                    maybeStartVideoWallpaper()
-                }
+        val callback = object : android.view.SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                if (!videoHostSurface.current(attachment)) return
+                videoSurfaceReady = true
+                maybeStartVideoWallpaper()
+            }
 
-                override fun surfaceChanged(
-                    holder: android.view.SurfaceHolder,
-                    format: Int,
-                    width: Int,
-                    height: Int,
-                ) {
-                    videoSurfaceReady = true
-                    maybeStartVideoWallpaper()
-                }
+            override fun surfaceChanged(
+                holder: android.view.SurfaceHolder,
+                format: Int,
+                width: Int,
+                height: Int,
+            ) {
+                if (!videoHostSurface.current(attachment)) return
+                videoSurfaceReady = true
+                maybeStartVideoWallpaper()
+            }
 
-                override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
-                    videoSurfaceReady = false
-                    videoStarted = false
-                    // 第227轮：**记下当前播放位置**，重建后接着播。
-                    //
-                    // 为什么 surface 会被换掉：
-                    // 画中画那条「自建虚拟屏」路线建虚拟屏时，系统会给那块虚拟屏
-                    // 下一份**配置覆盖**（`ActivityManager: Override config changes=… for displayId=NN`），
-                    // 连带把**我们自己的窗口 surface** 重建一次
-                    // （系统侧可见 `BufferQueueProducer: [SurfaceView - …] detachBuffer`）。
-                    //
-                    // 以前这里是直接 `releaseVideoPlayer()` ⇒ 新播放器**从第一帧开始**
-                    // ⇒ 用户看到「开机后视频跳回开头」。
-                    // 现在先把位置存下来，重建后 `seekTo` 回去 ⇒ 视频**接着播**。
-                    //
-                    // 关键修复：surface 销毁瞬间必须**立刻把画面交回静态/默认壁纸**
-                    // （`concealVideoWallpaperLayer` → `videoPassthrough = false`），
-                    // 否则底层硬件视频层已销毁、窗口与壁纸层又仍是透明，整屏会黑 500~900ms
-                    // 直到新播放器首帧就绪。
-                    videoResumePositionMs = runCatching {
-                        (videoPlayer?.currentPosition ?: 0).toLong()
-                    }.getOrDefault(0L)
-                    concealVideoWallpaperLayer("surface 销毁")
-                    releaseVideoPlayer()
-                    videoSurfaceLost = true
-                }
-            },
-        )
+            override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                if (!videoHostSurface.current(attachment)) return
+                videoSurfaceReady = false
+                loseVideoSurface(attachment)
+            }
+        }
+        videoHolderCallback = callback
+        videoSurfaceView.holder.addCallback(callback)
         videoTextureView.surfaceTextureListener = object :
             android.view.TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(
@@ -515,6 +509,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
                 // 解码器配不出输出 buffer，`prepareAsync()` 必然失败
                 // （`IOException: Prepare Async failed.: status=0x80000000`）。
                 // 真正的起播条件是「SurfaceTexture 有了 **且** View 拿到真实尺寸」。
+                if (!videoHostSurface.current(attachment)) return
                 videoSurfaceTexture = surface
                 // 第225轮：**不要**给 TextureView 自己的 SurfaceTexture 装
                 // `setOnFrameAvailableListener` —— 那会把 `TextureView` **内部**
@@ -531,11 +526,20 @@ class LauncherView(context: Context) : FrameLayout(context) {
                 surface: android.graphics.SurfaceTexture,
                 width: Int,
                 height: Int,
-            ) = Unit
+            ) {
+                if (videoHostSurface.current(attachment) && videoSurfaceTexture === surface) maybeStartVideoWallpaper()
+            }
 
-            override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean = true
+            override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean {
+                if (videoHostSurface.current(attachment) && videoSurfaceTexture === surface) {
+                    videoSurfaceTexture = null
+                    loseVideoSurface(attachment)
+                }
+                return true
+            }
 
             override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) {
+                if (!videoHostSurface.current(attachment) || videoSurfaceTexture !== surface) return
                 // 第225轮：`onSurfaceTextureUpdated` 是「这一帧真的被
                 // `TextureView.updateTexImage()` 取走并画进窗口」的信号 ——
                 // 比「解码器出帧」更能证明画面到底上没上屏。
@@ -822,6 +826,8 @@ class LauncherView(context: Context) : FrameLayout(context) {
     private lateinit var scenePage: ScenePage
     private lateinit var navPage: NavPage
     private lateinit var drawerPage: DrawerPage
+    private var drawerNeedsRecreate = false
+    private var drawerClosing: DrawerPage? = null
 
     /** 最近任务页（第九十五轮 C3）；null = 没打开。 */
     private var recentTasksPage: RecentTasksPage? = null
@@ -1121,8 +1127,14 @@ class LauncherView(context: Context) : FrameLayout(context) {
             navPage.pip.onHostStopped()
             navPage.pipSecondary.onHostStopped()
             // 离开桌面：悬浮地图是**系统层的窗**，不收就会一直盖在别人上面。
-            navPage.setMapPageVisible(false)
+            navPage.setMapPageVisible(false, hostStopped = true)
         }
+    }
+
+    /** Drop only regenerable UI resources; active maps, vehicle data, and playback owners stay intact. */
+    fun trimUiMemory() {
+        if (::drawerPage.isInitialized && drawerPage.parent == null) drawerPage.releaseLoadedApps()
+        if (!activityVisible || videoHostDetached) com.cardesk.launcher.core.Glass.clear()
     }
 
     private val ticker = object : Runnable {
@@ -2123,7 +2135,10 @@ class LauncherView(context: Context) : FrameLayout(context) {
         // 换肤重建时如果它**已经存在**，用新配色重建一份 ——
         // 老实例已经被 `content.removeAllViews()` 摘掉了，重建是对的。
         if (::drawerPage.isInitialized) {
+            drawerClosing = null
+            drawerPage.releaseLoadedApps()
             drawerPage = createDrawerPage()
+            drawerNeedsRecreate = false
         }
         if (preserveNavPage) {
             pageHost.addView(scenePage, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -2384,12 +2399,12 @@ class LauncherView(context: Context) : FrameLayout(context) {
             // 内嵌 / 悬浮仍是原来那两条路，第一页壁纸桌面不再挖洞。
             // 必须传 mapPkg（目标算出来的包名）：传 prefs.pipApp 会让 CarLife / 百度地图
             // 也都拿去装高德那个包，三点切换看起来完全没反应（第313轮实车日志确认）。
-            navPage.applyMapMode(mapMode, mapPkg, page == PAGE_NAV)
+            navPage.applyMapMode(mapMode, mapPkg, activityVisible && page == PAGE_NAV)
             return
         }
         // 回到画中画：地图卡的「放大」态必须撤掉，否则右侧组合卡一直藏着。
         navPage.setMapCardFill(false)
-        navPage.applyMapMode(mapMode, prefs.pipApp, page == PAGE_NAV)
+        navPage.applyMapMode(mapMode, prefs.pipApp, activityVisible && page == PAGE_NAV)
         // 第226/228轮：先告诉承载面「窗口是不是半透明的」，它据此选渲染路线。
         //
         // 半透明 = 视频壁纸走 SurfaceView（硬件图层在窗口之下，必须挖洞透出视频）。
@@ -2946,8 +2961,9 @@ class LauncherView(context: Context) : FrameLayout(context) {
      * 兜底：万一用户比 [warmupDeferredUi] 更快，[showDrawer] 里当场建。
      */
     private fun ensureDrawerPage(): DrawerPage {
-        if (!::drawerPage.isInitialized) {
+        if (!::drawerPage.isInitialized || drawerNeedsRecreate) {
             drawerPage = createDrawerPage()
+            drawerNeedsRecreate = false
         }
         return drawerPage
     }
@@ -2986,7 +3002,8 @@ class LauncherView(context: Context) : FrameLayout(context) {
         if (!::drawerPage.isInitialized) {
             mark("warmup:begin")
             runCatching {
-                ensureDrawerPage().preloadAsync()
+                // Warm up only the lightweight view shell, not every installed icon.
+                ensureDrawerPage()
             }.onFailure { Logx.w(LogTags.DRAWER, "预热抽屉页失败", it) }
         }
         // 首帧之后顺手把导航页预量一次，消除首次切页时的整树 measure/layout 卡顿。
@@ -3042,12 +3059,17 @@ class LauncherView(context: Context) : FrameLayout(context) {
         //
         // 放在动画回调前面（而不是回调里）是有意的：浮层不该跟着抽屉
         // 在屏幕上多停留 240ms。
-        drawerPage.clearOverlays()
-        // 面板下滑 56px + 淡出（240ms），结束后摘掉。
-        drawerPage.playClose {
-            content.removeView(drawerPage)
-            // —— 抽屉关闭时「应用」键取消高亮
-            dock.appsOpen = false
+        val closing = drawerPage
+        if (drawerClosing === closing) return
+        drawerClosing = closing
+        closing.clearOverlays()
+        // Do not let a canceled/retired shell's animation remove the reopened page.
+        closing.playClose {
+            if (drawerClosing !== closing) return@playClose
+            drawerClosing = null
+            content.removeView(closing)
+            closing.releaseLoadedApps()
+            if (drawerPage === closing) dock.appsOpen = false
         }
     }
 
@@ -5126,7 +5148,7 @@ fun toggleCam360() {
             multiSelect = true,
             preselected = current,
             title = "仪表遮罩：指定应用",
-            hintText = "只有这里选中的应用处于前台时才显示仪表遮罩",
+            hintText = "只在已选仪表屏上确认这些应用时显示；空列表不显示",
         )
         dialog.onChanged = { set ->
             prefs.instrumentMaskApps = set.joinToString(",")
@@ -6159,7 +6181,7 @@ fun toggleCam360() {
     // ---------------------------------------------------------- 视频壁纸（第207轮）
 
     /** 视频壁纸是不是正在播。 */
-    private fun isVideoWallpaperPlaying(): Boolean = videoPlayer?.isPlaying == true
+    private fun isVideoWallpaperPlaying(): Boolean = runCatching { videoPlayer?.isPlaying == true }.getOrDefault(false)
 
     /**
      * 第208轮：给单测开的观察口 ——
@@ -6172,7 +6194,11 @@ fun toggleCam360() {
      *
      * 播不了（文件没了 / 解码失败）就静默退回静态壁纸 —— 桌面不能因为一段坏视频就黑屏。
      */
-    fun startVideoWallpaper() {
+    fun startVideoWallpaper() = startVideoWallpaper(resetRetries = true)
+
+    private fun startVideoWallpaper(resetRetries: Boolean) {
+        val generation = videoFence.invalidate()
+        cancelVideoRetry()
         // 第208轮：旧版本把视频存在 `filesDir`（媒体服务读不到），先尝试迁移。
         com.cardesk.launcher.core.VideoWallpaper.migrateLegacyFile(context.applicationContext)
         // 日/夜各一段视频：直接以当前生效的主题日夜态 pal.night 为准（含「立即切换」/ 跟随安卓 / 光感），
@@ -6185,9 +6211,7 @@ fun toggleCam360() {
                 com.cardesk.launcher.core.log.LogTags.SETTING,
                 "视频壁纸：文件不存在，退回静态壁纸",
             )
-            prefs.videoWallpaperEnabled = false
-            prefs.videoWallpaper = false
-            detachVideoWallpaperLayer()
+            stopVideoWallpaper(refreshMap = false)
             return
         }
         // 第三百一十八轮：**先把画面交回静态壁纸**（图层隐藏），等新播放器首帧就绪再显示。
@@ -6198,18 +6222,15 @@ fun toggleCam360() {
         // videoStarted 仍为 true 直接返回，导致旧播放器被释放后新视频永远不起播（画面定格）。
         videoStarted = false
         videoResumePositionMs = 0L
-        videoRetryCount = 0
+        if (resetRetries) videoRetryCount = 0
         videoPausedByLifecycle = false
+        videoSurfaceLost = false
         pendingVideoWallpaperStart = true
+        videoWindowIntent = VideoWindowIntent(video = true, refreshPip = true)
         // 等旧播放器在后台线程彻底 stop/release 并断开 SurfaceView 的 BufferQueue 后再起播新视频，
         // 避免新旧 MediaPlayer 争抢同一个 Surface 造成解码卡死或画面不动。
         releaseVideoPlayer {
-            if (!pendingVideoWallpaperStart) return@releaseVideoPlayer
-            applyVideoWindowFormat(
-                com.cardesk.launcher.core.VideoWallpaper.needsTranslucentWindow(videoBackend),
-            )
-            attachVideoWallpaperLayer()
-            refreshPip()
+            if (videoFence.current(generation)) flushDeferredVideoUi()
         }
     }
 
@@ -6223,44 +6244,60 @@ fun toggleCam360() {
      * 所以视频层**不能**在布局阶段挂上去，要推到下一帧（`post`），
      * 让它先被 layout 一次、拿到 1920×1080，再被 draw。
      */
+    private val videoLayoutListener = object : View.OnLayoutChangeListener {
+        override fun onLayoutChange(v: View, left: Int, top: Int, right: Int, bottom: Int,
+                                    oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int) {
+            if (right > left && bottom > top) {
+                v.removeOnLayoutChangeListener(this)
+                videoLayoutReady = true
+                maybeStartVideoWallpaper()
+            }
+        }
+    }
+
     private fun attachVideoWallpaperLayer() {
-        if (videoLayerAttached) {
+        if (videoHostDetached) return
+        if (videoLayerAttached && videoWallpaperView.parent === this) {
+            // The view shell is still our child after a host reattach. Its layout/readiness
+            // belongs to the new attachment, not the previous Surface callback.
+            if (!videoLayoutReady) {
+                videoLayoutReady = videoWallpaperView.isLaidOut &&
+                    videoWallpaperView.width > 0 && videoWallpaperView.height > 0
+                if (!videoLayoutReady) {
+                    videoWallpaperView.removeOnLayoutChangeListener(videoLayoutListener)
+                    videoWallpaperView.addOnLayoutChangeListener(videoLayoutListener)
+                }
+            }
             maybeStartVideoWallpaper()
             return
         }
-        // 推到下一帧再挂：这一帧的布局已经跑完了，新挂上去的子 View 拿不到尺寸，
-        // 下一帧才会 layout，而「先 layout 再 draw」是 TextureView 不崩的前提。
-        post {
-            if (!pendingVideoWallpaperStart) return@post
-            // 视频层挂在**壁纸与桌面内容之间**：
-            // 视频在卡片下面、壁纸上面，桌面卡片照常可见。
-            val idx = indexOfChild(content)
-            if (idx >= 0) {
-                addView(videoWallpaperView, idx, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        val generation = videoFence.generation
+        handler.post {
+            if (!videoFence.current(generation) || !pendingVideoWallpaperStart ||
+                !isAttachedToWindow || videoHostDetached) return@post
+            if (videoWallpaperView.parent === this) {
+                videoLayerAttached = true
+                videoLayoutReady = videoWallpaperView.width > 0 && videoWallpaperView.height > 0
+                if (!videoLayoutReady) {
+                    videoWallpaperView.removeOnLayoutChangeListener(videoLayoutListener)
+                    videoWallpaperView.addOnLayoutChangeListener(videoLayoutListener)
+                }
+                // The holder may not yet have a Surface; keep the pending playback request.
+                videoSurfaceReady = videoSurfaceView.holder.surface?.isValid == true
+                videoSurfaceTexture = videoTextureView.surfaceTexture
             } else {
-                addView(videoWallpaperView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                videoLayoutReady = false
+                videoWallpaperView.removeOnLayoutChangeListener(videoLayoutListener)
+                videoWallpaperView.addOnLayoutChangeListener(videoLayoutListener)
+                val idx = indexOfChild(content)
+                // Mark attached before addView; a synchronous surface callback may arrive here.
+                videoLayerAttached = true
+                if (idx >= 0) {
+                    addView(videoWallpaperView, idx, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                } else {
+                    addView(videoWallpaperView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+                }
             }
-            videoLayerAttached = true
-            videoWallpaperView.addOnLayoutChangeListener(
-                object : View.OnLayoutChangeListener {
-                    override fun onLayoutChange(
-                        v: View,
-                        left: Int,
-                        top: Int,
-                        right: Int,
-                        bottom: Int,
-                        oldLeft: Int,
-                        oldTop: Int,
-                        oldRight: Int,
-                        oldBottom: Int,
-                    ) {
-                        if (right - left <= 0 || bottom - top <= 0) return
-                        v.removeOnLayoutChangeListener(this)
-                        videoLayoutReady = true
-                        maybeStartVideoWallpaper()
-                    }
-                },
-            )
             maybeStartVideoWallpaper()
         }
     }
@@ -6277,14 +6314,18 @@ fun toggleCam360() {
      * 少任何一个，解码器都配不出输出 buffer，`prepareAsync()` 必失败。
      */
     private fun maybeStartVideoWallpaper() {
-        if (videoStarted) return
+        val generation = videoFence.generation
+        if (!pendingVideoWallpaperStart || videoStarted || videoPlayer != null ||
+            videoWindowIntent?.let { it.video && !it.windowApplied } == true ||
+            !videoFence.canStart(generation) || !isAttachedToWindow || videoHostDetached ||
+            !activityVisible || !videoLayerAttached) return
         if (!videoLayoutReady) return
         val w = videoWallpaperView.width
         val h = videoWallpaperView.height
         if (w <= 0 || h <= 0) return
         if (videoBackend == com.cardesk.launcher.core.VideoWallpaper.BACKEND_SURFACE_VIEW) {
             if (!videoSurfaceReady) return
-            if (!videoSurfaceView.holder.surface.isValid) return
+            if (videoSurfaceView.holder.surface?.isValid != true) return
         } else {
             val st = videoSurfaceTexture ?: return
             runCatching { st.setDefaultBufferSize(w, h) }
@@ -6293,7 +6334,15 @@ fun toggleCam360() {
         pendingVideoWallpaperStart = false
         // 再推迟一帧：确保视频层真的被画过一次（消费端接上生产者了），
         // 否则解码器推帧过去也没有去处。
-        post { prepareVideoWallpaper() }
+        handler.post {
+            if (videoFence.canStart(generation) && videoStarted && isAttachedToWindow &&
+                !videoHostDetached && activityVisible && videoLayerAttached) {
+                prepareVideoWallpaper(generation)
+            } else if (videoFence.current(generation) && videoStarted) {
+                videoStarted = false
+                pendingVideoWallpaperStart = true
+            }
+        }
     }
 
     /**
@@ -6318,7 +6367,9 @@ fun toggleCam360() {
      * - `SurfaceView`：`holder.surface`（**独立层**，解码器直接推到那个 SF 层）；
      * - `TextureView`：`Surface(surfaceTexture)`（**拉模式**，帧被画进窗口 buffer）。
      */
-    private fun prepareVideoWallpaper() {
+    private fun prepareVideoWallpaper(generation: Long) {
+        if (!videoFence.canStart(generation) || videoPlayer != null) return
+        videoSurfaceLost = false
         // 日/夜各一段视频：与 startVideoWallpaper 保持同一口径（优先 videoNightOverride，否则当前 pal.night）。
         val nightNow = videoNightOverride ?: pal.night
         // override 只作用于这一次切换，用完就清掉（否则之后切回另一模式时会拿错版本）。
@@ -6333,10 +6384,18 @@ fun toggleCam360() {
             "bytes" to file.length(),
         )
         if (!file.isFile || file.length() <= 0L) {
-            detachVideoWallpaperLayer()
+            stopVideoWallpaper(refreshMap = false)
             return
         }
-        releaseVideoPlayer()
+        val gate = com.cardesk.launcher.ui.widget.VideoPlaybackGate.flight
+        val permit = gate.acquire()
+        if (permit == null) {
+            videoStarted = false
+            pendingVideoWallpaperStart = !gate.blocked
+            if (pendingVideoWallpaperStart) waitForVideoOwner(generation)
+            return
+        }
+        videoPlayerPermit = permit
         var mp: android.media.MediaPlayer? = null
         try {
             mp = android.media.MediaPlayer()
@@ -6358,8 +6417,10 @@ fun toggleCam360() {
                     // SurfaceTexture 没了（层被摘掉/重建）→ 起不了播。
                     // ⚠️ 这里必须把播放器放掉：`MediaPlayer` 已经建好、setDataSource 也做过了，
                     // 直接 return 会把 native 资源一直占着。
-                    runCatching { mp.release() }
-                    detachVideoWallpaperLayer()
+                    videoPlayer = mp
+                    videoStarted = false
+                    pendingVideoWallpaperStart = true
+                    releaseVideoPlayer { maybeStartVideoWallpaper() }
                     return
                 }
                 videoSurface = android.view.Surface(st)
@@ -6374,13 +6435,16 @@ fun toggleCam360() {
             }
             // 第三百一十八轮：**首帧闸门** —— 解码器真的把第一帧推上屏（what==3）再显示图层。
             mp.setOnInfoListener { player, what, _ ->
-                if (player === videoPlayer && what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                if (player === videoPlayer && videoFence.current(generation) && activityVisible &&
+                    what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
                     revealVideoWallpaper("首帧就绪")
                 }
                 false
             }
             // 第208轮：`setLooping` 挪到 prepare 成功之后。
             mp.setOnPreparedListener {
+                if (it !== videoPlayer || !videoFence.current(generation)) return@setOnPreparedListener
+                videoPreparedOnce = true
                 // 第三百一十八轮：这里**只起播、不显示图层**。
                 // 显示交给首帧闸门（`MEDIA_INFO_VIDEO_RENDERING_START` → [revealVideoWallpaper]），
                 // 中途露黑的问题就是这样消掉的。
@@ -6400,7 +6464,15 @@ fun toggleCam360() {
                 }
                 videoResumePositionMs = 0L
                 videoSurfaceLost = false
-                it.start()
+                if (!activityVisible || videoHostDetached) {
+                    videoPausedByLifecycle = true
+                    return@setOnPreparedListener
+                }
+                videoPausedByLifecycle = false
+                if (runCatching { it.start() }.isFailure) {
+                    handleVideoPlaybackError(-1, 0)
+                    return@setOnPreparedListener
+                }
                 // 第三百一十八轮：有的车机不发 `MEDIA_INFO_VIDEO_RENDERING_START`，
                 // 2 秒兜底直接把图层显示出来（总比一直看不见强）。
                 armVideoRevealFallback()
@@ -6426,7 +6498,8 @@ fun toggleCam360() {
                     "backend" to videoBackendName(),
                 )
             }
-            mp.setOnErrorListener { _, what, extra ->
+            mp.setOnErrorListener { player, what, extra ->
+                if (player !== videoPlayer || !videoFence.current(generation)) return@setOnErrorListener true
                 // 第227轮：surface 刚被换掉、还没接上新的那段窗口期里，
                 // 解码器可能报错（输出 surface 没了）。
                 // 那**不是**「视频播不了」⇒ 不能把视频壁纸整个关掉
@@ -6467,17 +6540,8 @@ fun toggleCam360() {
                 "size" to "${videoWallpaperView.width}x${videoWallpaperView.height}",
             )
             // 失败的这个播放器必须释放，否则 native 资源一直被占着。
-            runCatching { mp?.release() }
-            videoPlayer = null
-            runCatching { videoSurface?.release() }
-            videoSurface = null
-            videoStarted = false
-            prefs.videoWallpaperEnabled = false
-            prefs.videoWallpaper = false
-            detachVideoWallpaperLayer()
-            background.videoPassthrough = false
-            applyVideoWindowFormat(false)
-            applyDesktopBackground(pal.bgTop)
+            videoPlayer = mp
+            stopVideoWallpaper(refreshMap = false)
         }
     }
 
@@ -6602,16 +6666,94 @@ fun toggleCam360() {
     /** 是不是被 Activity 生命周期暂停的（前台恢复时只恢复这种情况）。 */
     private var videoPausedByLifecycle = false
 
-    /**
-     * 播放器释放的**后台线程**。
-     *
-     * `MediaPlayer.release()` 要等解码器/audio 线程收尾，在主线程做会卡几十毫秒
-     * （切壁纸时能感觉到掉帧）。这里丢到单线程 executor 上做，代际号保证顺序。
-     */
-    private var videoCodecExecutor: java.util.concurrent.ExecutorService? = null
+    // Playback generation is confined to the main thread. Release completion has its
+    // own handler so detach cannot remove the completion and strand the fence.
+    private val videoFence = com.cardesk.launcher.ui.widget.VideoReleaseFence()
+    private val videoReleaseHandler = Handler(Looper.getMainLooper())
+    private var videoRetryPost: Runnable? = null
+    private var videoRetryWaitingForVisible = false
+    private var videoOwnerWaitPost: Runnable? = null
+    private data class VideoWindowIntent(
+        val video: Boolean,
+        val refreshPip: Boolean,
+        var windowApplied: Boolean = false,
+    )
+    private var videoWindowIntent: VideoWindowIntent? = null
+    private var videoPlayerPermit: Any? = null
 
-    /** 释放代际：每次释放 +1，防止「旧的释放」把新播放器弄坏。 */
-    private var videoReleaseGeneration = 0
+    private fun waitForVideoOwner(generation: Long) {
+        if (videoOwnerWaitPost != null) return
+        val retry = Runnable {
+            videoOwnerWaitPost = null
+            if (videoFence.current(generation)) maybeStartVideoWallpaper()
+        }
+        videoOwnerWaitPost = retry
+        handler.postDelayed(retry, 150L)
+    }
+
+    private fun videoUiAllowed(generation: Long): Boolean =
+        videoFence.permitsUi(generation, activityVisible, isAttachedToWindow && !videoHostDetached)
+
+    /**
+     * A wallpaper change may require an existing window/PIP route refresh. Preserve the
+     * latest request while invisible; never dispatch it from a retired or background callback.
+     */
+    private fun flushDeferredVideoUi() {
+        val generation = videoFence.generation
+        if (!videoUiAllowed(generation)) return
+        val intent = videoWindowIntent
+        if (intent == null) {
+            if (pendingVideoWallpaperStart) attachVideoWallpaperLayer()
+            return
+        }
+        if (!intent.windowApplied) {
+            if (intent.video && !pendingVideoWallpaperStart) return
+            applyVideoWindowFormat(intent.video &&
+                com.cardesk.launcher.core.VideoWallpaper.needsTranslucentWindow(videoBackend))
+            // The OS may synchronously lose a Surface when the Window format changes.
+            if (videoWindowIntent !== intent) return
+            if (!videoUiAllowed(generation)) {
+                val next = videoFence.generation
+                if (activityVisible && isAttachedToWindow && !videoHostDetached) {
+                    handler.post { if (videoFence.current(next)) flushDeferredVideoUi() }
+                }
+                return
+            }
+            intent.windowApplied = true
+        }
+        if (intent.video && pendingVideoWallpaperStart) attachVideoWallpaperLayer()
+        if (videoWindowIntent !== intent || !videoUiAllowed(generation)) return
+        videoWindowIntent = null
+        if (intent.refreshPip) refreshPip()
+    }
+
+    private fun loseVideoSurface(attachment: Long) {
+        // Host detach owns the restart intent. A retired Surface callback has no say in it.
+        if (!videoHostSurface.current(attachment)) return
+        val resume = videoLayerAttached &&
+            (pendingVideoWallpaperStart || videoStarted || videoPlayer != null)
+        val retryRequested = prefs.videoWallpaperEnabled &&
+            (videoRetryPost != null || videoRetryWaitingForVisible)
+        val generation = videoFence.invalidate()
+        cancelVideoRetry()
+        // A lost Surface does not cancel an already-requested retry. In the background
+        // it must wait for the next visible host, even though no player is currently held.
+        videoRetryWaitingForVisible = retryRequested
+        videoPlayer?.let { player ->
+            videoResumePositionMs = runCatching { player.currentPosition.toLong() }
+                .getOrDefault(videoResumePositionMs)
+        }
+        videoStarted = false
+        pendingVideoWallpaperStart = resume
+        videoSurfaceLost = resume
+        concealVideoWallpaperLayer("surface lost")
+        releaseVideoPlayer {
+            if (videoFence.current(generation)) {
+                if (retryRequested) resumeVideoWallpaper()
+                else maybeStartVideoWallpaper()
+            }
+        }
+    }
 
     /** 第208轮：把视频壁纸层摘掉（完全不参与渲染）。 */
     /**
@@ -6636,7 +6778,7 @@ fun toggleCam360() {
      * 幂等：已经显示过就直接返回。
      */
     private fun revealVideoWallpaper(reason: String) {
-        if (videoFrameRevealed) return
+        if (videoFrameRevealed || !activityVisible || videoHostDetached) return
         if (videoPlayer == null) return
         videoFrameRevealed = true
         cancelVideoRevealFallback()
@@ -6650,7 +6792,8 @@ fun toggleCam360() {
         // 第231轮：起播就立刻采一次亮度，别等下一个 3 秒窗口 ——
         // 那 3 秒里日间主题的深字会直接压在暗色视频上。
         videoBackdropAtMs = 0L
-        handler.post { sampleVideoBackdropIfNeeded() }
+        val generation = videoFence.generation
+        handler.post { if (videoFence.current(generation)) sampleVideoBackdropIfNeeded() }
         com.cardesk.launcher.core.log.Logx.i(
             com.cardesk.launcher.core.log.LogTags.SETTING,
             "视频壁纸图层已显示",
@@ -6663,35 +6806,43 @@ fun toggleCam360() {
     /** 第三百一十八轮：首帧闸门的超时兜底。 */
     private fun armVideoRevealFallback() {
         cancelVideoRevealFallback()
+        val generation = videoFence.generation
+        val playing = videoPlayer ?: return
         val runnable = Runnable {
             videoRevealPost = null
-            if (videoFrameRevealed) return@Runnable
-            // 第三百一十八轮：等不到首帧时，先问一句「这台机器到底解不解得出这段视频」。
-            // 解不出来的素材（例如宽度不是 16 的倍数、level 超出软解能力）一帧都不给，
-            // 这时直接按兜底显示就是**永久黑背景** —— 比不显示视频更糟。
+            if (!videoFence.current(generation) || videoPlayer !== playing ||
+                videoFrameRevealed || !activityVisible || videoHostDetached) return@Runnable
+            val gate = com.cardesk.launcher.ui.widget.VideoSamplingGate.flight
+            val permit = gate.acquire()
+            if (permit == null) {
+                // An earlier decode/copy has not actually ended. Never start a second probe.
+                armVideoRevealFallback()
+                return@Runnable
+            }
             val ctx = context.applicationContext
             val nightNow = videoNightPlaying
-            val playing = videoPlayer
-            Thread({
-                val decodable = runCatching {
-                    com.cardesk.launcher.core.VideoProbe.decodeCheck(
-                        com.cardesk.launcher.core.VideoWallpaper.videoFile(ctx, nightNow),
-                    )
-                }.getOrDefault(false)
-                handler.post {
-                    // 探测期间可能已经换过视频/换过日夜/被关掉。
-                    if (videoPlayer !== playing || videoFrameRevealed) return@post
-                    if (decodable) {
-                        com.cardesk.launcher.core.log.Logx.w(
-                            com.cardesk.launcher.core.log.LogTags.SETTING,
-                            "视频壁纸：没等到首帧回调（探测可解码），按兜底显示",
-                        )
-                        revealVideoWallpaper("首帧超时兜底")
-                    } else {
-                        handleUndecodableVideo()
+            try {
+                Thread({
+                    val decodable = try {
+                        runCatching {
+                            com.cardesk.launcher.core.VideoProbe.decodeCheck(
+                                com.cardesk.launcher.core.VideoWallpaper.videoFile(ctx, nightNow),
+                            )
+                        }.getOrDefault(false)
+                    } finally {
+                        gate.finish(permit)
                     }
-                }
-            }, "cardesk-video-probe").start()
+                    handler.post {
+                        if (!videoFence.current(generation) || videoPlayer !== playing ||
+                            videoFrameRevealed || !activityVisible || videoHostDetached) return@post
+                        if (decodable) revealVideoWallpaper("首帧超时兜底")
+                        else handleUndecodableVideo()
+                    }
+                }, "cardesk-video-probe").apply { isDaemon = true }.start()
+            } catch (_: Exception) {
+                gate.finish(permit)
+                if (videoFence.current(generation)) handleVideoPlaybackError(-1, 0)
+            }
         }
         videoRevealPost = runnable
         handler.postDelayed(runnable, VIDEO_REVEAL_FALLBACK_MS)
@@ -6768,13 +6919,20 @@ fun toggleCam360() {
                 "delayMs" to delay,
             )
             concealVideoWallpaperLayer("播放出错，等待重试")
-            handler.postDelayed({
-                if (prefs.videoWallpaperEnabled) {
-                    videoStarted = false
-                    videoResumePositionMs = 0L
-                    startVideoWallpaper()
+            val generation = videoFence.invalidate()
+            videoStarted = false
+            pendingVideoWallpaperStart = false
+            releaseVideoPlayer()
+            cancelVideoRetry()
+            val retry = Runnable {
+                videoRetryPost = null
+                if (videoFence.current(generation) && prefs.videoWallpaperEnabled && !videoHostDetached) {
+                    if (activityVisible && isAttachedToWindow) startVideoWallpaper(resetRetries = false)
+                    else videoRetryWaitingForVisible = true
                 }
-            }, delay)
+            }
+            videoRetryPost = retry
+            handler.postDelayed(retry, delay)
             return
         }
         com.cardesk.launcher.core.log.Logx.w(
@@ -6785,12 +6943,15 @@ fun toggleCam360() {
             "attempts" to videoRetryCount,
         )
         videoRetryCount = 0
-        prefs.videoWallpaperEnabled = false
-        prefs.videoWallpaper = false
-        detachVideoWallpaperLayer()
-        background.videoPassthrough = false
-        applyVideoWindowFormat(false)
-        applyDesktopBackground(pal.bgTop)
+        stopVideoWallpaper(refreshMap = false)
+    }
+
+    private fun cancelVideoRetry() {
+        videoRetryPost?.let { handler.removeCallbacks(it) }
+        videoRetryPost = null
+        videoRetryWaitingForVisible = false
+        videoOwnerWaitPost?.let { handler.removeCallbacks(it) }
+        videoOwnerWaitPost = null
     }
 
     /**
@@ -6799,26 +6960,31 @@ fun toggleCam360() {
      * 只在视频**正在播**的时候暂停；不释放播放器（回来时直接 start 接着播，不重解码）。
      */
     fun pauseVideoWallpaper() {
+        cancelVideoRevealFallback()
+        videoBackdropSampler?.release()
+        videoBackdropSampler = null
         val mp = videoPlayer ?: return
-        if (!videoWallpaperActive && !videoFrameRevealed) return
-        runCatching { if (mp.isPlaying) mp.pause() }
+        if (videoPreparedOnce) runCatching { if (mp.isPlaying) mp.pause() }
         videoPausedByLifecycle = true
-        com.cardesk.launcher.core.log.Logx.i(
-            com.cardesk.launcher.core.log.LogTags.SETTING,
-            "视频壁纸：后台暂停",
-        )
     }
 
-    /** 第三百一十八轮：回到前台时接着播。 */
+    /** Resume a prepared player, or let the current prepare/surface gate finish. */
     fun resumeVideoWallpaper() {
+        if (!activityVisible || videoHostDetached || !isAttachedToWindow) return
+        if (videoRetryWaitingForVisible) {
+            videoRetryWaitingForVisible = false
+            if (prefs.videoWallpaperEnabled) {
+                startVideoWallpaper(resetRetries = false)
+                return
+            }
+        }
+        flushDeferredVideoUi()
         if (!videoPausedByLifecycle) return
-        videoPausedByLifecycle = false
         val mp = videoPlayer ?: return
+        if (!videoPreparedOnce) return
+        videoPausedByLifecycle = false
         runCatching { if (!mp.isPlaying) mp.start() }
-        com.cardesk.launcher.core.log.Logx.i(
-            com.cardesk.launcher.core.log.LogTags.SETTING,
-            "视频壁纸：回到前台继续播放",
-        )
+        if (!videoFrameRevealed) armVideoRevealFallback()
     }
 
     /**
@@ -6845,12 +7011,7 @@ fun toggleCam360() {
             "视频壁纸：日夜切换，换一段视频",
             "night" to nightNow,
         )
-        concealVideoWallpaperLayer("日夜切换")
-        detachVideoWallpaperLayer()
-        releaseVideoPlayer()
-        videoStarted = false
-        videoResumePositionMs = 0L
-        videoRetryCount = 0
+        // Same backend and view: startVideoWallpaper serializes release and re-prepare.
         // 「立即切换」改的是外观本身，不能再用时间推出来的日夜去选片。
         videoNightOverride = nightNow
         startVideoWallpaper()
@@ -6858,6 +7019,7 @@ fun toggleCam360() {
 
     private fun detachVideoWallpaperLayer() {
         pendingVideoWallpaperStart = false
+        videoWallpaperView.removeOnLayoutChangeListener(videoLayoutListener)
         if (!videoLayerAttached) return
         videoLayerAttached = false
         videoSurfaceTexture = null
@@ -6874,34 +7036,43 @@ fun toggleCam360() {
         // 摘层是下一帧才执行的，先取一份引用再 `post`，
         // 免得回调执行时字段已经被别处改过（摘错视图：新的留下、旧的漏掉）。
         val target = videoWallpaperView
-        post {
-            runCatching {
-                removeView(target)
-                target.visibility = View.GONE
+        handler.post {
+            // A newer start may already have adopted this same view.
+            if (!videoLayerAttached && !pendingVideoWallpaperStart && target.parent === this) {
+                runCatching {
+                    removeView(target)
+                    target.visibility = View.GONE
+                }
             }
         }
     }
 
     /** 停掉视频壁纸。 */
-    fun stopVideoWallpaper() {
+    fun stopVideoWallpaper() = stopVideoWallpaper(refreshMap = true)
+
+    private fun stopVideoWallpaper(refreshMap: Boolean) {
         // 第208轮：连同「等 Surface 就绪再起播」的挂起请求一起取消 ——
         // 否则用户关了视频壁纸，Surface 稍后就绪时又自己播起来。
+        videoFence.invalidate()
+        cancelVideoRetry()
+        cancelVideoRevealFallback()
         pendingVideoWallpaperStart = false
         videoNightOverride = null
+        videoStarted = false
         releaseVideoPlayer()
         detachVideoWallpaperLayer()
         // 恢复壁纸层与桌面底色（视频走的时候它们要让路）
         background.videoPassthrough = false
         // 第214轮：窗口恢复不透明、底色恢复上色。
         videoWallpaperActive = false
-        applyVideoWindowFormat(false)
         applyDesktopBackground(pal.bgTop)
         prefs.videoWallpaperEnabled = false
         prefs.videoWallpaper = false
+        videoWindowIntent = VideoWindowIntent(video = false, refreshPip = refreshMap)
         // 第228轮：窗口已经变回**不透明** ⇒ 画中画要换回 `ActivityView` 路线。
         // 不换的话，承载面还挂着镜像路线的内容 ⇒ 全屏右侧缺一块、拖动很卡
         // （真车实测：用户关掉视频壁纸后画中画行为与「不用视频壁纸」时不一致）。
-        refreshPip()
+        flushDeferredVideoUi()
     }
 
     /**
@@ -6912,17 +7083,14 @@ fun toggleCam360() {
      * 如果这里顺手把层关掉，SurfaceTexture 刚建好就被销毁，起播必然失败。
      */
     private fun releaseVideoPlayer(onReleased: (() -> Unit)? = null) {
-        // 第三百一十八轮：先把引用摘下来，真正的 stop/release 丢到后台线程做
-        // （`MediaPlayer.release()` 会等解码线程收尾，主线程做会掉帧）。
         val old = videoPlayer
-        videoPlayer = null
-        // 第208轮：播放器放掉之后，Surface 才能放 ——
-        // 顺序反了会让解码器正在用的 surface 提前断开。
         val oldSurface = videoSurface
+        val permit = videoPlayerPermit
+        videoPlayer = null
         videoSurface = null
-        // 第227轮：播放器都没了 ⇒ 不存在「等新 surface 接上」这回事了。
-        videoSurfaceLost = false
-        // 第231轮：播放器没了 ⇒ 视频亮度分布作废（墨色回到静态壁纸 / 主题那套）。
+        videoPlayerPermit = null
+        videoPreparedOnce = false
+        cancelVideoRevealFallback()
         videoBackdropSampler?.release()
         videoBackdropSampler = null
         videoBackdropTopTone = null
@@ -6930,33 +7098,38 @@ fun toggleCam360() {
         videoBackdropAtMs = 0L
         videoBackdropFailures = 0
 
-        if (old != null) {
-            val generation = ++videoReleaseGeneration
-            val executor = videoCodecExecutor
-                ?: java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-                    Thread(r, "cardesk-video-codec").also { it.isDaemon = true }
-                }.also { videoCodecExecutor = it }
-            runCatching {
-                executor.execute {
-                    if (generation <= videoReleaseGeneration) {
-                        runCatching { old.stop() }
-                        runCatching { old.release() }
-                    }
-                    runCatching { oldSurface?.release() }
-                    if (onReleased != null) {
-                        post { onReleased() }
+        if (old == null && oldSurface == null) {
+            // Null player does not imply the prior native release has completed.
+            permit?.let { com.cardesk.launcher.ui.widget.VideoPlaybackGate.flight.finish(it, true) }
+            videoFence.whenFree(onReleased)
+            return
+        }
+        videoFence.beginRelease()
+        videoFence.whenFree(onReleased)
+        runCatching { old?.setOnPreparedListener(null) }
+        runCatching { old?.setOnInfoListener(null) }
+        runCatching { old?.setOnErrorListener(null) }
+        fun releaseOwned() {
+            runCatching { old?.stop() }
+            val playerReleased = runCatching { old?.release() }.isSuccess
+            val surfaceReleased = runCatching { oldSurface?.release() }.isSuccess
+            val confirmed = playerReleased && surfaceReleased
+            permit?.let { com.cardesk.launcher.ui.widget.VideoPlaybackGate.flight.finish(it, confirmed) }
+            if (!confirmed) Logx.w(LogTags.SETTING, "视频壁纸释放未确认，本进程保持静态壁纸")
+        }
+        try {
+            Thread({
+                try { releaseOwned() } finally {
+                    videoReleaseHandler.post {
+                        videoFence.finishRelease()
+                        flushDeferredVideoUi()
                     }
                 }
-            }.onFailure {
-                // executor 已经关了（Activity 销毁）⇒ 只能就地放掉。
-                runCatching { old.stop() }
-                runCatching { old.release() }
-                runCatching { oldSurface?.release() }
-                onReleased?.invoke()
-            }
-        } else {
-            runCatching { oldSurface?.release() }
-            onReleased?.invoke()
+            }, "cardesk-video-codec").apply { isDaemon = true }.start()
+        } catch (_: Exception) {
+            // Thread creation failed: preserve cleanup ownership rather than leaking.
+            releaseOwned()
+            videoFence.finishRelease()
         }
     }
 
@@ -7622,7 +7795,7 @@ fun toggleCam360() {
      * 第一次就采不到 ⇒ 浮层跟着主题走（= 今天的行为）。
      */
     private fun sampleVideoBackdropIfNeeded() {
-        if (!isVideoWallpaperPlaying()) return
+        if (!activityVisible || videoHostDetached || !isVideoWallpaperPlaying()) return
         val now = android.os.SystemClock.uptimeMillis()
         if (now - videoBackdropAtMs < VIDEO_BACKDROP_INTERVAL_MS) return
         videoBackdropAtMs = now
@@ -7642,13 +7815,13 @@ fun toggleCam360() {
                 },
                 positionMs = { videoCurrentPositionMs() },
             ).also { videoBackdropSampler = it }
+        val generation = videoFence.generation
+        val playing = videoPlayer
         sampler.sample { top, center ->
-            post {
-                // 采样是异步的 ⇒ 回来时视频可能已经停了 ⇒ 这时别把旧值盖上去。
-                if (!isVideoWallpaperPlaying()) {
-                    applyWallpaperBackdrop()
-                    return@post
-                }
+            handler.post {
+                if (!videoFence.current(generation) || sampler !== videoBackdropSampler ||
+                    videoPlayer !== playing || !activityVisible || videoHostDetached ||
+                    !isVideoWallpaperPlaying()) return@post
                 if (top == null && center == null) {
                     videoBackdropFailures++
                     // 采不到 ⇒ 保持上一次的值（第一次就采不到 ⇒ 跟着主题走）。
@@ -9615,22 +9788,14 @@ fun toggleCam360() {
         if (::navPage.isInitialized) {
             runCatching { navPage.tickFloatGuard() }
         }
-        if (hasFocus) return
-        // 焦点丢了：落盘一下「现在是谁在最前」。悬浮窗盖住原车面板这类问题
-        // 只有这条线索能指出具体包名（车机上没有别的观测口）。
-        runCatching {
-            if (!com.cardesk.launcher.ui.map.MapShell.ready()) return@runCatching
-            Thread({
-                val out = com.cardesk.launcher.vehicle.leap.LeapShell.run(
-                    "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'", 4_000,
-                )
-                Logx.i(LogTags.APP, "焦点去哪了", "out" to out.trim().take(260))
-            }, "cardesk-focus-probe").start()
-        }
+        // Map eligibility is based on existing system window metadata. Do not run a shell on focus changes.
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        val attachment = videoHostSurface.attach()
+        bindVideoSurfaceCallbacks(attachment)
+        resumeVideoWallpaper()
         // 第296轮：重新 attach 的瞬间焦点还没回来，先按「有焦点」算，等系统的回调纠正。
         windowFocused = hasWindowFocus()
         MusicController.get().addListener(mediaListener)        // 导航引导数据源跟着窗口生命周期起停
@@ -9686,9 +9851,30 @@ fun toggleCam360() {
     override fun onDetachedFromWindow() {
         powertrainCard?.let { c -> runCatching { c.dismiss() } }
         powertrainCard = null
-        // 第三百一十八轮：视频解码 executor 关掉（Activity 销毁，不需要再复用）。
-        videoCodecExecutor?.shutdown()
-        videoCodecExecutor = null
+        if (::drawerPage.isInitialized) {
+            drawerClosing = null
+            drawerPage.releaseLoadedApps()
+            (drawerPage.parent as? ViewGroup)?.removeView(drawerPage)
+            // OverlayAnim.close owns an AnimatorSet which can finish after host detach.
+            // Never reuse that old shell for a new open.
+            drawerNeedsRecreate = true
+            if (::dock.isInitialized) dock.appsOpen = false
+        }
+        videoHostSurface.detach()
+        unbindVideoSurfaceCallbacks()
+        videoSurfaceReady = false
+        videoSurfaceTexture = null
+        videoLayoutReady = false
+        videoFence.invalidate()
+        cancelVideoRetry()
+        videoWallpaperView.removeOnLayoutChangeListener(videoLayoutListener)
+        videoPlayer?.let {
+            videoResumePositionMs = runCatching { it.currentPosition.toLong() }.getOrDefault(videoResumePositionMs)
+        }
+        pendingVideoWallpaperStart = prefs.videoWallpaperEnabled
+        videoStarted = false
+        concealVideoWallpaperLayer("view detached")
+        releaseVideoPlayer()
         MusicController.get().removeListener(mediaListener)
         MusicController.get().removeActionStateListener(actionStateListener)
         // 第211轮：这一句会**连壁纸轮播心跳一起清掉** ——

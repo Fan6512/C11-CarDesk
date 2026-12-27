@@ -14,7 +14,7 @@
 1. **内嵌地图不限白名单、但只识别地图应用**：内嵌承载与触摸转发采用通用机制，**不依赖高德 `leapbridge` 私有触摸桥及其宿主包名白名单**；可识别与承载的目标限定为三家地图品牌——**高德地图、百度地图、腾讯地图**（各自兼容常见车机版/手机版包名，支持自动发现与手动指定已安装的对应品牌地图包名）。
 2. **信号以基座本地采集为主，云端信号为辅**：以 **C11Privilege 底座**本地接口（`/api/state` 实时快照、`source=settings`、ActiveLink 推送、底座 `/api/someip`）为主要车辆数据来源，桌面本地日志/Settings/UDS 通道作本地补充；云端 `EnergyCloud`（零跑官方云接口）**只做辅助兜底、交叉校验与辅助判型**，不覆盖新鲜本地数据。
 3. **一套代码兼容增程与纯电，首启识别动力类型**：不在编译期删死增程或纯电功能。首次启动时**采集基座/本地信号自动识别增程（REEV）或纯电（BEV）**；若无法可靠识别，**让用户手动选择**，或**根据云端信号辅助区分**（结果持久化，设置中可随时改/重检）。UI 卡片与后台任务按识别出的 `PowertrainType` **运行时动态门控**。
-4. **启动权限只读自查**：缺权限仅提示，必须由用户主动在设置中进入合法授权流程。不自动自授、开启或连接 ADB；应用内 APK 安装入口目前停用，包括本地 APK、第三方应用仓和在线自更新；受信任内置 RRO 仍走原有独立路径。普通候选不携带或代装乐盯 APK，单 APK 融合另行审核。开机自动切换驾驶模式执行入口停用，不修改历史设置；手动驾驶模式须在确认面板二次操作。
+4. **启动权限只读自查**：缺权限仅提示，必须由用户主动在设置中进入合法授权流程。不自动自授、开启或连接 ADB；应用内 APK 安装入口目前停用，包括本地 APK、第三方应用仓和在线自更新；受信任内置 RRO 仍走原有独立路径。单 APK 融合是唯一后续交付目标，当前仅研发验证；不携带或代装独立乐盯 APK，不发布未融合版本。开机自动切换驾驶模式执行入口停用，不修改历史设置；手动驾驶模式须在确认面板二次操作。
 
 ## 已完成里程碑与工具（2026-12-24 更新）
 
@@ -25,9 +25,9 @@
 - 运行时门控：`LauncherView` 状态栏油量/燃油续航/能量模式文案与电量融合、`VehiclePage` 油量/平均油耗标签、`showEnergyMode`、`LeapActuator.energyMode/forceCharge` 写入门控、`IssAutoStart.apply/guard` 后台 ISS 任务门控。
 
 ### GitHub 远程构建（Actions）
-- 工作流：`.github/workflows/android-build.yml`（`Android Build`）。PR 指向 `main` 或推送 `main` 时运行定向 JVM 测试及 debug 构建；也可手动勾选 `run_broad_tests` 跑完整单元测试。
+- 工作流：`.github/workflows/android-build.yml`（`Android Build`）。融合研发阶段仅执行现有定向 JVM 测试（含应用编译）与源码隔离验证；可手动勾选 `run_broad_tests` 跑完整单元测试。APK 构建、安装和真实补盲均 **NOT RUN**。
 - 环境：GitHub `ubuntu-latest` + Temurin JDK 17 + runner 预装 SDK（`sdkmanager` 安装 `platforms;android-30` 与 `build-tools;30.0.3`）。
-- 产物（保留 14 天，在对应 run 页面底部 **Artifacts** 下载）：`unit-test-reports`（JUnit 结果与 HTML 报告）；只有非 PR 的 `main` 构建会上传 `C11EVDesk-debug-apk`。
+- 仅上传 `unit-test-reports`（JUnit 结果与 HTML 报告，保留 14 天）。不生成或上传未融合 APK。既有 `assembleDebug` 等 Gradle 入口仅供内部回归，不能作为融合交付。唯一对外候选入口 `:app:assembleBlindFusionCandidate` 在融合来源/授权及安全审核完成前明确失败（HOLD）。
 
 ### 日志检测工具（方便车主不接电脑定位问题）
 - 位置：`设置 → 诊断日志`。打开「调试」级别后，Logcat 和应用私有文件额外保留已知事件、来源、耗时、状态和异常代码位置。不会记录自定义正文、异常正文、令牌、语音、地址或原始 shell 回包；界面预览和分享诊断包仍只给精简证据。
