@@ -12,6 +12,29 @@ import org.robolectric.annotation.Config
 @Config(sdk = [30], manifest = Config.NONE, application = android.app.Application::class)
 class MapTouchScaleTest {
     @Test
+    fun sizeLossCancelsOnlyOnceAndRequiresFreshDown() {
+        val stream = MapTouchStream()
+        fun next(action: Int, width: Int): Int? {
+            val event = MotionEvent.obtain(10, 20, action, 2f, 3f, 0)
+            val result = stream.next(event, 100, 100, width, 100)
+            assertEquals(action, event.action)
+            val sent = result?.action
+            if (result !== event) result?.recycle()
+            event.recycle()
+            return sent
+        }
+        assertNull(next(MotionEvent.ACTION_DOWN, 0))
+        assertNull(next(MotionEvent.ACTION_MOVE, 100))
+        assertEquals(MotionEvent.ACTION_DOWN, next(MotionEvent.ACTION_DOWN, 200))
+        assertEquals(MotionEvent.ACTION_CANCEL, next(MotionEvent.ACTION_MOVE, 0))
+        assertNull(next(MotionEvent.ACTION_MOVE, 100))
+        assertNull(next(MotionEvent.ACTION_UP, 100))
+        assertEquals(MotionEvent.ACTION_DOWN, next(MotionEvent.ACTION_DOWN, 100))
+        assertEquals(MotionEvent.ACTION_CANCEL, next(MotionEvent.ACTION_UP, 0))
+        assertNull(next(MotionEvent.ACTION_CANCEL, 0))
+    }
+
+    @Test
     fun moveRetainsHistoryAndCancelEndsGesture() {
         val event = MotionEvent.obtain(10, 20, MotionEvent.ACTION_MOVE, 5f, 4f, 0)
         event.addBatch(30, 8f, 7f, 1f, 1f, 0)

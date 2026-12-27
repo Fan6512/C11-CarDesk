@@ -14,6 +14,24 @@ import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.core.VirtualDisplayIdResolver
 
+/** 尺寸暂时丢失时结束已接管的序列，不把后续半截手势传给地图。 */
+internal class MapTouchStream {
+    private var forwarding = false
+
+    fun next(event: MotionEvent, w: Int, h: Int, dw: Int, dh: Int): MotionEvent? {
+        val down = event.actionMasked == MotionEvent.ACTION_DOWN
+        if (!down && !forwarding) return null
+        val result = scaleMapTouch(event, w, h, dw, dh)
+        if (result == null) {
+            val cancel = forwarding && !down
+            forwarding = false
+            return if (cancel) MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL } else null
+        }
+        forwarding = event.actionMasked != MotionEvent.ACTION_CANCEL && event.actionMasked != MotionEvent.ACTION_UP
+        return result
+    }
+}
+
 /** 每个指针与历史采样独立缩放，避免转发过程中改写调用方的坐标。 */
 internal fun scaleMapTouch(event: MotionEvent, w: Int, h: Int, dw: Int, dh: Int): MotionEvent? {
     if (w <= 0 || h <= 0 || dw <= 0 || dh <= 0) return null
@@ -113,6 +131,7 @@ class PipMirrorHost(private val context: Context) {
      * 这是 API 28 上把触摸送进虚拟屏的正规做法。
      */
     private var inputForwarder: Any? = null
+    private var touchStream = MapTouchStream()
 
     /** 上一次 `VirtualDisplay` 的尺寸（用来去重重复的 resize）。 */
     private var lastVirtualW = 0
@@ -437,6 +456,7 @@ class PipMirrorHost(private val context: Context) {
         }.onFailure {
             Logx.w(LogTags.NAV_UI, "画中画窗口内渲染：建输入转发器失败", it, "display" to id)
         }.getOrNull()
+        touchStream = MapTouchStream()
         inputForwarder = forwarder
         Logx.i(LogTags.NAV_UI, "画中画窗口内渲染：输入转发器就绪", "display" to id, "ok" to (forwarder != null))
     }
@@ -453,11 +473,14 @@ class PipMirrorHost(private val context: Context) {
     private fun forwardTouch(event: MotionEvent): Boolean {
         val forwarder = inputForwarder ?: return false
         val id = displayId ?: return false
+        val (dw, dh) = virtualDisplaySize()
+        val out = touchStream.next(event, view.width, view.height, dw, dh) ?: return false
         // 别让桌面的横滑（切页）把画中画里的手势抢走。
         // （`requestDisallowInterceptTouchEvent` 会**逐级向上**传递，
         //   所以从承载面的直接父容器起手就够。）
-        (view.parent as? android.view.ViewGroup)?.requestDisallowInterceptTouchEvent(true)
-        val out = rescale(event) ?: return false
+        view.parent?.requestDisallowInterceptTouchEvent(
+            out.actionMasked != MotionEvent.ACTION_CANCEL && out.actionMasked != MotionEvent.ACTION_UP,
+        )
         val raw = try {
             invokeReflective(forwarder, "forwardEvent", listOf(out)) { p ->
                 p.isAssignableFrom(MotionEvent::class.java)
@@ -478,11 +501,6 @@ class PipMirrorHost(private val context: Context) {
         // 事件已经交给虚拟屏 ⇒ **消费掉**。
         // 不消费的话，事件会继续冒泡到桌面 → 桌面横滑（切页）把画中画里的手势抢走。
         return true
-    }
-
-    private fun rescale(event: MotionEvent): MotionEvent? {
-        val (dw, dh) = virtualDisplaySize()
-        return scaleMapTouch(event, view.width, view.height, dw, dh)
     }
 
     private fun virtualDisplaySize(): Pair<Int, Int> {
