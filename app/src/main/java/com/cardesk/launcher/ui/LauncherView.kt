@@ -1121,7 +1121,7 @@ class LauncherView(context: Context) : FrameLayout(context) {
             navPage.pip.onHostStopped()
             navPage.pipSecondary.onHostStopped()
             // 离开桌面：悬浮地图是**系统层的窗**，不收就会一直盖在别人上面。
-            navPage.setMapPageVisible(false)
+            navPage.setMapPageVisible(false, hostStopped = true)
         }
     }
 
@@ -2384,12 +2384,12 @@ class LauncherView(context: Context) : FrameLayout(context) {
             // 内嵌 / 悬浮仍是原来那两条路，第一页壁纸桌面不再挖洞。
             // 必须传 mapPkg（目标算出来的包名）：传 prefs.pipApp 会让 CarLife / 百度地图
             // 也都拿去装高德那个包，三点切换看起来完全没反应（第313轮实车日志确认）。
-            navPage.applyMapMode(mapMode, mapPkg, page == PAGE_NAV)
+            navPage.applyMapMode(mapMode, mapPkg, activityVisible && page == PAGE_NAV)
             return
         }
         // 回到画中画：地图卡的「放大」态必须撤掉，否则右侧组合卡一直藏着。
         navPage.setMapCardFill(false)
-        navPage.applyMapMode(mapMode, prefs.pipApp, page == PAGE_NAV)
+        navPage.applyMapMode(mapMode, prefs.pipApp, activityVisible && page == PAGE_NAV)
         // 第226/228轮：先告诉承载面「窗口是不是半透明的」，它据此选渲染路线。
         //
         // 半透明 = 视频壁纸走 SurfaceView（硬件图层在窗口之下，必须挖洞透出视频）。
@@ -5126,7 +5126,7 @@ fun toggleCam360() {
             multiSelect = true,
             preselected = current,
             title = "仪表遮罩：指定应用",
-            hintText = "只有这里选中的应用处于前台时才显示仪表遮罩",
+            hintText = "只在已选仪表屏上确认这些应用时显示；空列表不显示",
         )
         dialog.onChanged = { set ->
             prefs.instrumentMaskApps = set.joinToString(",")
@@ -9615,18 +9615,7 @@ fun toggleCam360() {
         if (::navPage.isInitialized) {
             runCatching { navPage.tickFloatGuard() }
         }
-        if (hasFocus) return
-        // 焦点丢了：落盘一下「现在是谁在最前」。悬浮窗盖住原车面板这类问题
-        // 只有这条线索能指出具体包名（车机上没有别的观测口）。
-        runCatching {
-            if (!com.cardesk.launcher.ui.map.MapShell.ready()) return@runCatching
-            Thread({
-                val out = com.cardesk.launcher.vehicle.leap.LeapShell.run(
-                    "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'", 4_000,
-                )
-                Logx.i(LogTags.APP, "焦点去哪了", "out" to out.trim().take(260))
-            }, "cardesk-focus-probe").start()
-        }
+        // Map eligibility is based on existing system window metadata. Do not run a shell on focus changes.
     }
 
     override fun onAttachedToWindow() {
