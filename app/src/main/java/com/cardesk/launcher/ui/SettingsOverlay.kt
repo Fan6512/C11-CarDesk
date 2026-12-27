@@ -4725,7 +4725,9 @@ class SettingsOverlay(
         }
 
         // 目标屏：默认跟随歌词投射那块屏（-1）；要单独指定就在这里选。
-        val dm = context.applicationContext.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+        val dm = com.cardesk.launcher.cluster.InstrumentMaskService.watchDisplays(context)
+        val selection = com.cardesk.launcher.cluster.InstrumentMaskService.selection
+        val menuGeneration = selection.generation
         val displays = dm?.getDisplays()?.filter { it.displayId > 0 } .orEmpty()
         val displayOptions = listOf("跟随歌词投射") + displays.map { "${it.name} (ID ${it.displayId})" }
         val currentIdx = if (prefs.instrumentMaskDisplayId < 0) {
@@ -4740,7 +4742,7 @@ class SettingsOverlay(
         ) { idx ->
             val picked = if (idx == 0) -1 else displays.getOrNull(idx - 1)?.displayId ?: -1
             val from = prefs.instrumentMaskDisplayId
-            com.cardesk.launcher.cluster.InstrumentMaskService.selection.select(displays.getOrNull(idx - 1), picked)
+            selection.select(displays.getOrNull(idx - 1), picked, menuGeneration)
             prefs.instrumentMaskDisplayId = picked
             logSetting("desk_instrument_mask_display", "仪表遮罩目标屏", from, picked)
             onApply?.invoke()

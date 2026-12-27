@@ -27,22 +27,27 @@ package com.cardesk.launcher.cluster
 object DisplayPicker {
 
     /** 显式遮罩选择仅在当前连接有效，断开或进程重启都须重选。 */
-    internal class MaskSelection<T : Any> {
+    internal class MaskSelection<T : Any>(private val name: (T) -> String) {
+        var generation = 0L
+            private set
+        private var selectedName: String? = null
         private var chosen: T? = null
         private var id = NONE
 
-        fun select(display: T?, displayId: Int) {
-            chosen = display?.takeIf { displayId > 0 }
+        fun select(display: T?, displayId: Int, menuGeneration: Long) {
+            chosen = display?.takeIf { displayId > 0 && menuGeneration == generation }
+            selectedName = chosen?.let(name)
             id = displayId
         }
 
         fun removed(displayId: Int) {
-            if (displayId == id) select(null, NONE)
+            generation++
+            if (displayId == id) select(null, NONE, generation)
         }
 
         fun resolve(wanted: Int, screens: List<T>, follow: () -> Int, eligible: (T) -> Boolean): T? {
             val target = if (wanted == NONE) screens.getOrNull(follow())
-                else screens.singleOrNull { wanted > 0 && wanted == id && it === chosen }
+                else screens.singleOrNull { wanted > 0 && wanted == id && it === chosen && name(it) == selectedName }
             return target?.takeIf(eligible)
         }
     }

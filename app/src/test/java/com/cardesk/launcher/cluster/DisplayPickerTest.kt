@@ -29,16 +29,24 @@ class DisplayPickerTest {
 
     @Test
     fun maskCannotFollowRecycledIdOrSubstituteForPrivateScreen() {
-        val selection = DisplayPicker.MaskSelection<Any>()
+        var name = "Cluster"
+        val selection = DisplayPicker.MaskSelection<Any> { name }
+        val menu = selection.generation
         val first = Any()
         val other = Any()
         val screens = listOf(first, other)
         fun explicit() = selection.resolve(2, screens, { 1 }) { true }
         assertEquals(null, explicit())
-        selection.select(first, 2)
+        selection.select(first, 2, menu)
         assertEquals(first, explicit())
         assertEquals(null, selection.resolve(2, listOf(other), { 0 }) { true })
         selection.removed(2)
+        assertEquals(null, explicit())
+        selection.select(first, 2, menu)
+        assertEquals(null, explicit())
+        selection.select(first, 2, selection.generation)
+        assertEquals(first, explicit())
+        name = "Passenger"
         assertEquals(null, explicit())
         val follow = { pick(intArrayOf(2, 3), arrayOf("Cluster", "Cluster"), "Cluster", 2) }
         assertEquals(null, selection.resolve(-1, screens, follow) { it !== first })

@@ -51,7 +51,22 @@ import com.cardesk.launcher.core.log.Logx
 class InstrumentMaskService : Service() {
 
     companion object {
-        internal val selection = DisplayPicker.MaskSelection<Display>()
+        internal val selection = DisplayPicker.MaskSelection<Display> { it.name }
+        private var watchedManager: DisplayManager? = null
+
+        // 选择在服务停用时仍有效，因此在生成选项前就监听，生命周期与进程内选择一致。
+        internal fun watchDisplays(context: Context): DisplayManager? {
+            watchedManager?.let { return it }
+            val dm = context.applicationContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                ?: return null
+            dm.registerDisplayListener(object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) = Unit
+                override fun onDisplayChanged(displayId: Int) = Unit
+                override fun onDisplayRemoved(displayId: Int) = selection.removed(displayId)
+            }, Handler(Looper.getMainLooper()))
+            watchedManager = dm
+            return dm
+        }
 
         private const val CHANNEL_ID = "cardesk_instrument_mask"
         private const val NOTIFICATION_ID = 8137
@@ -110,11 +125,10 @@ class InstrumentMaskService : Service() {
     override fun onCreate() {
         super.onCreate()
         startForeground(NOTIFICATION_ID, buildNotification())
-        displayManager = applicationContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        displayManager = watchDisplays(this)
         displayListener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) {
-                selection.removed(displayId)
                 if (displayId == attachedDisplayId) detach("display-removed")
             }
             override fun onDisplayChanged(displayId: Int) {
