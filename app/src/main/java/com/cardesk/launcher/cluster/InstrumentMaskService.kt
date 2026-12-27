@@ -51,6 +51,8 @@ import com.cardesk.launcher.core.log.Logx
 class InstrumentMaskService : Service() {
 
     companion object {
+        internal val selection = DisplayPicker.MaskSelection<Display>()
+
         private const val CHANNEL_ID = "cardesk_instrument_mask"
         private const val NOTIFICATION_ID = 8137
         private const val ACTION_STOP = "com.cardesk.launcher.INST_MASK_STOP"
@@ -108,10 +110,11 @@ class InstrumentMaskService : Service() {
     override fun onCreate() {
         super.onCreate()
         startForeground(NOTIFICATION_ID, buildNotification())
-        displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        displayManager = applicationContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         displayListener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) {
+                selection.removed(displayId)
                 if (displayId == attachedDisplayId) detach("display-removed")
             }
             override fun onDisplayChanged(displayId: Int) {
@@ -196,18 +199,15 @@ class InstrumentMaskService : Service() {
     /** 解析目标屏：优先设置里的 id，否则跟随歌词投射那块屏。 */
     private fun resolveDisplay(prefs: Prefs): Display? {
         val dm = displayManager ?: return null
-        val wanted = prefs.instrumentMaskDisplayId
-        val screens = dm.displays.filter {
-            it.displayId > 0 && it.isValid && it.flags and Display.FLAG_PRIVATE == 0
-        }
-        // 指定屏断开时撤下遮罩，不能转投任意 presentation 屏。
-        if (wanted >= 0) return screens.singleOrNull { it.displayId == wanted }
-        val index = DisplayPicker.pick(
-            IntArray(screens.size) { screens[it].displayId },
-            Array(screens.size) { screens[it].name },
-            prefs.clusterDisplayName, prefs.clusterDisplayId,
-        )
-        return screens.getOrNull(index)
+        // 与歌词在同一全集上选屏，再检查最终目标，避免转投同名屏。
+        val screens = dm.displays.toList()
+        return selection.resolve(prefs.instrumentMaskDisplayId, screens, follow = {
+            DisplayPicker.pick(
+                IntArray(screens.size) { screens[it].displayId },
+                Array(screens.size) { screens[it].name },
+                prefs.clusterDisplayName, prefs.clusterDisplayId,
+            )
+        }) { it.displayId > 0 && it.isValid && it.flags and Display.FLAG_PRIVATE == 0 }
     }
 
     private fun attach(display: Display, maskFile: java.io.File, key: String, reason: String) {
