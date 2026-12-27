@@ -14,6 +14,13 @@ import com.cardesk.launcher.core.log.LogTags
 import com.cardesk.launcher.core.log.Logx
 import com.cardesk.launcher.core.VirtualDisplayIdResolver
 
+/** 不改原事件。整份副本变换保留指针 ID、动作索引及历史采样。 */
+internal fun scaleMapTouch(event: MotionEvent, w: Int, h: Int, dw: Int, dh: Int): MotionEvent {
+    if (w <= 0 || h <= 0 || dw <= 0 || dh <= 0 || (w == dw && h == dh)) return event
+    val matrix = android.graphics.Matrix().apply { setScale(dw.toFloat() / w, dh.toFloat() / h) }
+    return MotionEvent.obtain(event).apply { transform(matrix) }
+}
+
 /**
  * 画中画的「窗口内渲染」宿主（第226轮）。
  *
@@ -431,12 +438,13 @@ class PipMirrorHost(private val context: Context) {
         //   所以从承载面的直接父容器起手就够。）
         (view.parent as? android.view.ViewGroup)?.requestDisallowInterceptTouchEvent(true)
         val out = rescale(event)
-        val raw = invokeReflective(
-            forwarder,
-            "forwardEvent",
-            listOf(out),
-        ) { p -> p.isAssignableFrom(MotionEvent::class.java) }
-        if (out !== event) out.recycle()
+        val raw = try {
+            invokeReflective(forwarder, "forwardEvent", listOf(out)) { p ->
+                p.isAssignableFrom(MotionEvent::class.java)
+            }
+        } finally {
+            if (out !== event) out.recycle()
+        }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             Logx.i(
                 LogTags.NAV_UI,
@@ -452,36 +460,10 @@ class PipMirrorHost(private val context: Context) {
         return true
     }
 
-    /**
-     * 虚拟屏尺寸与 `TextureView` 不一致时按比例换算坐标。
-     *
-     * 一致时**原样返回**（保留多指信息）；不一致时重建一个单指事件。
-     */
     private fun rescale(event: MotionEvent): MotionEvent {
-        val vw = view.width
-        val vh = view.height
-        if (vw <= 0 || vh <= 0) return event
-        val dw = virtualWidth()
-        val dh = virtualHeight()
-        if (dw <= 0 || dh <= 0) return event
-        if (dw == vw && dh == vh) return event
-        val sx = dw.toFloat() / vw
-        val sy = dh.toFloat() / vh
-        val out = MotionEvent.obtain(
-            event.downTime,
-            event.eventTime,
-            event.actionMasked,
-            event.x * sx,
-            event.y * sy,
-            event.metaState,
-        )
-        out.source = event.source
-        return out
+        val (dw, dh) = virtualDisplaySize()
+        return scaleMapTouch(event, view.width, view.height, dw, dh)
     }
-
-    /** 虚拟屏当前尺寸（拿不到就返回 0）。 */
-    private fun virtualWidth(): Int = virtualDisplaySize().first
-    private fun virtualHeight(): Int = virtualDisplaySize().second
 
     private fun virtualDisplaySize(): Pair<Int, Int> {
         val vd = virtualDisplay ?: return 0 to 0

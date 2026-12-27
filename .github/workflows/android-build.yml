@@ -69,6 +69,7 @@ jobs:
             --tests "com.cardesk.launcher.core.perm.*" \
             --tests "com.cardesk.launcher.blind.*" \
             --tests "com.cardesk.launcher.core.log.LogAnalyzerTest" \
+            --tests "com.cardesk.launcher.ui.pip.MapTouchScaleTest" \
             --tests "com.cardesk.launcher.energy.CloudSessionTest"
 
       - name: Run broad unit tests
