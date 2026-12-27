@@ -1,6 +1,10 @@
 package com.cardesk.launcher.core.log
 
 import android.content.Context
+import com.cardesk.launcher.blind.BlindPreviewSettings
+import com.cardesk.launcher.blind.BlindSourcePlan.FirmwareObservation
+import com.cardesk.launcher.core.Prefs
+import com.cardesk.launcher.core.diagnostics.BlindFirmwareReader
 import com.cardesk.launcher.core.AdbBridge
 import com.cardesk.launcher.core.perm.PermCatalog
 import com.cardesk.launcher.core.perm.PermissionCenter
@@ -24,7 +28,7 @@ import java.util.Locale
  */
 object DiagnosticProbe {
 
-    /** 汇总三段运行快照：动力与信号、ADB 与底座、权限实测。 */
+    /** 复用现有健康报告与导出：动力类型、权限以及补盲候选。 */
     fun runtimeSections(context: Context, freshPermissions: Boolean = false): List<Pair<String, String>> {
         val app = context.applicationContext
         val pt = PowertrainService.current(app)
@@ -32,8 +36,18 @@ object DiagnosticProbe {
         return listOf(
             "动力类型" to "类型：${pt.type.label}；来源：${pt.source.label}",
             "权限状态" to permissions.joinToString("\n") { "${it.id.name}：${it.granted}" },
+            "C11 补盲" to blindSection(BlindFirmwareReader.observe(), runCatching {
+                BlindPreviewSettings.decode(Prefs(app).stringValue(BlindPreviewSettings.PREF_KEY, "")).source
+            }.getOrNull()),
         )
     }
+
+    /** Fixed vocabulary only. Current source-only candidate has no OEM runtime or live image.
+     * Include the existing effective preview choice, never raw preference or raw device identity. */
+    internal fun blindSection(observation: FirmwareObservation, source: BlindPreviewSettings.Source?): String =
+        "固件自动匹配：${observation.label}\n" +
+            "视频来源预览偏好：${source?.label ?: "待核实"}\n" +
+            "真实取流：未接通\n原厂共享授权：待核实\n原厂资源归属：待核实"
 
     /** 完整健康自检（阻塞，后台线程调用）：最近落盘日志 + 规则扫描 + 运行快照。 */
     fun runHealthReport(context: Context, freshPermissions: Boolean = false): LogAnalyzer.HealthReport {

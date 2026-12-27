@@ -8,6 +8,7 @@ package com.cardesk.launcher.blind
  * 1. 总开关关闭 → 两侧立即隐藏并清空所有待执行延时；
  * 2. **让位优先级最高**（立即隐藏、不延时）：倒挡 `R`（倒车画面优先）、原厂 360 正在显示
  *    （`oem360Visible`）、开启「P 挡释放」且当前 `P` 挡、总开关关闭；
+ *    未知/陈旧安全信号、未获本次授权、资源归属无法确认、无新鲜帧时也立即隐藏。
  * 3. 否则按需求决定每侧是否该显示：
  *    - 左转向灯 → 左侧；右转向灯 → 右侧；双闪 → 两侧；
  *    - 「常显」（`alwaysShow`）或「窄路辅助」（`narrowMode`）→ 两侧都要；
@@ -37,8 +38,14 @@ object BlindSpotPolicy {
      * @param masterEnabled 「打灯补盲」总开关
      * @param leftTurn 左转向灯亮
      * @param rightTurn 右转向灯亮
-     * @param gear 当前挡位 `D`/`R`/`N`/`P`；`null` = 读不到（不触发让位）
-     * @param oem360Visible 原厂 360（`com.leapmotor.cameraaround`）当前正在显示
+     * @param gear 当前挡位 `D`/`R`/`N`/`P`；未知或非枚举值立即让位
+     * @param oem360Visible 原厂 360 当前正在显示；null = 未核实，立即让位
+     * @param userAuthorized 本次会话已获用户显式授权；不得依据历史持久化设置或安装状态推断
+     * @param safetyEvidenceCurrent 调用方已核实本次转向、挡位及原厂相机/录像优先信号仍新鲜且可用
+     * @param resourceOwnershipConfirmed 调用方已核实本次会话的视频资源归属，未占用原厂资源
+     * @param frameCurrent 当前会话的视频帧新鲜、可显示；旧帧、断流、未知均为 false
+     *
+     * 本类只计算逻辑命令，不获权、取流、开窗或释放实际资源。目前没有真实运行时调用方。
      * @param alwaysShow 「左右常显」
      * @param narrowMode 「窄路辅助」：左右前轮附近同时预览
      * @param pGearRelease 「P 挡释放补盲视频」
@@ -50,7 +57,11 @@ object BlindSpotPolicy {
         val leftTurn: Boolean,
         val rightTurn: Boolean,
         val gear: Char?,
-        val oem360Visible: Boolean,
+        val oem360Visible: Boolean?,
+        val userAuthorized: Boolean = false,
+        val safetyEvidenceCurrent: Boolean = false,
+        val resourceOwnershipConfirmed: Boolean = false,
+        val frameCurrent: Boolean = false,
         val alwaysShow: Boolean = false,
         val narrowMode: Boolean = false,
         val pGearRelease: Boolean = true,
@@ -84,13 +95,16 @@ object BlindSpotPolicy {
         /** 是否有一个待执行的延时收起。 */
         fun hasPendingHide(side: Int): Boolean = side in 0 until SIDE_COUNT && hideAt[side] != PENDING_NONE
 
-        /** 清空全部状态（关闭服务 / 释放资源时调用；不产生命令）。 */
-        fun reset() {
+        /** 清空状态并返回隐藏命令。调用方仍须独立关闭实际窗口和资源，不能仅依赖逻辑状态。 */
+        fun reset(): List<Command> {
+            val commands = ArrayList<Command>(SIDE_COUNT)
             for (i in 0 until SIDE_COUNT) {
+                if (shown[i]) commands.add(hideCommand(i))
                 shown[i] = false
                 showAt[i] = PENDING_NONE
                 hideAt[i] = PENDING_NONE
             }
+            return commands
         }
 
         /**
@@ -103,9 +117,18 @@ object BlindSpotPolicy {
             val showDelay = input.showDelayMs.coerceIn(0, MAX_SHOW_DELAY_MS).toLong()
             val offDelay = input.offDelayMs.coerceIn(0, MAX_OFF_DELAY_MS).toLong()
 
+            val knownGear = when (input.gear) {
+                'P', 'R', 'N', 'D' -> true
+                else -> false
+            }
             val suppress = !input.masterEnabled ||
+                !input.userAuthorized ||
+                !input.safetyEvidenceCurrent ||
+                !input.resourceOwnershipConfirmed ||
+                !input.frameCurrent ||
+                !knownGear ||
                 input.gear == 'R' ||
-                input.oem360Visible ||
+                input.oem360Visible != false ||
                 (input.pGearRelease && input.gear == 'P')
 
             for (side in 0 until SIDE_COUNT) {

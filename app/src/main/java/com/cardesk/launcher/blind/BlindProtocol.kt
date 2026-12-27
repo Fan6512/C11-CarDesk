@@ -59,7 +59,7 @@ object BlindProtocol {
      * 长度按**无符号**大端 32 位解释；负值（最高位为 1）等价于超大长度，交给调用方按类型判非法。
      */
     fun parseLpr1Header(header: ByteArray, offset: Int = 0): Lpr1Header? {
-        if (header.size - offset < LPR1_HEADER_BYTES) return null
+        if (offset < 0 || offset > header.size || header.size - offset < LPR1_HEADER_BYTES) return null
         if (header[offset] != 'L'.code.toByte() ||
             header[offset + 1] != 'P'.code.toByte() ||
             header[offset + 2] != 'R'.code.toByte() ||
@@ -166,7 +166,8 @@ object BlindProtocol {
      * @param slot `[5..8]` 大端当前槽位号（`around` 合法范围 `0 until RING_SLOTS_AROUND`）
      */
     data class RingHead(val sequence: Long, val flag: Int, val slot: Int) {
-        val valid: Boolean get() = flag == 0
+        /** Current C11 around-ring candidate only; no front-ring adapter in this module. */
+        val valid: Boolean get() = flag == 0 && slot in 0 until RING_SLOTS_AROUND
     }
 
     /** 解析 20 字节环影头；长度不足返回 `null`。`[9..19]` 未被 helper 读取，不解析。 */
@@ -259,7 +260,7 @@ object BlindProtocol {
                 if (off == 0 && allowCleanEof) return false
                 throw EOFException("unexpected EOF after $off/${dst.size} bytes")
             }
-            if (n == 0) continue
+            if (n == 0) throw IOException("input made no progress")
             off += n
         }
         return true
