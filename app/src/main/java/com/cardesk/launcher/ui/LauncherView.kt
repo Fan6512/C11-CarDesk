@@ -6282,7 +6282,8 @@ fun toggleCam360() {
                     videoWallpaperView.removeOnLayoutChangeListener(videoLayoutListener)
                     videoWallpaperView.addOnLayoutChangeListener(videoLayoutListener)
                 }
-                videoSurfaceReady = videoSurfaceView.holder.surface.isValid
+                // The holder may not yet have a Surface; keep the pending playback request.
+                videoSurfaceReady = videoSurfaceView.holder.surface?.isValid == true
                 videoSurfaceTexture = videoTextureView.surfaceTexture
             } else {
                 videoLayoutReady = false
@@ -6324,7 +6325,7 @@ fun toggleCam360() {
         if (w <= 0 || h <= 0) return
         if (videoBackend == com.cardesk.launcher.core.VideoWallpaper.BACKEND_SURFACE_VIEW) {
             if (!videoSurfaceReady) return
-            if (!videoSurfaceView.holder.surface.isValid) return
+            if (videoSurfaceView.holder.surface?.isValid != true) return
         } else {
             val st = videoSurfaceTexture ?: return
             runCatching { st.setDefaultBufferSize(w, h) }
