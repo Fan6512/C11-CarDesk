@@ -436,6 +436,10 @@ class LauncherView(context: Context) : FrameLayout(context) {
      */
     private var videoSurfaceReady = false
 
+    // init -> build -> refresh reads attachment before the first onAttachedToWindow.
+    private val videoHostSurface = com.cardesk.launcher.ui.widget.VideoHostSurfaceEpoch()
+    private val videoHostDetached: Boolean get() = !videoHostSurface.attached
+
     /**
      * 当前实际使用的视频层视图（按 [videoBackend] 选，启动时定死）。
      */
@@ -6675,8 +6679,6 @@ fun toggleCam360() {
     )
     private var videoWindowIntent: VideoWindowIntent? = null
     private var videoPlayerPermit: Any? = null
-    private val videoHostSurface = com.cardesk.launcher.ui.widget.VideoHostSurfaceEpoch()
-    private val videoHostDetached: Boolean get() = !videoHostSurface.attached
 
     private fun waitForVideoOwner(generation: Long) {
         if (videoOwnerWaitPost != null) return
