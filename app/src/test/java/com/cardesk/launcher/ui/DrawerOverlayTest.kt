@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import com.cardesk.launcher.MainActivity
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -219,6 +220,27 @@ class DrawerOverlayTest {
         shadowOf(Looper.getMainLooper()).idle()
 
         assertNull("没有浮层时返回键应该把抽屉关掉", drawer.parent)
+    }
+
+    @Test
+    fun `抽屉预热不加载应用且关闭完成后释放应用行`() {
+        val a = activity()
+        injectLauncherApp(a)
+        val launcher = launcherOf(a)
+        val drawer = drawerOf(launcher)
+        fun cells() = findAll(drawer, View::class.java).count { it.tag === DrawerPage.APP_CELL_MARK }
+        assertEquals(0, cells())
+        call(launcher, "showDrawer")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(cells() > 0)
+        call(launcher, "closeDrawer")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, cells())
+        assertNull(drawer.parent)
+        call(launcher, "showDrawer")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(cells() > 0)
     }
 
     // ------------------------------------------------------------ DrawerPage 层
