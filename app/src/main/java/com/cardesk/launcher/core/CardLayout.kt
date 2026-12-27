@@ -247,6 +247,20 @@ object CardLayout {
         defaultSlot(STATUS),
     )
 
+    /** 仅生成预览快照。应用与持久化由用户确认后的调用方负责。 */
+    enum class Preset { CLASSIC, MINIMAL, DRIVING, REST }
+
+    fun preview(preset: Preset): List<Slot> {
+        val order = when (preset) {
+            Preset.CLASSIC -> return active(DEFAULT)
+            Preset.MINIMAL -> listOf(RANGE, MUSIC)
+            Preset.DRIVING -> listOf(RANGE, TRIP_CARD, CLIMATE)
+            Preset.REST -> listOf(MUSIC, CLIMATE, QUICK)
+        }
+        return active(DEFAULT).sortedBy { order.indexOf(it.id).takeIf { i -> i >= 0 } ?: order.size }
+            .map { it.copy(visible = it.id in order) }
+    }
+
     /** 编码成一行：`quick:AUTO:1,music:MEDIUM:1,...`。 */
     fun encode(layout: List<Slot>): String =
         layout.joinToString(",") { "${it.id}:${it.size.name}:${if (it.visible) 1 else 0}" }

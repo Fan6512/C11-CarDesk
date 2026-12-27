@@ -11,6 +11,29 @@ import org.junit.Test
  */
 class CardLayoutTest {
 
+    @Test
+    fun presetPreviewsKeepLiveLayoutUntouched() {
+        val before = CardLayout.encode(CardLayout.DEFAULT)
+        val expected = mapOf(
+            CardLayout.Preset.CLASSIC to listOf("car", "music", "climate", "trip1"),
+            CardLayout.Preset.MINIMAL to listOf("car", "music"),
+            CardLayout.Preset.DRIVING to listOf("car", "trip1", "climate"),
+            CardLayout.Preset.REST to listOf("music", "climate", "quick"),
+        )
+        for (preset in CardLayout.Preset.entries) {
+            val layout = CardLayout.preview(preset)
+            assertEquals(expected.getValue(preset), CardLayout.visible(layout).map { it.id })
+            assertEquals(CardLayout.active(CardLayout.DEFAULT).size, layout.size)
+            assertEquals(layout, CardLayout.active(CardLayout.decode(CardLayout.encode(layout))!!))
+            for (width in listOf(720f, 1080f, 1920f)) {
+                val widths = CardLayout.widths(layout, width, 12f, ::natural)
+                assertTrue(widths.all { it.second.isFinite() && it.second > 0f })
+                assertTrue(widths.sumOf { it.second.toDouble() } + 12 * (widths.size - 1) <= width + 0.01)
+            }
+        }
+        assertEquals(before, CardLayout.encode(CardLayout.DEFAULT))
+    }
+
     private val natural = mapOf(
         CardLayout.QUICK to 338f,
         CardLayout.MUSIC to 338f,
