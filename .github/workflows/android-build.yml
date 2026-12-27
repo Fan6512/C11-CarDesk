@@ -56,6 +56,7 @@ jobs:
             --tests "com.cardesk.launcher.core.log.LogPrivacyTest" \
             --tests "com.cardesk.launcher.core.Camera360PolicyTest" \
             --tests "com.cardesk.launcher.core.BroadcastBoundaryTest" \
+            --tests "com.cardesk.launcher.core.PipResumeWakeTest" \
             --tests "com.cardesk.launcher.core.wheel.LeapKeyGestureTest" \
             --tests "com.cardesk.launcher.core.AutomationEngineTest" \
             --tests "com.cardesk.launcher.core.update.ArtifactPolicyTest" \
