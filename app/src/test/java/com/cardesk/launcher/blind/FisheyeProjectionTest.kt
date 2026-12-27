@@ -2,6 +2,7 @@ package com.cardesk.launcher.blind
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -83,6 +84,18 @@ class FisheyeProjectionTest {
         // zoom=2 时的 0.5 等价于 zoom=1 时的 0.25
         assertEquals(zoomedInHalf.u, zoomed.u, 1e-9)
         assertTrue(zoomed.u < normal.u)
+    }
+
+    @Test
+    fun `validated projection rejects unknown or mismatched calibration and nonfinite arguments`() {
+        assertNull(FisheyeProjection.projectVerifiedScreen(960, 768, false, 0.5, 0.5, 1.0, 1.0))
+        assertNull(FisheyeProjection.projectVerifiedScreen(1280, 960, true, 0.5, 0.5, 1.0, 1.0))
+        assertNull(FisheyeProjection.projectVerifiedScreen(960, 768, true, Double.NaN, 0.5, 1.0, 1.0))
+        assertNull(FisheyeProjection.projectVerifiedScreen(960, 768, true, 1.0, 1.0, Double.MIN_VALUE, 1.0))
+        assertNull(FisheyeProjection.projectVerifiedScreen(960, 768, true, 0.5, 0.5, 1.0, 0.0))
+        val center = FisheyeProjection.projectVerifiedScreen(960, 768, true, 0.5, 0.5, 1.0, 1.0)!!
+        assertEquals(480.0, center.u, eps)
+        assertEquals(384.0, center.v, eps)
     }
 
     @Test

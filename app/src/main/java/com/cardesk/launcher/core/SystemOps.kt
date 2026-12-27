@@ -37,14 +37,21 @@ object SystemOps {
         SYSTEM_UID("系统 uid", null),
     }
 
-    fun isPlatformSigned(context: Context): Boolean = runCatching {
-        val pm = context.packageManager
-        pm.checkSignatures(context.packageName, "android") == PackageManager.SIGNATURE_MATCH
-    }.getOrDefault(false)
+    /** Read-only identity evidence for diagnostics; unknown is not a denial or a grant. */
+    fun platformSignatureStatus(context: Context): Boolean? = runCatching {
+        when (context.packageManager.checkSignatures(context.packageName, "android")) {
+            PackageManager.SIGNATURE_MATCH -> true
+            PackageManager.SIGNATURE_NO_MATCH -> false
+            else -> null
+        }
+    }.getOrNull()
 
-    fun isSystemUid(context: Context): Boolean = runCatching {
+    fun systemUidStatus(context: Context): Boolean? = runCatching {
         context.packageManager.getApplicationInfo(context.packageName, 0).uid == 1000
-    }.getOrDefault(false)
+    }.getOrNull()
+
+    fun isPlatformSigned(context: Context): Boolean = platformSignatureStatus(context) == true
+    fun isSystemUid(context: Context): Boolean = systemUidStatus(context) == true
 
     fun hasPermission(context: Context, permission: String?): Boolean {
         if (permission == null) return true
