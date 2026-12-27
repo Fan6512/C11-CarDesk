@@ -56,28 +56,30 @@ object Camera360Policy {
         var version: Long? = null
             private set
         private var confirmed: String? = null
+        private var closeRevoked = false
 
         fun mayOpen(active: String?) = !active.isNullOrBlank() && !isAroundView(active)
 
         fun launched(write: Long) {
             version = write
+            closeRevoked = false
             confirmed = null
         }
 
         fun observe(active: String?): Long? {
             val write = version ?: return null
             if (active.isNullOrBlank()) {
-                confirmed = null
+                closeRevoked = true
             } else if (!isAroundView(active)) {
                 clear()
                 return write
             } else if (confirmed == null) confirmed = active
-            else if (confirmed != active) clear()
+            else if (confirmed != active) closeRevoked = true
             return null
         }
 
         fun owns(write: Long, active: String?) =
-            version == write && confirmed != null && confirmed == active
+            !closeRevoked && version == write && confirmed != null && confirmed == active
 
         fun clear() {
             version = null

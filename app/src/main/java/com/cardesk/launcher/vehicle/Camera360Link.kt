@@ -99,7 +99,8 @@ object Camera360Link {
             return
         }
         val active = activePackage()
-        if (pkg == null || pkg != active) {
+        if (pkg.isNullOrBlank() || pkg != active) {
+            turnWindow.observe(null)
             turnCameraVersion = null
             return
         }

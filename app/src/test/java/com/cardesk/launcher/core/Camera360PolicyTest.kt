@@ -17,6 +17,25 @@ import org.junit.Test
 class Camera360PolicyTest {
 
     @Test
+    fun ambiguousWindowRevokesCloseUntilNextLaunchButStillReleasesOnExit() {
+        val avm = "com.leapmotor.avm"
+        for (other in listOf("com.leapmotor.aroundview", null)) {
+            val window = Camera360Policy.TurnWindow()
+            window.launched(7)
+            window.observe(avm)
+            assertNull(window.observe(other))
+            assertFalse(window.owns(7, other))
+            window.observe(avm)
+            assertFalse(window.owns(7, avm))
+            assertEquals(7L, window.observe("launcher"))
+            assertNull(window.observe("launcher"))
+            window.launched(8)
+            window.observe(avm)
+            assertTrue(window.owns(8, avm))
+        }
+    }
+
+    @Test
     fun manualAndReopenedWindowsAreNotOwned() {
         val window = Camera360Policy.TurnWindow()
         val avm = "com.leapmotor.avm"

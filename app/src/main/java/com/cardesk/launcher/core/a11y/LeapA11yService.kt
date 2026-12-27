@@ -33,8 +33,8 @@ class LeapA11yService : AccessibilityService() {
         // 第328轮：仪表遮罩要按「指定应用在前台」决定是否显示。无障碍是全系统事件，
         // 这里记下最近一次窗口切换的包名，遮罩服务只读这个 volatile 值即可，
         // 不必再自己起一条轮询（车机后台越轻越好）。
-        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !pkg.isNullOrBlank()) {
-            LeapA11y.lastTopPkg = pkg
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (!pkg.isNullOrBlank()) LeapA11y.lastTopPkg = pkg
             com.cardesk.launcher.vehicle.Camera360Link.onWindowChanged(pkg)
         }
         runCatching { LeapA11y.onEvent(this, pkg, cls) }
