@@ -22,6 +22,33 @@ class Prefs(context: Context) {
 
     private val sp: SharedPreferences = sharedPrefsFor(context)
 
+    /** 只包含布局和外观，禁止把账号、权限、设备 ID 或车控偏好带到另一辆车。 */
+    internal fun exportDesktopProfile(): String? {
+        val saved = sp.getString(CardLayout.KEY, null)
+        val layout = if (saved == null) CardLayout.DEFAULT else {
+            if (!flag(CardLayout.MIGRATE_QUICK_KEY, false) || !flag(CardLayout.MIGRATE_SIZES_KEY, false) ||
+                !flag(CardLayout.MIGRATE_SWAP_KEY, false)) return null
+            CardLayout.decode(saved) ?: return null
+        }
+        return DesktopProfile(layout, cardOpacity, dockOpacity, cardRadius).encode()
+            .takeIf { DesktopProfile.decode(it) != null }
+    }
+
+    /** 仅供用户确认后调用。验证通过才以一次编辑写入，现有 UI 未接入。 */
+    internal fun importDesktopProfile(raw: String): Boolean {
+        val profile = DesktopProfile.decode(raw) ?: return false
+        sp.edit()
+            .putString(CardLayout.KEY, CardLayout.encode(profile.layout))
+            .putBoolean(CardLayout.MIGRATE_QUICK_KEY, true)
+            .putBoolean(CardLayout.MIGRATE_SIZES_KEY, true)
+            .putBoolean(CardLayout.MIGRATE_SWAP_KEY, true)
+            .putInt("card_opacity", profile.cards)
+            .putInt("dock_opacity", profile.dock)
+            .putInt("card_radius", profile.radius)
+            .apply()
+        return true
+    }
+
     // ------------------------------------------------------------------ 车控快捷键
 
     /**
@@ -2205,6 +2232,29 @@ class Prefs(context: Context) {
                 cachedAppContext = app
                 cachedSp = it
             }
+        }
+    }
+}
+
+internal data class DesktopProfile(
+    val layout: List<CardLayout.Slot>, val cards: Int, val dock: Int, val radius: Int,
+) {
+    fun encode() = "C11-v1|$cards|$dock|$radius|${CardLayout.encode(layout)}"
+
+    companion object {
+        fun decode(raw: String): DesktopProfile? {
+            if (raw.length > 512) return null
+            val parts = raw.split('|', limit = 6)
+            if (parts.size != 5 || parts[0] != "C11-v1") return null
+            val cards = parts[1].toIntOrNull() ?: return null
+            val dock = parts[2].toIntOrNull() ?: return null
+            val radius = parts[3].toIntOrNull() ?: return null
+            if (cards != CardStyle.clampOpacity(cards) || dock != CardStyle.clampOpacity(dock) ||
+                radius != CardStyle.clampRadius(radius)) return null
+            val layout = CardLayout.decode(parts[4]) ?: return null
+            if (CardLayout.active(layout).none { it.visible }) return null
+            // 本地旧偏好允许补缺，外部文件必须完整，拒绝多余字段和隐式修复。
+            return DesktopProfile(layout, cards, dock, radius).takeIf { it.encode() == raw }
         }
     }
 }
