@@ -90,17 +90,7 @@ object FloatMap {
      */
     private val lastRect = Collections.synchronizedMap(mutableMapOf<String, Rect>())
 
-    /**
-     * 当前贴在地图卡片上的悬浮地图包名（第339轮）。
-     *
-     * 用于仪表遮罩判定「CarLife 正悬浮在桌面上」：CarLife 悬浮时桌面在前台，
-     * 无障碍读到的 `lastTopPkg` 是桌面自身而不是 CarLife，光看前台包名会把遮罩收掉。
-     * [place] 成功时写入，[close] 收起该包时清空。
-     */
-    @Volatile
-    var shownPkg: String = ""
-        private set
-
+    // No global shown-package flag: a dispatched broadcast does not confirm visibility.
     fun protocol(context: Context, pkg: String?): Protocol {
         if (pkg.isNullOrEmpty()) return Protocol.None
         cache[pkg]?.let { return it }
@@ -138,9 +128,8 @@ object FloatMap {
         val last = lastRect[pkg]
         if (last != null && last != rect) {
             // 只发 close，不动 lastRect（马上会重新写）。
-            sendClose(context, pkg, mode)
+            if (!sendClose(context, pkg, mode)) return false
         }
-        lastRect[pkg] = Rect(rect)
         val intent = Intent(if (mode == Protocol.Legacy) LEGACY else PLUS_SHOW).setPackage(pkg)
         if (mode == Protocol.Legacy) {
             intent.putExtra("KEY_CMD", 0)
@@ -168,7 +157,7 @@ object FloatMap {
         }
         return runCatching {
             context.sendBroadcast(intent)
-            shownPkg = pkg
+            lastRect[pkg] = Rect(rect)
             true
         }.getOrElse { error ->
             Logx.w(LogTags.NAV_UI, "悬浮地图：广播被拒", error, "action" to intent.action)
@@ -177,34 +166,24 @@ object FloatMap {
     }
 
     /** 收起悬浮窗（离开导航页 / 换模式时必须调，不然它会一直盖在桌面上）。 */
-    fun close(context: Context, pkg: String?) {
-        if (pkg.isNullOrEmpty()) return
-        if (shownPkg == pkg) shownPkg = ""
+    fun close(context: Context, pkg: String?): Boolean {
+        if (pkg.isNullOrEmpty()) return true
         // 收起后矩形缓存就没意义了：下次贴回来必须按当时的框重新 show。
-        lastRect.remove(pkg)
         val mode = protocol(context, pkg)
-        if (mode == Protocol.None) return
-        sendClose(context, pkg, mode)
-        Logx.i(LogTags.NAV_UI, "悬浮地图：收起", "pkg" to pkg)
+        if (mode == Protocol.None || !sendClose(context, pkg, mode)) return false
+        lastRect.remove(pkg)
+        Logx.i(LogTags.NAV_UI, "悬浮地图：已发送收起请求", "pkg" to pkg)
+        return true
     }
 
     /** 只发收起广播（[close] 与 place 的「改大小」共用）。 */
-    private fun sendClose(context: Context, pkg: String, mode: Protocol) {
+    private fun sendClose(context: Context, pkg: String, mode: Protocol): Boolean {
         val intent = Intent(if (mode == Protocol.Legacy) LEGACY else PLUS_CLOSE).setPackage(pkg)
         if (mode == Protocol.Legacy) intent.putExtra("KEY_CMD", 1)
-        runCatching { context.sendBroadcast(intent) }
+        return runCatching { context.sendBroadcast(intent); true }.getOrDefault(false)
     }
 
-    /**
-     * 「高德现在活着吗」——用它的触摸桥服务做探针。
-     *
-     * 普通应用在 Android 5 以后看不到别人的进程（`getRunningAppProcesses` 只回自己的），
-     * 而悬浮窗的接收器是**高德进程里**动态注册的：进程没起来，广播就没人接。
-     * 这个服务在高德进程活着时才能被 bind 到，正好当探针；`BIND_AUTO_CREATE` 还会顺手
-     * 把进程拉起来 —— 但**不会**把高德的界面推到前台，比 `startActivity` 温和。
-     *
-     * 返回 false 只代表「没探到」，不代表悬浮一定不行：接下来还会走「拉起 + 回桌面」那条路。
-     */
+    /** A non-creating probe. Denial/timeout means unknown; never wake an activity solely on that basis. */
     fun probeAlive(context: Context, pkg: String, timeoutMs: Long = 1_400): Boolean {
         val latch = CountDownLatch(1)
         val connection = object : ServiceConnection {
@@ -229,12 +208,12 @@ object FloatMap {
             Intent("com.car.leapbridge.BIND")
                 .setClassName(pkg, "com.autonavi.amapauto.adapter.internal.AmapAutoService")
         }
-        val flags = if (isCarLifePkg) 0 else Context.BIND_AUTO_CREATE
+        val flags = 0 // Verify without starting the target service.
         val bound = runCatching {
             context.bindService(intent, connection, flags)
         }.getOrDefault(false)
-        val alive = if (bound) latch.await(timeoutMs, TimeUnit.MILLISECONDS) else false
-        if (bound) runCatching { context.unbindService(connection) }
+        val alive = try { bound && latch.await(timeoutMs, TimeUnit.MILLISECONDS) }
+            finally { if (bound) runCatching { context.unbindService(connection) } }
         Logx.d(LogTags.NAV_UI, "悬浮地图：进程探针", "pkg" to pkg, "bound" to bound, "alive" to alive)
         return alive
     }
@@ -246,15 +225,8 @@ object FloatMap {
         return runCatching { context.startActivity(intent); true }.getOrDefault(false)
     }
 
-    /**
-     * 回到**我们的桌面**，地图的浮窗留在原地。
-     *
-     * 第323轮：不再只发 `CATEGORY_HOME` —— 它交给系统解析「默认桌面」，
-     * 这台车上若默认桌面不是 CarDesk（或者被原车桌面接管），就会回到别处，
-     * 我们的导航页收不到 `onActivityStarted`，悬浮窗也就贴不回来。
-     * 改成明确拉起自己的 `MainActivity`（singleTask），失败才退回 `CATEGORY_HOME`。
-     */
-    fun goHome(context: Context) {
+    /** Return only to our own activity on the original, independently verified center screen. */
+    fun goHome(context: Context, screen: Int): Boolean {
         val self = Intent(Intent.ACTION_MAIN)
             .setClassName(context.packageName, "com.cardesk.launcher.MainActivity")
             .addFlags(
@@ -262,12 +234,9 @@ object FloatMap {
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
             )
-        if (runCatching { context.startActivity(self); true }.getOrDefault(false)) return
-        runCatching {
-            val home = Intent(Intent.ACTION_MAIN)
-            home.addCategory(Intent.CATEGORY_HOME)
-            home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(home)
-        }
+        return runCatching {
+            val options = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(screen)
+            context.startActivity(self, options.toBundle()); true
+        }.getOrDefault(false)
     }
 }

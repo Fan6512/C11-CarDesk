@@ -918,8 +918,11 @@ class NavPage(context: Context, private var pal: Palette) : FrameLayout(context)
                 mapCard.bringChildToFront(mapSlot)
                 if (::pipDots.isInitialized) mapCard.bringChildToFront(pipDots)
             }
-            // 第335轮：只走悬浮（内嵌路径已删除）。
-            mapSlot.configure(NavMapSlot.Mode.FLOAT, pkg, pageVisible)
+            mapSlot.onChooseFloat = {
+                prefs.navMapMode = "float"
+                applyMapMode("float", pkg, true)
+            }
+            mapSlot.configure(if (mode == "embed") NavMapSlot.Mode.EMBED else NavMapSlot.Mode.FLOAT, pkg, pageVisible)
         } else {
             if (mapModeIsAlt()) mapSlot.release()
             mapSlot.visibility = View.GONE
@@ -948,8 +951,8 @@ class NavPage(context: Context, private var pal: Palette) : FrameLayout(context)
     }
 
     /** 切页时把「导航页现在看不看得见」转给地图卡（悬浮窗只在看得见时贴）。 */
-    fun setMapPageVisible(visible: Boolean) {
-        if (mapModeIsAlt()) mapSlot.setPageVisible(visible)
+    fun setMapPageVisible(visible: Boolean, hostStopped: Boolean = false) {
+        if (mapModeIsAlt()) mapSlot.setPageVisible(visible, hostStopped)
     }
 
     /**
