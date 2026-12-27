@@ -9,6 +9,20 @@ import org.junit.Test
 class PipResumeWakeTest {
 
     @Test
+    fun onlyUniqueConfirmedTopCanWake() {
+        val map = PipResumeWake.StackTarget(12, 3, "map", listOf(42), listOf("map/.Home"))
+        fun pick(vararg stacks: PipResumeWake.StackTarget) =
+            PipResumeWake.pickStackOnDisplay(3, "map", stacks.toList())
+        assertNull(pick(map.copy(topPackage = "other")))
+        assertNull(pick(map.copy(topPackage = null)))
+        assertNull(pick(map.copy(stackId = -1)))
+        assertNull(pick(map.copy(taskIds = listOf(-1))))
+        assertNull(pick(map, map.copy(stackId = 13)))
+        assertNull(PipResumeWake.pickStackOnDisplay(3, "", listOf(map)))
+        assertEquals(PipResumeWake.PickedStack(12, 42), pick(map, map.copy(displayId = 4)))
+    }
+
+    @Test
     fun `never picks display 0 or invalid display id`() {
         val stacks = listOf(
             PipResumeWake.StackTarget(

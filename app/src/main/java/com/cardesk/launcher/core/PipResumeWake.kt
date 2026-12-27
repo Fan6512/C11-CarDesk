@@ -109,17 +109,12 @@ object PipResumeWake {
         stacks: List<StackTarget>,
     ): PickedStack? {
         if (ourDisplayId == null || ourDisplayId <= 0) return null
-        val onOurs = stacks.filter { it.displayId == ourDisplayId && it.taskIds.isNotEmpty() }
-        if (onOurs.isEmpty()) return null
-        val matched = if (pkg.isNotBlank()) {
-            onOurs.firstOrNull { stack ->
-                stack.topPackage == pkg ||
-                    stack.taskNames.any { it == pkg || it.startsWith("$pkg/") }
-            }
-        } else {
-            null
-        }
-        val chosen = matched ?: onOurs.first()
+        if (pkg.isBlank()) return null
+        // 只唤醒已确认的栈顶。历史任务或同屏其它应用不能证明当前归属。
+        val chosen = stacks.singleOrNull { stack ->
+            stack.displayId == ourDisplayId && stack.stackId >= 0 &&
+                stack.taskIds.lastOrNull()?.let { it >= 0 } == true && stack.topPackage == pkg
+        } ?: return null
         return PickedStack(
             stackId = chosen.stackId,
             topTaskId = chosen.taskIds.lastOrNull(),
