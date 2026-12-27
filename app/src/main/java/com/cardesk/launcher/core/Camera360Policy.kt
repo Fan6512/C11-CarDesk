@@ -51,6 +51,40 @@ object Camera360Policy {
     internal fun isAroundView(pkg: String?): Boolean =
         pkg == "com.leapmotor.aroundview" || pkg == "com.leapmotor.avm"
 
+    /** 只有本次自动启动后确认进入且未离开的环影窗口可以被延迟关闭。 */
+    internal class TurnWindow {
+        var version: Long? = null
+            private set
+        private var confirmed: String? = null
+
+        fun mayOpen(active: String?) = !active.isNullOrBlank() && !isAroundView(active)
+
+        fun launched(write: Long) {
+            version = write
+            confirmed = null
+        }
+
+        fun observe(active: String?): Long? {
+            val write = version ?: return null
+            if (active.isNullOrBlank()) {
+                confirmed = null
+            } else if (!isAroundView(active)) {
+                clear()
+                return write
+            } else if (confirmed == null) confirmed = active
+            else if (confirmed != active) clear()
+            return null
+        }
+
+        fun owns(write: Long, active: String?) =
+            version == write && confirmed != null && confirmed == active
+
+        fun clear() {
+            version = null
+            confirmed = null
+        }
+    }
+
     internal fun canCloseTurnCamera(
         ownsCamera: Boolean, gear: Char?, radarActive: Boolean, lampActive: Boolean,
     ): Boolean = ownsCamera && gear == 'D' && !radarActive && !lampActive

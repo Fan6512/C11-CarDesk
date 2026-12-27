@@ -83,6 +83,33 @@ object Camera360Link {
     private var lastWriteSignature: String? = null
     private var lastWriteAt = 0L
 
+    private val turnWindow = Camera360Policy.TurnWindow()
+    private var windowSource: VehicleGateway? = null
+
+    private fun activePackage(): String? = runCatching {
+        val node = com.cardesk.launcher.core.a11y.LeapA11y.service?.rootInActiveWindow
+        try { node?.packageName?.toString() } finally { node?.recycle() }
+    }.getOrNull()
+
+    internal fun onWindowChanged(pkg: String?) {
+        val source = windowSource ?: return
+        if (source !== currentGateway() || turnWindow.version != VehicleController.camera360WriteVersion()) {
+            windowSource = null
+            turnWindow.clear()
+            return
+        }
+        val active = activePackage()
+        if (pkg == null || pkg != active) {
+            turnCameraVersion = null
+            return
+        }
+        turnWindow.observe(active)?.let { write ->
+            VehicleController.forgetTurnWindow(source, write)
+            turnCameraVersion = null
+            windowSource = null
+        }
+    }
+
     private var turnCameraVersion: Long? = null
     private var turnLampActive = false
     private var turnSource: VehicleGateway? = null
@@ -99,15 +126,19 @@ object Camera360Link {
         if (!started || prefs?.camera360TurnLogEnabled != true || source !== currentGateway()) return@Runnable
         // 零跑的关窗会发返回操作，不能仅凭之前的启动成功回执关闭其它前台应用。
         if (source is com.cardesk.launcher.vehicle.leap.LeapmotorGateway) {
-            val active = runCatching {
-                com.cardesk.launcher.core.a11y.LeapA11y.service?.rootInActiveWindow?.packageName?.toString()
-            }.getOrNull()
-            if (!Camera360Policy.isAroundView(active)) return@Runnable
+            val active = activePackage()
+            if (!turnWindow.owns(version, active)) {
+                if (turnWindow.mayOpen(active)) onWindowChanged(active)
+                return@Runnable
+            }
         }
         val ownsCamera = VehicleController.is360On && version == VehicleController.camera360WriteVersion()
         val gear = if (turnDriveConfirmed(source, ctx)) 'D' else null
         if (Camera360Policy.canCloseTurnCamera(ownsCamera, gear, radarActive, turnLampActive)) {
-            VehicleController.set360(false)
+            if (VehicleController.set360(false)) {
+                turnWindow.clear()
+                windowSource = null
+            }
         }
     }
 
@@ -137,12 +168,20 @@ object Camera360Link {
                 return@post
             }
             if (active) {
+                if (source is com.cardesk.launcher.vehicle.leap.LeapmotorGateway) {
+                    val activePkg = activePackage()
+                    if (!turnWindow.mayOpen(activePkg)) return@post
+                    onWindowChanged(activePkg)
+                }
                 if (!turnDriveConfirmed(source, ctx) ||
                     VehicleController.is360On || radarActive) return@post
                 if (VehicleController.set360(true)) {
                     turnCameraVersion = VehicleController.camera360WriteVersion()
                     // 零跑仅拉起原厂环影应用，没有确认视角写入的车控接口。
-                    if (source !is com.cardesk.launcher.vehicle.leap.LeapmotorGateway) {
+                    if (source is com.cardesk.launcher.vehicle.leap.LeapmotorGateway) {
+                        windowSource = source
+                        turnWindow.launched(VehicleController.camera360WriteVersion())
+                    } else {
                         scheduleView(p.camera360LampView, p.camera360DelayMs)
                     }
                 }

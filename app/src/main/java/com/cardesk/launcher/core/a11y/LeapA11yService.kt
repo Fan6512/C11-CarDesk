@@ -35,6 +35,7 @@ class LeapA11yService : AccessibilityService() {
         // 不必再自己起一条轮询（车机后台越轻越好）。
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !pkg.isNullOrBlank()) {
             LeapA11y.lastTopPkg = pkg
+            com.cardesk.launcher.vehicle.Camera360Link.onWindowChanged(pkg)
         }
         runCatching { LeapA11y.onEvent(this, pkg, cls) }
     }
@@ -45,6 +46,7 @@ class LeapA11yService : AccessibilityService() {
         // 窗口必须跟着服务一起撤：无障碍被关掉后继续留着的浮窗点不动，比没有更糟。
         runCatching { com.cardesk.launcher.core.overlay.OverlayGestures.detachAll() }
         LeapA11y.detach(this)
+        com.cardesk.launcher.vehicle.Camera360Link.onWindowChanged(null)
         super.onDestroy()
     }
 }

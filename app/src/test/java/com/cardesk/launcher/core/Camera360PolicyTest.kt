@@ -17,6 +17,27 @@ import org.junit.Test
 class Camera360PolicyTest {
 
     @Test
+    fun manualAndReopenedWindowsAreNotOwned() {
+        val window = Camera360Policy.TurnWindow()
+        val avm = "com.leapmotor.avm"
+        assertFalse(window.mayOpen(avm))
+        assertFalse(window.mayOpen(null))
+        assertTrue(window.mayOpen("launcher"))
+        window.launched(9)
+        assertFalse(window.owns(9, avm))
+        assertNull(window.observe(avm))
+        assertTrue(window.owns(9, avm))
+        assertFalse(window.owns(10, avm))
+        assertEquals(9L, window.observe("launcher"))
+        assertNull(window.observe(avm))
+        assertFalse(window.owns(9, avm))
+        assertTrue(window.mayOpen("launcher"))
+        window.launched(11)
+        window.observe(avm)
+        assertTrue(window.owns(11, avm))
+    }
+
+    @Test
     fun turnCameraRejectsStaleOrConflictingGearAndForeignWindows() {
         val key = com.cardesk.launcher.vehicle.signal.SignalKey.GEAR
         val local = com.cardesk.launcher.vehicle.signal.SignalOrigin.LOCAL_LOG
