@@ -31,3 +31,21 @@
 ## 如何判断更高效
 
 相同固件、车况与前台时长下对比原 3 秒采集、订阅加快照核验。分别记录每分钟快照请求量、有效值变化到显示的 p50/p95、CPU、唤醒次数、过期比例、断线回退和恢复时间。额外订阅可能增加负载，未测量前不宣称节能。一个桌面进程只需一份数据，由 VehicleSignalHub 分发，基座仍独立安装运行。
+
+## 合成消息回放与桌面回归
+
+离线用 JDK 17 直接运行本机只读 C11CarTool 副本中的纯 Java 类，没有连接 HTTP 服务或真实车辆。ActiveLinkManager 的 Git blob 与上述上游提交相同，VehicleSignalNormalizer 是本地版本，未将其等同于最新 APK。
+
+| 类 | 实测 Git blob |
+|---|---|
+| ActiveLinkManager | 518cab1b722024835fab94b25b4a887f5de1c307 |
+| VehicleSignalNormalizer | 39dd3afa7d7b9d85e5fa74110981026eeae5f818 |
+| MiniJson | 8fcc8748494b9359af227827730f4996dd8f1d3b |
+
+- 在独立内存会话订阅 signal.turn 和只含 speed 的 5 Hz telemetry.vehicle。合成左右开关变化，依次收到 left、hazard、right、off。
+- 提交 speed=42，250 ms 后只更新 steeringAngle。两个遥测帧的 data 相同，后一个帧的 ts 更新，而 telemetryFieldUpdatedAt("speed") 保持不变。只过滤订阅字段仍会重复收到旧值，不能靠发送时间判断车速新鲜。
+- 续租成功。断开后发布转向事件，携最后一个 event 游标重连。收到的重放事件序号比新 hello.seq 小，比旧游标大。注销后旧会话无法再次连接。
+
+桌面侧运行 `./gradlew :app:testDebugUnitTest --tests com.cardesk.launcher.vehicle.signal.PrivilegeLiveSchemaTest`。回归用例拒绝把遥测帧和转向事件当成快照，通过带 speedMs 的快照核验同一车速不会续期、不会成为控制输入。
+
+本研究没有在桌面建立 SSE 连接。真实 HTTP 认证、后台保活、丢包恢复、实车视频和性能均未验证。
