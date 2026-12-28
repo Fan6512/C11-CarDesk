@@ -70,15 +70,10 @@ internal object ClearDashboard {
         }
     }
 
-    private class Panel(context: Context, val target: Display, val detailed: Boolean) :
-        View(context), DisplayManager.DisplayListener {
+    private class Panel(context: Context, val target: Display, detailed: Boolean) :
+        Face(context, detailed), DisplayManager.DisplayListener {
         val manager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         private val displays = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-        private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textAlign = Paint.Align.CENTER
-            setShadowLayer(4f, 0f, 1f, Color.BLACK)
-        }
-        private val accent = Color.rgb(89, 235, 214)
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
@@ -104,6 +99,21 @@ internal object ClearDashboard {
         override fun onDisplayChanged(id: Int) {
             if (target.displayId == id && !target.isValid) stop()
         }
+    }
+
+    // 设置预览只共享画面，不创建投屏窗口或注册副屏监听。
+    internal open class Face(context: Context, detailed: Boolean) : View(context) {
+        var detailed = detailed
+            set(value) {
+                field = value
+                invalidate()
+            }
+
+        private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+        }
+        private val accent = Color.rgb(89, 235, 214)
 
         override fun onDraw(canvas: Canvas) {
             val now = System.currentTimeMillis()

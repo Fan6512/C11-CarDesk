@@ -4677,6 +4677,12 @@ class SettingsOverlay(
             ClearDashboard.stop()
             Toast.makeText(context, "已停止仪表主题", Toast.LENGTH_SHORT).show()
         }, onRight = { select("dashboard") })
+        val preview = ClearDashboard.Face(context, detailed = false).apply {
+            background = Ui.round(0xFF102131.toInt(), ROW_RADIUS, 1f, Skin.GLASS_STROKE)
+        }
+        dropdownRow("本机预览", listOf("简约", "全量"), 0) { preview.detailed = it == 1 }
+        hostCol.addView(preview, LinearLayout.LayoutParams(-1, sc(220)))
+        note("预览使用当前车况。深色底仅供预览，切换预览不会更改副屏。")
         val manager = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
         val targets = manager.displays.filter { it.displayId > 0 && it.isValid }
         if (targets.isEmpty()) note("未检测到副屏，连接后请刷新。")
