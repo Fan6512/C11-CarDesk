@@ -17,6 +17,30 @@ class PrivilegeLiveSchemaTest {
         "fieldAgeMs" to mapOf("speedMs" to speedAge, "gearMs" to gearAge, "turnMs" to 100),
     )
 
+    @Test fun telemetryResentAfterSteeringChangeCannotRefreshSpeed() {
+        val engine = SignalFusionEngine()
+        val speed = SignalKey.SPEED_KMH
+        val resentAt = now + 250
+        // ActiveLink may resend filtered speed when a different telemetry field changes.
+        val frame = mapOf("type" to "telemetry", "topic" to "telemetry.vehicle",
+            "seq" to 9L, "ts" to resentAt, "data" to mapOf("speed" to 42.5))
+        assertNull(PrivilegeLiveSchema.parse(frame, resentAt))
+        val turn = mapOf("type" to "event", "topic" to "signal.turn", "seq" to 10L,
+            "ts" to resentAt, "value" to "left")
+        assertNull(PrivilegeLiveSchema.parse(turn, resentAt))
+
+        fun verifySnapshot(at: Long) {
+            val snapshot = PrivilegeLiveSchema.parse(fixture(ts = at, speedAge = at - now), at)
+            assertTrue(engine.replacePrivilegeLive(snapshot, at))
+        }
+        verifySnapshot(now)
+        verifySnapshot(resentAt)
+        assertEquals(now, engine.resolveForDisplay(speed, resentAt)?.timestampMs)
+        assertNull(engine.resolve(speed, resentAt))
+        verifySnapshot(now + speed.staleMs + 1)
+        assertNull(engine.resolveForDisplay(speed, now + speed.staleMs + 1))
+    }
+
     @Test fun actualEnvelopeUsesSenderAgeAndOnlyDisplayCandidate() {
         val engine = SignalFusionEngine()
         val response = fixture()
