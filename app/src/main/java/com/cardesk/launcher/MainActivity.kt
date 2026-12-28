@@ -988,6 +988,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        com.cardesk.launcher.cluster.ClearDashboard.stop()
         mainHandler.removeCallbacksAndMessages(null)
         runCatching { com.cardesk.launcher.ui.LanTransferServer.stop() }
         runCatching { com.cardesk.launcher.core.dock.GlobalDockService.setSuppressed(false) }
