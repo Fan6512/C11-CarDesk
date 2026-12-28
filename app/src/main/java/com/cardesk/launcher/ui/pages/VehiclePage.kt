@@ -127,6 +127,7 @@ class VehiclePage(context: Context, private val pal: Palette) : FrameLayout(cont
      * 转向灯（`eventId 9106/9107`）是日志里真有的信号，换上来才有用。
      */
     private val turnValue: TextView
+    private val steeringReference: TextView
 
     /** 「近光灯」读数（原「车内 AQI」，同 [turnValue] 的理由）。 */
     private val beamValue: TextView
@@ -282,11 +283,9 @@ class VehiclePage(context: Context, private val pal: Palette) : FrameLayout(cont
         )
         range.addView(valueRow, Ui.frame(436, 92, Gravity.TOP or Gravity.START, 26, 56))
 
-        // 指标明细：油量、总里程、平均油耗、保养里程、车速、电瓶电压、PM2.5、AQI、海拔
         val metricTop = 176
-        // 第三百四十轮：多了「瞬时功率」一行，行距从 64 收到 58 ——
-        // 10 行 = 176 + 9×58 + 44 = 742，仍在 786 的卡内，且行间距还有 14px。
-        val metricStep = 58
+        // 11 行结束于 176 + 10 × 54 + 44 = 760，保留卡片底部间距。
+        val metricStep = 54
         fun addMetricRow(
             index: Int,
             key: String,
@@ -320,6 +319,7 @@ class VehiclePage(context: Context, private val pal: Palette) : FrameLayout(cont
         turnValue = addMetricRow(7, "转向灯", 20f, 18f)
         beamValue = addMetricRow(8, "近光灯", 20f, 18f)
         altitudeValue = addMetricRow(9, "海拔", 20f, 18f).apply { minWidth = 110 }
+        steeringReference = addMetricRow(10, "基座参考", 18f, 18f)
 
         /* ---------- 中列：车况与胎压（画板 552,71 / 782×786） ---------- */
         val model = card()
@@ -643,7 +643,8 @@ class VehiclePage(context: Context, private val pal: Palette) : FrameLayout(cont
             } ?: "--",
         )
         // 2.0.58：转向灯 / 近光灯（原 PM2.5 / AQI —— 零跑没有空气质量服务）。
-        // 转向灯是左右两态，两个同时闪时显示「双闪」。
+        // 基座提供转向开关组合值，与本地灯态分开显示。
+        setTextIfChanged(steeringReference, com.cardesk.launcher.vehicle.signal.VehicleSignalHub.steeringForDisplay() ?: "--")
         setTextIfChanged(
             turnValue,
             when {

@@ -49,6 +49,12 @@ object VehicleSignalHub {
     private var lastLiveSummary: String = "未请求"
 
     @Volatile
+    private var liveSnapshot: PrivilegeLiveSchema.Snapshot? = null
+
+    fun steeringForDisplay(nowMs: Long = System.currentTimeMillis()): String? =
+        liveSnapshot?.steeringSummary(nowMs)
+
+    @Volatile
     private var lastLiveKeys: Set<String> = emptySet()
 
     @Volatile
@@ -125,9 +131,7 @@ object VehicleSignalHub {
         // lack per-field age and cannot refresh a fused signal. Settings.Global reads above stay.
         val online = runCatching { PrivilegeBridge.online() }.getOrDefault(false)
         val live = if (online) runCatching { PrivilegeBridge.stateLive(LIVE_HTTP_TIMEOUT_MS) }.getOrNull() else null
-        val receivedAt = System.currentTimeMillis()
-        val snapshot = PrivilegeLiveSchema.parse(live?.liveFields(), receivedAt)
-        val accepted = engine.replacePrivilegeLive(snapshot, receivedAt)
+        val accepted = acceptLive(live, System.currentTimeMillis())
         lastLiveKeys = live?.keys()?.asSequence()?.filter {
             it in setOf("success", "source", "ts", "daemonActive", "fieldAgeMs", "signals", "telemetry", "schemaVersion")
         }?.toSet() ?: emptySet()
@@ -260,15 +264,22 @@ object VehicleSignalHub {
         return s.toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 
+    internal fun acceptLive(live: JSONObject?, receivedAt: Long): Boolean {
+        val snapshot = PrivilegeLiveSchema.parse(live?.liveFields(), receivedAt)
+        val accepted = engine.replacePrivilegeLive(snapshot, receivedAt)
+        liveSnapshot = if (accepted) snapshot else null
+        return accepted
+    }
+
     /** Only decode the actual known envelope and the three documented nested objects. */
     private fun JSONObject.liveFields(): Map<String, Any?> = buildMap {
         for (key in listOf("success", "source", "ts", "daemonActive", "schemaVersion")) {
             if (has(key)) put(key, opt(key))
         }
         for ((key, fields) in listOf(
-            "telemetry" to listOf("gear", "speed"),
-            "signals" to listOf("signal.gear"),
-            "fieldAgeMs" to listOf("gearMs", "speedMs"),
+            "telemetry" to listOf("gear", "speed", "steeringAngle"),
+            "signals" to listOf("signal.gear", "signal.turn"),
+            "fieldAgeMs" to listOf("gearMs", "speedMs", "turnMs", "steeringMs"),
         )) {
             val obj = optJSONObject(key) ?: continue
             put(key, fields.associateWith { obj.opt(it) })
