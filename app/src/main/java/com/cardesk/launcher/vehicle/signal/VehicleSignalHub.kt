@@ -12,6 +12,10 @@ import com.cardesk.launcher.vehicle.leap.LeapState
 import com.cardesk.launcher.vehicle.leap.LeapmotorGateway
 import com.cardesk.launcher.vehicle.leap.LogFileChannel
 import com.cardesk.launcher.vehicle.leap.PrivilegeBridge
+import com.cardesk.launcher.core.HomeForeground
+import android.os.SystemClock
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -36,6 +40,30 @@ object VehicleSignalHub {
     private const val INVALID_SETTING = -999
 
     private val started = AtomicBoolean(false)
+    private val refreshHints = ArrayBlockingQueue<Unit>(1)
+    @Volatile private var streamStatus = "轮询"
+    @Volatile private var retryAfter = 0L
+    private var reader: Thread? = null
+
+    // Only the existing sampler starts sessions. A slow reader cannot stall local or cloud sampling.
+    private fun ensureStream(pkg: String) {
+        if (!HomeForeground.isOnScreen || reader?.isAlive == true ||
+            SystemClock.elapsedRealtime() < retryAfter || !runCatching { PrivilegeBridge.online() }.getOrDefault(false)) return
+        reader = Thread({
+            streamStatus = "连接中"
+            try {
+                PrivilegeStream().listen(pkg, { HomeForeground.isOnScreen }) {
+                    streamStatus = "已订阅"
+                    refreshHints.offer(Unit)
+                }
+                streamStatus = "轮询"
+            } catch (_: Exception) {
+                // Exceptions may contain a session URL. Do not put them in logs.
+                streamStatus = "订阅不可用，继续轮询"
+                retryAfter = SystemClock.elapsedRealtime() + 30_000
+            }
+        }, "privilege-display").apply { isDaemon = true; start() }
+    }
 
     val engine = SignalFusionEngine()
 
@@ -73,12 +101,19 @@ object VehicleSignalHub {
         Thread({
             while (!Thread.currentThread().isInterrupted) {
                 try {
-                    val t0 = System.currentTimeMillis()
-                    lastLoopAtMs = t0
+                    val t0 = SystemClock.elapsedRealtime()
+                    lastLoopAtMs = System.currentTimeMillis()
                     sampleLocalOnce(app)
                     sampleCloudOnce()
-                    val cost = System.currentTimeMillis() - t0
-                    Thread.sleep((LOOP_INTERVAL_MS - cost).coerceAtLeast(500L))
+                    ensureStream(app.packageName)
+                    // At most one extra snapshot between two regular samples.
+                    val next = maxOf(t0 + LOOP_INTERVAL_MS, SystemClock.elapsedRealtime() + 500)
+                    val wait = next - 1_000 - SystemClock.elapsedRealtime()
+                    if (wait > 0 && refreshHints.poll(wait, TimeUnit.MILLISECONDS) != null) {
+                        Thread.sleep((t0 + 1_000 - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                        if (HomeForeground.isOnScreen) refreshLive()
+                    }
+                    Thread.sleep((next - SystemClock.elapsedRealtime()).coerceAtLeast(0))
                 } catch (_: InterruptedException) {
                     return@Thread
                 } catch (t: Throwable) {
@@ -127,6 +162,11 @@ object VehicleSignalHub {
         }.getOrDefault(INVALID_SETTING)
         lastSettingsRawForceCharge = forceCharge
 
+        refreshLive()
+    }
+
+    private fun refreshLive() {
+        refreshHints.clear()
         // The actual read-only bottom-layer snapshot is nested; settings/old flat responses
         // lack per-field age and cannot refresh a fused signal. Settings.Global reads above stay.
         val online = runCatching { PrivilegeBridge.online() }.getOrDefault(false)
@@ -248,6 +288,7 @@ object VehicleSignalHub {
 
     fun describe(nowMs: Long = System.currentTimeMillis()): String = buildString {
         append("循环最近运行: ").append(if (lastLoopAtMs > 0) "${nowMs - lastLoopAtMs}ms 前" else "未运行").append('\n')
+        append("基座推送: ").append(streamStatus).append('\n')
         append("底座 live: ").append(lastLiveSummary).append('\n')
         if (lastLiveKeys.isNotEmpty()) append("底座 live keys: ").append(lastLiveKeys.take(24).joinToString(",")).append('\n')
         append("strCar1609=").append(lastSettingsRawPowerMode).append(" strCar1621=").append(lastSettingsRawForceCharge).append('\n')
