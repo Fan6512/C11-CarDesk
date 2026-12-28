@@ -1,5 +1,6 @@
 package com.cardesk.launcher.ui
 
+import com.cardesk.launcher.cluster.ClearDashboard
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -444,6 +445,7 @@ class SettingsOverlay(
                 NavItem("cards", "桌面卡片"),
                 NavItem("lyric", "歌词"),
                 NavItem("dualpip", "地图卡显示"),
+                NavItem("dashboard", "仪表主题"),
                 NavItem("instrumentmask", "仪表遮罩"),
             ),
         ),
@@ -1001,6 +1003,7 @@ class SettingsOverlay(
             "cards" -> pageCards()
             "gesture" -> pageGesture()
             "dualpip" -> pageDualPip()
+            "dashboard" -> pageDashboard()
             "instrumentmask" -> pageInstrumentMask()
             "hotspot" -> pageHotspot()
             "adb" -> pageAdb()
@@ -4666,6 +4669,27 @@ class SettingsOverlay(
         }
     }
 
+    private fun pageDashboard() {
+        section("仪表主题 · 中央留空")
+        note("简约显示车速和电量。全量增加挡位、纯电续航、平均电耗和充电状态。")
+        note("仅驻车调试。数据可能延迟，? 表示底座参考值，-- 表示暂无数据。请以原厂仪表为准，若遮挡告警请立即停止。")
+        actionPair("停止投屏", "刷新副屏", onLeft = {
+            ClearDashboard.stop()
+            Toast.makeText(context, "已停止仪表主题", Toast.LENGTH_SHORT).show()
+        }, onRight = { select("dashboard") })
+        val manager = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+        val targets = manager.displays.filter { it.displayId > 0 && it.isValid }
+        if (targets.isEmpty()) note("未检测到副屏，连接后请刷新。")
+        for (target in targets) {
+            section("${target.name} (ID ${target.displayId})")
+            fun cast(detailed: Boolean) {
+                val result = ClearDashboard.show(context, target, detailed)
+                Toast.makeText(context, result, Toast.LENGTH_SHORT).show()
+            }
+            actionPair("投屏 · 简约", "投屏 · 全量", onLeft = { cast(false) }, onRight = { cast(true) })
+        }
+    }
+
     /**
      * 仪表遮罩（第328轮）—— 参考车友 LeapTool2 的仪表遮盖罩。
      * 在仪表屏最右侧 720×720 贴一张渐变遮罩图，日夜各选一张。
@@ -4680,6 +4704,7 @@ class SettingsOverlay(
             initial = prefs.instrumentMaskEnabled,
             subtitle = "关掉后遮罩立刻收起，服务也会停",
         ) { on ->
+            if (on) ClearDashboard.stop()
             prefs.instrumentMaskEnabled = on
             logSetting("desk_instrument_mask", "仪表遮罩", !on, on)
             com.cardesk.launcher.cluster.InstrumentMaskService.let { svc ->
