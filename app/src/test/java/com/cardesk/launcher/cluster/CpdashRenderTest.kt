@@ -15,6 +15,37 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CpdashRenderTest {
+    @Test fun clearModesKeepCenterTransparent() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val view = ClearDashboard.Face(context, false)
+        for (w in listOf(1024, 1600)) {
+            val h = 384
+            val buffer = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+            view.layout(0,0,w,h)
+            val lane = (w*.14f).toInt()
+            val row = IntArray(w)
+            var previous = 0
+            for (full in listOf(false,true)) {
+                view.detailed = full
+                buffer.eraseColor(0)
+                view.draw(Canvas(buffer))
+                var left = 0
+                var right = 0
+                for (y in 0 until h) {
+                    buffer.getPixels(row,0,w,0,y,w,1)
+                    for (x in 0 until w) if (row[x] != 0) when {
+                        x < lane -> left++
+                        x >= w-lane -> right++
+                        else -> fail("Opaque center at $x,$y")
+                    }
+                }
+                assertTrue(left > 0 && right > 0)
+                assertTrue(left + right > previous)
+                previous = left + right
+            }
+        }
+    }
+
     @Test fun shippedExamples() {
         val map = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
         map.eraseColor(Color.DKGRAY)
@@ -74,6 +105,13 @@ class CpdashRenderTest {
             data["vehicle.isPluggedIn"] = true
             data["param.rightCutout"] = "lyric"
             draw(2000,true)
+            data["param.tireMode"] = "all"
+            data["param.speedDecimals"] = "1"
+            data["param.powerDecimals"] = "1"
+            data["param.centerMode"] = "vehicle"
+            draw(3200,false)
+            listOf("param.tireMode","param.speedDecimals","param.powerDecimals","param.centerMode").forEach { data.remove(it) }
+            data["param.tireMode"] = "rotate"
         }
     }
 }

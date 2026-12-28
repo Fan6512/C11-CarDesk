@@ -49,10 +49,12 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
-      - name: Run pure JVM unit tests
+      - name: Run selected unit and dashboard rendering tests
         if: ${{ !inputs.run_broad_tests }}
         run: |
           ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest \
+            --tests "com.cardesk.launcher.cluster.CpdashRenderTest" \
+            --tests "com.cardesk.launcher.cluster.DashExpressionsTest" \
             --tests "com.cardesk.launcher.cluster.ClearDashboardTest" \
             --tests "com.cardesk.launcher.core.log.LogPrivacyTest" \
             --tests "com.cardesk.launcher.core.Camera360PolicyTest" \

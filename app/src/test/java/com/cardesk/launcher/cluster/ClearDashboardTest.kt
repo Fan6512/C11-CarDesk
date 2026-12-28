@@ -19,13 +19,13 @@ class ClearDashboardTest {
         hub.offer(SignalKey.GEAR, "D", SignalOrigin.LOCAL_LOG, now)
         hub.offer(SignalKey.RANGE_EV_KM, 102, SignalOrigin.LOCAL_LOG, now)
         hub.offer(SignalKey.CHARGING, false, SignalOrigin.LOCAL_LOG, now)
-        fun values(detailed: Boolean, at: Long) = buildList<String> {
-            ClearDashboard.fields(detailed, at) { right, _, value, _, _ ->
-                add(if (right) "R$value" else "L$value")
-            }
-        }
-        assertEquals(listOf("L38", "R0"), values(false, now))
-        assertEquals(listOf("L38", "R0", "LD", "R102", "L--", "R未充电"), values(true, now))
-        assertEquals(listOf("L--", "R--", "L--", "R--", "L--", "R--"), values(true, now + 61_000))
+        val simple = ClearDashboard.signals(false, now)
+        assertEquals(mapOf("param.detailed" to false, "vehicle.speedText" to "38", "vehicle.socText" to "0"), simple)
+        val full = ClearDashboard.signals(true, now)
+        assertEquals("D", full["vehicle.gearText"])
+        assertEquals("102", full["vehicle.evRangeText"])
+        assertEquals("--", full["vehicle.avgConsumptionText"])
+        assertEquals("未充电", full["vehicle.chargeStatusText"])
+        assertEquals(6, ClearDashboard.signals(true, now + 61_000).values.count { it == "--" })
     }
 }

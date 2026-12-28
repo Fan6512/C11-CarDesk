@@ -2,8 +2,6 @@ package com.cardesk.launcher.cluster
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.provider.Settings
@@ -53,19 +51,20 @@ internal object ClearDashboard {
         return "已投到 ${display.name} (ID ${display.displayId})"
     }
 
-    internal fun fields(detailed: Boolean, now: Long, field: (Boolean, Float, String, String, Float) -> Unit) {
-        with(VehicleSignalHub) {
-            field(false, 0.50f, speedForDisplay(now) ?: "--", "km/h", 0.48f)
-            field(true, 0.50f, socPercent(now)?.toString() ?: "--", "电量 %", 0.40f)
+    internal fun signals(detailed: Boolean, now: Long): Map<String, Any> = with(VehicleSignalHub) {
+        buildMap {
+            put("param.detailed", detailed)
+            put("vehicle.speedText", speedForDisplay(now) ?: "--")
+            put("vehicle.socText", socPercent(now)?.toString() ?: "--")
             if (detailed) {
-                field(false, 0.24f, gearForDisplay(now) ?: "--", "挡位", 0.22f)
-                field(true, 0.24f, rangeEvKm(now)?.toString() ?: "--", "纯电续航 km", 0.22f)
-                field(false, 0.76f, avgKwh(now)?.let { "%.1f".format(it) } ?: "--", "kWh/100km", 0.22f)
-                field(true, 0.76f, when (charging(now)) {
+                put("vehicle.gearText", gearForDisplay(now) ?: "--")
+                put("vehicle.evRangeText", rangeEvKm(now)?.toString() ?: "--")
+                put("vehicle.avgConsumptionText", avgKwh(now)?.let { "%.1f".format(it) } ?: "--")
+                put("vehicle.chargeStatusText", when (charging(now)) {
                     true -> "充电中"
                     false -> "未充电"
                     null -> "--"
-                }, "充电状态", 0.20f)
+                })
             }
         }
     }
@@ -109,32 +108,24 @@ internal object ClearDashboard {
                 invalidate()
             }
 
-        private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textAlign = Paint.Align.CENTER
-            setShadowLayer(4f, 0f, 1f, Color.BLACK)
-        }
-        private val accent = Color.rgb(89, 235, 214)
+        private val theme = Cpdash(context.assets.open("clear.cpdash.json").bufferedReader().use { it.readText() })
 
         override fun onDraw(canvas: Canvas) {
             val now = System.currentTimeMillis()
-            val lane = width * 0.14f
-            val unit = minOf(lane, height * 0.42f)
-            fun field(right: Boolean, y: Float, value: String, label: String, size: Float) {
-                val x = if (right) width - lane else 0f
-                canvas.save()
-                canvas.clipRect(x, 0f, x + lane, height.toFloat())
-                ink.isFakeBoldText = true
-                ink.textSize = unit * size
-                ink.textSize *= minOf(1f, lane * 0.88f / ink.measureText(value))
-                ink.color = Color.WHITE
-                canvas.drawText(value, x + lane / 2, height * y, ink)
-                ink.isFakeBoldText = false
-                ink.textSize = unit * 0.105f
-                ink.color = accent
-                canvas.drawText(label, x + lane / 2, height * y + unit * 0.16f, ink)
-                canvas.restore()
+            val data = signals(detailed, now)
+            val lane = (width * .14f).toInt()
+            val scale = minOf(width / 2048f, height / 768f)
+            // Anchor each edge independently even in a wide preview. No JSON can draw outside its lane.
+            for (right in listOf(false, true)) {
+                val save = canvas.save()
+                val left = if (right) width - lane else 0
+                canvas.clipRect(left, 0, left + lane, height)
+                val center = left + lane / 2f
+                canvas.translate(center - scale * (if (right) 1905 else 143), (height - 768 * scale) / 2)
+                canvas.scale(scale, scale)
+                theme.render(canvas, data, true, now, width = 2048, height = 768)
+                canvas.restoreToCount(save)
             }
-            fields(detailed, now, ::field)
             postInvalidateDelayed(500)
         }
     }

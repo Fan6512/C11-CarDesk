@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "tokens": {
+    "dark": {
+      "accent": "#59EBD6"
+    },
+    "light": {
+      "accent": "#59EBD6"
+    }
+  },
+  "layers": [
+    {"type": "text","x": 143,"align": "center","shadow":{"radius":4,"dy":1,"color":"#000000"},"y": 384,"size": 136,"text": "{{vehicle.speedText}}","weight": "bold","fitWidth": 254},
+    {"type": "text","x": 143,"align": "center","shadow":{"radius":4,"dy":1,"color":"#000000"},"y": 430,"size": 30,"text": "km/h","color": "@accent"},
+    {"type": "text","x": 1905,"align": "center","shadow":{"radius":4,"dy":1,"color":"#000000"},"y": 384,"size": 114,"text": "{{vehicle.socText}}","weight": "bold","fitWidth": 254},
+    {"type": "text","x": 1905,"align": "center","shadow":{"radius":4,"dy":1,"color":"#000000"},"y": 430,"size": 30,"text": "电量 %","color": "@accent"},
+    {
+      "type": "group",
+      "visible": "param.detailed",
+      "layers": [
+        {"type": "text","x": 143,"align": "center","shadow":{"radius":4,"dy":1,"color":"#000000"},"y": 184,"size": 62,"text": "{{vehicle.gearText}}","weight": "bold","fitWidth": 254},
+        {"type": "text","x": 143,"align": "center","shadow":{"radius":4,"dy":1,"color":"#000000"},"y": 230,"size": 30,"text": "挡位","color": "@accent"},
+        {"type": "text","x": 1905,"align": "center","shadow":{"radius":4,"dy":1,"color":"#000000"},"y": 184,"size": 62,"text": "{{vehicle.evRangeText}}","weight": "bold","fitWidth": 254},
+        {"type": "text","x": 1905,"align": "center","shadow":{"radius":4,"dy":1,"color":"#000000"},"y": 230,"size": 30,"text": "纯电续航 km","color": "@accent"},
+        {"type": "text","x": 143,"align": "center","shadow":{"radius":4,"dy":1,"color":"#000000"},"y": 584,"size": 62,"text": "{{vehicle.avgConsumptionText}}","weight": "bold","fitWidth": 254},
+        {"type": "text","x": 143,"align": "center","shadow":{"radius":4,"dy":1,"color":"#000000"},"y": 630,"size": 30,"text": "kWh/100km","color": "@accent"},
+        {"type": "text","x": 1905,"align": "center","shadow":{"radius":4,"dy":1,"color":"#000000"},"y": 584,"size": 56,"text": "{{vehicle.chargeStatusText}}","weight": "bold","fitWidth": 254},
+        {"type": "text","x": 1905,"align": "center","shadow":{"radius":4,"dy":1,"color":"#000000"},"y": 630,"size": 30,"text": "充电状态","color": "@accent"}
+      ]
+    }
+  ]
+}

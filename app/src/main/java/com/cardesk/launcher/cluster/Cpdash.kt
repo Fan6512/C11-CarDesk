@@ -32,16 +32,17 @@ internal class Cpdash(source: String) {
     }
 
     fun render(c: Canvas, data: Map<String, Any>, dark: Boolean, timeMs: Long,
-               transition: String = "", elapsedMs: Long = 0, map: Bitmap? = null) {
+               transition: String = "", elapsedMs: Long = 0, map: Bitmap? = null,
+               width: Int = c.width, height: Int = c.height) {
         expr.values = if (defaults.isEmpty()) data else defaults + data
         expr.time = timeMs
         phase = transition
         elapsed = elapsedMs
         palette = root.getJSONObject("tokens").getJSONObject(if (dark) "dark" else "light")
-        val scale = min(c.width / 2048f, c.height / 768f)
+        val scale = min(width / 2048f, height / 768f)
         val save = c.save()
         try {
-            c.translate((c.width - 2048 * scale) / 2, (c.height - 768 * scale) / 2)
+            c.translate((width - 2048 * scale) / 2, (height - 768 * scale) / 2)
             c.scale(scale, scale)
             c.clipRect(0f, 0f, 2048f, 768f)
             if (map != null && mirror != null && data["sys.showMap"] == true) drawMap(c, mirror, map)
@@ -257,6 +258,10 @@ internal class Cpdash(source: String) {
             }
             paint.color = s.col("color", l.col("color"))
             val value = expr.expand(s.getString("text"))
+            if (s.has("fitWidth")) {
+                val width = paint.measureText(value)
+                if (width > s.f("fitWidth")) paint.textSize *= s.f("fitWidth") / width
+            }
             val str = if (s.has("maxWidth")) TextUtils.ellipsize(value, paint, s.f("maxWidth"),
                 TextUtils.TruncateAt.END).toString() else value
             str to paint
